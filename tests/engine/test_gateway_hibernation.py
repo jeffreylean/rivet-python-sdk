@@ -68,9 +68,7 @@ def test_engine_3_1_4_closes_a_hibernatable_socket_at_sleep(host, key):
     rows = eventually(woken)
     assert lifecycle(rows)[:3] == ["wake", "sleep", "wake"]
     assert rows.index(["on_disconnect", conn]) > rows.index(["sleep", None])
-    assert [json.loads(value) for kind, value in rows if kind == "on_websocket"] == [
-        [conn, False]
-    ]
+    assert [json.loads(value) for kind, value in rows if kind == "on_websocket"] == [[conn, False]]
 
 
 @pytest.mark.xfail(strict=True, raises=ConnectionClosed, reason=ENGINE_CLOSES)

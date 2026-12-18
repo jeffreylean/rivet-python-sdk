@@ -75,9 +75,7 @@ class Actor:
         was called, or the actor is going to sleep or being destroyed. An error it raises is
         logged."""
 
-    async def on_before_action_response(
-        self, name: str, args: tuple[Any, ...], output: Any
-    ) -> Any:
+    async def on_before_action_response(self, name: str, args: tuple[Any, ...], output: Any) -> Any:
         """Runs after action `name` returned `output` for `args`, for every run of an action,
         those of schedules and cron jobs included. What it returns is the output sent. It has
         its own `action_timeout` limit, and an error it raises fails the action. `ctx.conn` and
@@ -231,6 +229,4 @@ def define_actor(
                 f"share the action name {wire_name!r}"
             )
         actions[wire_name] = attr
-    return ActorDefinition(
-        name=name, cls=cls, actions=MappingProxyType(actions), options=options
-    )
+    return ActorDefinition(name=name, cls=cls, actions=MappingProxyType(actions), options=options)

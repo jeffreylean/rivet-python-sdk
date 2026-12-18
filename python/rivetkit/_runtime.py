@@ -68,9 +68,7 @@ async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) ->
             start.fail(exc)
             raise
         start.ready()
-        await _Server(definition, actor, start.ctx, frozenset(start.hibernated)).serve(
-            start.events
-        )
+        await _Server(definition, actor, start.ctx, frozenset(start.hibernated)).serve(start.events)
     finally:
         await ctx._close()
 
@@ -110,9 +108,7 @@ class _Server:
                 tasks = actions if handler.revocable else hooks
                 task = asyncio.create_task(handler.run(self, event))
                 tasks.add(task)
-                task.add_done_callback(
-                    functools.partial(_on_done, tasks, handler.cancelled, event)
-                )
+                task.add_done_callback(functools.partial(_on_done, tasks, handler.cancelled, event))
                 if handler.revocable and revocation.done():
                     task.cancel()
         finally:

@@ -29,7 +29,9 @@ def test_a_plain_message_is_its_level_and_quoted_msg():
 
 def test_the_actor_fields_come_first_in_a_fixed_order():
     extra = {"actor_id": "44096d46", "key": "lobby", "actor": "room"}
-    assert formatted("hi", extra=extra) == 'level=INFO actor=room key=lobby actor_id=44096d46 msg="hi"'
+    assert (
+        formatted("hi", extra=extra) == 'level=INFO actor=room key=lobby actor_id=44096d46 msg="hi"'
+    )
 
 
 def test_extra_fields_follow_msg_in_the_order_given():
@@ -93,7 +95,12 @@ def test_ctx_log_merges_the_callers_extra_and_the_caller_wins(caplog):
     with caplog.at_level(logging.INFO, logger="rivetkit.actor"):
         log.info("user connected", extra={"user_id": 123, "key": "mine"})
     [record] = caplog.records
-    assert (record.actor, record.key, record.actor_id, record.user_id) == ("room", "mine", "a1", 123)
+    assert (record.actor, record.key, record.actor_id, record.user_id) == (
+        "room",
+        "mine",
+        "a1",
+        123,
+    )
 
 
 def test_ctx_log_joins_a_key_of_several_parts_with_slashes(caplog):

@@ -17,7 +17,9 @@ class Counter(Actor):
     @action
     async def increment(self, amount: int = 1) -> int:
         if amount <= 0:
-            raise UserError("amount must be positive", code="bad_amount", metadata={"amount": amount})
+            raise UserError(
+                "amount must be positive", code="bad_amount", metadata={"amount": amount}
+            )
         self.calls += 1
         result = await self.ctx.sql.execute(
             "UPDATE counter SET count = count + ? WHERE id = 1 RETURNING count", amount

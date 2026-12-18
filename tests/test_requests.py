@@ -349,4 +349,3 @@ def test_a_request_still_running_when_serving_ends_fails_with_stopping():
     assert kind == "fail"
     assert isinstance(exc, RivetError)
     assert (exc.group, exc.code) == ("actor", "stopping")
-

@@ -56,9 +56,7 @@ def run(engine, body, endpoint=LOCAL, **options):
 def test_fetch_sends_the_method_headers_body_and_params_and_returns_the_response(engine):
     async def body(client):
         handle = client.get_or_create("room", "k", params={"user": "ann"})
-        return await handle.fetch(
-            "/hello?x=1", method="POST", headers={"X-Test": "yes"}, body="hi"
-        )
+        return await handle.fetch("/hello?x=1", method="POST", headers={"X-Test": "yes"}, body="hi")
 
     response = run(engine, body)
     assert response.status == 200

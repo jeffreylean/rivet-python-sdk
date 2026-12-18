@@ -11,11 +11,15 @@ requires-python = ">=3.10"
 dependencies = ["cbor2>=6.3", "httpx>=0.23.1", "websockets>=15"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "maturin>=1.16,<2"]
+dev = ["pytest>=8", "maturin>=1.16,<2", "ruff>=0.15,<0.16"]
 
 [tool.maturin]
 module-name = "rivetkit._native"
 python-source = "python"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

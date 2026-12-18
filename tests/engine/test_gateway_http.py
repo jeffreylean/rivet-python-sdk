@@ -70,8 +70,9 @@ def test_params_reach_on_before_connect_and_the_hooks_run_once_around_the_reques
     # The `hooks` action is a connection of its own, with params null, so only this request's
     # rows count.
     assert eventually(
-        lambda: [hook for hook, value in hooks(key) if value == conn]
-        == ["on_connect", "on_disconnect"]
+        lambda: (
+            [hook for hook, value in hooks(key) if value == conn] == ["on_connect", "on_disconnect"]
+        )
     )
     params = [value for hook, value in hooks(key) if hook == "on_before_connect"]
     assert [value for value in params if value != "null"] == ['{"user": "ann"}']

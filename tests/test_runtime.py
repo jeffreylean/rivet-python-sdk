@@ -387,7 +387,9 @@ def test_constructor_failure_reaches_fail_with_its_cause_and_is_logged(caplog):
 
 class Migrated(Actor):
     async def on_migrate(self):
-        await self.ctx.sql.execute("CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, count INTEGER)")
+        await self.ctx.sql.execute(
+            "CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, count INTEGER)"
+        )
         await self.ctx.sql.execute("INSERT OR IGNORE INTO counter VALUES (1, 0)")
 
     @action

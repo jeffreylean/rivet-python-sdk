@@ -26,6 +26,7 @@ class Database(Protocol):
     def exec(self, sql: str) -> Awaitable[None]:
         """Runs every statement of `sql`, with no parameters."""
         ...
+
     def begin(self, name: str | None, timeout_ms: int | None) -> Awaitable[Transaction]: ...
 
 
@@ -38,9 +39,11 @@ class Conn(Protocol):
     def params(self) -> bytes:
         """CBOR; null when the client sent no params."""
         ...
+
     def send(self, name: str, args: bytes) -> None:
         """Sends event `name` with CBOR `args`, whether or not the connection subscribed."""
         ...
+
     def disconnect(self, reason: str | None) -> Awaitable[None]: ...
 
 
@@ -53,6 +56,7 @@ class ScheduledEventInfo(Protocol):
     def args(self) -> bytes:
         """CBOR."""
         ...
+
     @property
     def run_at(self) -> int:
         """Unix milliseconds."""
@@ -68,10 +72,12 @@ class ScheduledFireInfo(Protocol):
     def name(self) -> str | None:
         """The recurring job's name; None for a one-shot schedule."""
         ...
+
     @property
     def scheduled_at(self) -> int:
         """Unix milliseconds."""
         ...
+
     @property
     def fired_at(self) -> int:
         """Unix milliseconds."""
@@ -84,6 +90,7 @@ class Schedule(Protocol):
     def after(self, delay_ms: int, action: str, args: bytes) -> Awaitable[str]:
         """Schedules `action` `delay_ms` from now by core's clock; resolves to its ID."""
         ...
+
     def at(self, timestamp_ms: int, action: str, args: bytes) -> Awaitable[str]: ...
     def cancel(self, id: str) -> Awaitable[bool]: ...
     def get(self, id: str) -> Awaitable[ScheduledEventInfo | None]: ...
@@ -101,10 +108,12 @@ class CronJobInfo(Protocol):
     def args(self) -> bytes:
         """CBOR."""
         ...
+
     @property
     def next_run_at(self) -> int:
         """Unix milliseconds, as are the other times."""
         ...
+
     @property
     def last_run_at(self) -> int | None: ...
     @property
@@ -128,6 +137,7 @@ class CronFire(Protocol):
     def scheduled_at(self) -> int:
         """Unix milliseconds, as are the other times."""
         ...
+
     @property
     def fired_at(self) -> int: ...
     @property
@@ -159,6 +169,7 @@ class Cron(Protocol):
     def history(self, name: str, limit: int | None) -> Awaitable[list[CronFire]]:
         """Newest first."""
         ...
+
     def list(self) -> Awaitable[list[CronJobInfo]]: ...
 
 
@@ -199,6 +210,7 @@ class ActorContext(Protocol):
     def fork_chain(self) -> list[ForkLink]:
         """The forks behind the actor, oldest first; empty when it was never forked."""
         ...
+
     @property
     def sql(self) -> Database: ...
     @property
@@ -211,6 +223,7 @@ class ActorContext(Protocol):
     def client_endpoint(self) -> str | None:
         """Where the registry reaches the engine, for `ctx.client()`. None until configured."""
         ...
+
     @property
     def client_token(self) -> str | None: ...
     @property
@@ -223,18 +236,23 @@ class ActorContext(Protocol):
     def conns(self) -> list[Conn]:
         """The open connections, read from core's list on each call."""
         ...
+
     def broadcast(self, name: str, args: bytes) -> None:
         """Sends event `name` with CBOR `args` to every connection subscribed to it."""
         ...
+
     def wait_shutdown_deadline(self) -> Awaitable[None]:
         """Resolves when core's shutdown deadline passes; a cleanup hook still running must stop."""
         ...
+
     def wait_action_revoked(self) -> Awaitable[None]:
         """Resolves when core revokes action execution; actions still running must stop."""
         ...
+
     def wait_aborted(self) -> Awaitable[None]:
         """Resolves once the actor started to shut down, when `aborted` becomes true."""
         ...
+
     def begin_work(self, kind: Literal["keep_awake", "wait_until", "websocket"]) -> WorkRegion:
         """Core counts the work until the region is released: shutdown waits for it, and
         `keep_awake` and `websocket` work also keep the actor from going to sleep."""
@@ -278,10 +296,12 @@ class ActionEvent(Protocol):
     def conn(self) -> Conn | None:
         """The calling connection, or None when the call came with none."""
         ...
+
     @property
     def scheduled_fire(self) -> ScheduledFireInfo | None:
         """The schedule that sent the action, or None for a client's call."""
         ...
+
     def reply(self, output: bytes) -> None: ...
     def fail(self, exc: BaseException) -> None: ...
 
@@ -306,6 +326,7 @@ class BeforeConnectEvent(Protocol):
     def params(self) -> bytes:
         """CBOR; null when the client sent no params."""
         ...
+
     def done(self) -> None: ...
     def fail(self, exc: BaseException) -> None: ...
 
@@ -332,10 +353,12 @@ class DisconnectEvent(Protocol):
     def at_shutdown(self) -> bool:
         """Core closed the connection because the actor is going to sleep or being destroyed."""
         ...
+
     @property
     def reason(self) -> str | None:
         """Core's close reason, such as `actor.destroyed`, or None."""
         ...
+
     def done(self) -> None: ...
 
 
@@ -346,12 +369,15 @@ class ResponseWriter(Protocol):
         """Sends `chunk`, waiting while the client is behind. Resolves to False once the client
         left, and then sends nothing."""
         ...
+
     def end(self) -> Awaitable[None]:
         """Ends the body. Does nothing once the client left."""
         ...
+
     def error(self, message: str) -> Awaitable[None]:
         """Fails the body with `message`. Does nothing once the client left."""
         ...
+
     def wait_closed(self) -> Awaitable[None]:
         """Resolves once the client left."""
         ...
@@ -370,10 +396,12 @@ class RequestEvent(Protocol):
     def url(self) -> str:
         """The path after `/request` and the query, as core passes them."""
         ...
+
     @property
     def headers(self) -> dict[str, str]:
         """Lowercase names, one value each."""
         ...
+
     @property
     def body(self) -> bytes: ...
     @property
@@ -384,10 +412,12 @@ class RequestEvent(Protocol):
         `on_connect` run on their own events before it resolves. Raises the error a hook
         refused with."""
         ...
+
     def reply(self, status: int, headers: dict[str, str], body: bytes) -> None: ...
     def reply_stream(self, status: int, headers: dict[str, str]) -> ResponseWriter:
         """Answers with the status and headers now; the body follows through the writer."""
         ...
+
     def fail(self, exc: BaseException) -> None: ...
 
 
@@ -398,9 +428,11 @@ class WebSocket(Protocol):
         """The next message, or `(code, reason)` once the socket closed: the first close, by
         either side, again on every later call."""
         ...
+
     def send_text(self, text: str) -> None:
         """Does nothing once the socket closed, as does `send_binary`."""
         ...
+
     def send_binary(self, data: bytes) -> None: ...
     def close(self, code: int, reason: str) -> Awaitable[None]:
         """Closes the socket and ends `recv`, even when no close comes back. Does nothing once
@@ -422,6 +454,7 @@ class WebSocketEvent(Protocol):
     def url(self) -> str:
         """The gateway path, which starts with `/websocket`, and the query."""
         ...
+
     @property
     def headers(self) -> dict[str, str]: ...
     @property
@@ -474,10 +507,12 @@ class ActorStart(Protocol):
     def hibernated(self) -> list[str]:
         """The ids of the connections whose WebSockets stayed open while the actor slept."""
         ...
+
     @property
     def fork(self) -> ForkStart | None:
         """The fork whose hook runs in this start: at the first start of a fork that has not run
         the hook. None otherwise."""
         ...
+
     def ready(self) -> None: ...
     def fail(self, exc: BaseException) -> None: ...

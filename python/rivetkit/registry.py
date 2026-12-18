@@ -19,9 +19,7 @@ class Registry:
         self._native = _native.Registry()
         self._definitions: dict[str, ActorDefinition] = {}
 
-    def register(
-        self, name: str, cls: type[Actor], options: ActorOptions = ActorOptions()
-    ) -> None:
+    def register(self, name: str, cls: type[Actor], options: ActorOptions = ActorOptions()) -> None:
         """Hosts actor class `cls` under `name` with `options`. Fails at once if the class or
         the options are invalid."""
         if name in self._definitions:
