@@ -670,7 +670,7 @@ registry.register("room", Room, options=ActorOptions(sleep_timeout=300, action_t
 ### Registry
 
 - `Registry.register(name, cls, options=ActorOptions())` hosts an actor class. It raises at once when the class or the options are invalid.
-- `Registry.start()` serves the actors until the process gets SIGINT or SIGTERM. It blocks.
+- `Registry.start()` serves the actors until the process gets SIGINT or SIGTERM. It blocks. It sets up logging before it serves and exports the queued spans after. See [Running in production](#running-in-production).
 - `await Registry.serve()` serves on an event loop that is already running, until `Registry.shutdown()`.
 - `Registry.health()` and `Registry.prometheus_metrics()` return a `Response` for a health route and a metrics route. See [Health and metrics](#health-and-metrics).
 
@@ -894,6 +894,29 @@ A line has `level`, then `actor`, `key` and `actor_id` when the record has them,
 
 The Rust half writes its own log lines to stderr, such as warnings about the connection to the engine, from the first `Registry()` on. `RIVET_LOG_LEVEL` sets their level too. When it is not set, `LOG_LEVEL` and then `RUST_LOG` do, and `RUST_LOG` also takes `tracing` filter directives such as `warn,rivetkit_core=debug`. These lines have the `tracing` format, with a timestamp, and have colors only when stderr is a terminal.
 
+### Tracing
+
+The host exports spans over OTLP when the standard OpenTelemetry environment variables turn export on. Setting `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` is enough:
+
+```sh
+OTEL_SERVICE_NAME=my-app
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://collector:4318/v1/traces
+OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
+```
+
+| Variable | Purpose |
+| --- | --- |
+| `OTEL_SERVICE_NAME` | The service name reported with the spans. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | The endpoint of the trace collector. |
+| `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | `http/protobuf`, the default, `http/json` or `grpc`. |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Headers sent with every export, such as auth. |
+| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Sampling. |
+| `OTEL_SDK_DISABLED=true` | Turns export off. |
+
+Rivet's `docs/general/content/tracing.mdx` describes them. Each action, each plain HTTP request and each scheduled run gets a span. An action's span is named `{actor}/{action}`, such as `counter/increment`. The host sends spans in the background, so a slow or unreachable collector does not hold up actors. When export cannot start, for example with an unknown protocol, the host logs a warning and runs without it.
+
+`registry.start()` exports the spans still queued once serving ended, and waits at most 5 seconds for the collector. A process that calls `await registry.serve()` itself does not, because export belongs to the whole process, which can serve more than one registry. Such a process can lose the spans of its last seconds.
+
 ## Not yet supported
 
 - Namespace forks, which copy a whole namespace.
@@ -905,4 +928,7 @@ The Rust half writes its own log lines to stderr, such as warnings about the con
 - Rivet's tagged values, such as `["$BigInt", "..."]`. They arrive as plain lists, in actors and in the client.
 - Serverless hosts. Rivet 3.1.4 disables serverless, so a host is always a node. See [Running in production](#running-in-production).
 - Connection settings in code. The environment variables are the only way to set the endpoint, the token, the namespace and the pool.
+- Spans for SQL statements and for calls to other actors. Rivet's Node binding records both.
+- Spans of your own code joined to Rivet's traces.
+- Ray IDs in log lines.
 - Windows.

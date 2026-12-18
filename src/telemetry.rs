@@ -1,4 +1,4 @@
-//! What a host process reports about itself: its log lines and its metrics.
+//! What a host process reports about itself: its log lines, its spans and its metrics.
 
 use std::io::IsTerminal;
 use std::sync::Once;
@@ -17,7 +17,8 @@ static INIT_TRACING: Once = Once::new();
 /// so a program that only imports `rivetkit` keeps its stderr to itself. The level is the first
 /// of `RIVET_LOG_LEVEL`, `LOG_LEVEL` and `RUST_LOG` that is set, else `warn`. `fatal` and
 /// `silent` are Rivet's words; any other value goes to the filter as written, so `RUST_LOG`
-/// directives keep working.
+/// directives keep working. When the standard `OTEL_*` variables turn trace export on, the
+/// subscriber also gets core's span layer, as in the Node binding.
 pub(crate) fn init_tracing() {
 	INIT_TRACING.call_once(|| {
 		let level = ["RIVET_LOG_LEVEL", "LOG_LEVEL", "RUST_LOG"]
@@ -34,8 +35,34 @@ pub(crate) fn init_tracing() {
 			.with_writer(std::io::stderr)
 			.with_ansi(std::io::stderr().is_terminal())
 			.with_filter(EnvFilter::new(format!("{level},rivetkit::telemetry=off")));
-		let _ = tracing_subscriber::registry().with(log_layer).try_init();
+		let (span_layer, span_error) = match rivetkit_core::telemetry::export::layer() {
+			Ok(layer) => (layer, None),
+			Err(error) => (None, Some(error)),
+		};
+		// One filter per layer and no `Option` layer: either makes tracing-subscriber create
+		// every span in the process, even when no layer records it.
+		let base = tracing_subscriber::registry().with(log_layer);
+		let _ = match span_layer {
+			Some(span_layer) => base.with(span_layer).try_init(),
+			None => base.try_init(),
+		};
+		if let Some(error) = span_error {
+			tracing::warn!(
+				?error,
+				"OpenTelemetry trace export could not be initialized"
+			);
+		}
 	});
+}
+
+/// Exports the spans still queued and stops trace export, for good: the exporter is
+/// process-wide. `Registry.start()` awaits it once serving ended.
+#[pyfunction]
+pub(crate) fn shutdown_telemetry(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
+	pyo3_async_runtimes::tokio::future_into_py(py, async {
+		rivetkit_core::telemetry::export::shutdown_best_effort().await;
+		Ok(())
+	})
 }
 
 /// `(content_type, body)` of core's process-wide metrics in the Prometheus text format.

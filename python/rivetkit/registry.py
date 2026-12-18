@@ -73,7 +73,8 @@ class Registry:
         """Serves until SIGINT or SIGTERM, then shuts down cleanly. Blocks.
 
         Unless the program set up logging itself, it first sends the SDK's log records to stderr
-        as logfmt lines, at the level of `RIVET_LOG_LEVEL`."""
+        as logfmt lines, at the level of `RIVET_LOG_LEVEL`. Once serving ended, it exports the
+        spans still queued, when trace export is on."""
         _logging.configure()
         asyncio.run(self._serve_until_signal())
 
@@ -87,6 +88,8 @@ class Registry:
         finally:
             for sig in signals:
                 loop.remove_signal_handler(sig)
+            # Trace export is process-wide, so only `start()`, which owns the process, ends it.
+            await _native.shutdown_telemetry()
 
 
 @functools.cache

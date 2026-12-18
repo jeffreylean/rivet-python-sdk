@@ -1,4 +1,5 @@
-"""Log lines: `ctx.log`, the logfmt formatter, and the handler `Registry.start()` sets up."""
+"""Log lines: `ctx.log`, the logfmt formatter, the handler `Registry.start()` sets up before it
+serves, and the trace export it flushes after."""
 
 from __future__ import annotations
 
@@ -182,17 +183,24 @@ def test_configure_logs_at_warn_and_names_an_unknown_level(monkeypatch, capsys):
     )
 
 
-def test_start_sets_up_logging_before_it_serves(monkeypatch):
+@pytest.mark.parametrize("fails", [False, True])
+def test_start_sets_up_logging_then_serves_then_flushes_trace_export(monkeypatch, fails):
     seen = []
 
     class NativeRegistry:
         async def serve(self):
-            seen.append(len(logging.getLogger("rivetkit").handlers))
+            seen.append(("serve", len(logging.getLogger("rivetkit").handlers)))
+            if fails:
+                raise RuntimeError("serving failed")
 
         def shutdown(self):
             pass
 
-    monkeypatch.setattr("rivetkit.registry._native", types.SimpleNamespace(Registry=NativeRegistry))
-    with unconfigured():
+    async def shutdown_telemetry():
+        seen.append("shutdown_telemetry")
+
+    native = types.SimpleNamespace(Registry=NativeRegistry, shutdown_telemetry=shutdown_telemetry)
+    monkeypatch.setattr("rivetkit.registry._native", native)
+    with unconfigured(), pytest.raises(RuntimeError) if fails else contextlib.nullcontext():
         Registry().start()
-    assert seen == [1]
+    assert seen == [("serve", 1), "shutdown_telemetry"]

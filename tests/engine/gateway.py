@@ -12,7 +12,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -24,14 +24,18 @@ TOKEN = "default"
 
 
 class Host:
-    """One host script process. `restart()` stops it cleanly and starts it again."""
+    """One host script process. `restart()` stops it cleanly and starts it again. `env` is laid
+    over this process's environment for the host."""
 
-    def __init__(self, script: Path) -> None:
+    def __init__(self, script: Path, env: Mapping[str, str] | None = None) -> None:
         self.script = script
+        self.env = dict(env or {})
         self.process: subprocess.Popen[bytes] | None = None
 
     def start(self) -> None:
-        self.process = subprocess.Popen([sys.executable, str(self.script)], env=os.environ.copy())
+        self.process = subprocess.Popen(
+            [sys.executable, str(self.script)], env={**os.environ, **self.env}
+        )
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             if self.process.poll() is not None:

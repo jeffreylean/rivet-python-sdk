@@ -42,5 +42,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	m.add_class::<schedule::CronJobInfo>()?;
 	m.add_class::<schedule::CronFire>()?;
 	m.add_function(wrap_pyfunction!(telemetry::prometheus_metrics, m)?)?;
+	m.add_function(wrap_pyfunction!(telemetry::shutdown_telemetry, m)?)?;
 	Ok(())
 }

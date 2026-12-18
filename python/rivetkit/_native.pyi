@@ -36,3 +36,7 @@ class Registry:
 def prometheus_metrics() -> tuple[str, bytes]:
     """`(content_type, body)` of the process-wide metrics in the Prometheus text format."""
     ...
+
+def shutdown_telemetry() -> Awaitable[None]:
+    """Exports the spans still queued and stops trace export for the rest of the process."""
+    ...
