@@ -156,6 +156,12 @@ class Cron(Protocol):
     def list(self) -> Awaitable[list[CronJobInfo]]: ...
 
 
+class WorkRegion(Protocol):
+    def release(self) -> None:
+        """Ends the work. Later calls do nothing."""
+        ...
+
+
 class ActorContext(Protocol):
     @property
     def actor_id(self) -> str: ...
@@ -196,6 +202,13 @@ class ActorContext(Protocol):
         ...
     def wait_action_revoked(self) -> Awaitable[None]:
         """Resolves when core revokes action execution; actions still running must stop."""
+        ...
+    def wait_aborted(self) -> Awaitable[None]:
+        """Resolves once the actor started to shut down, when `aborted` becomes true."""
+        ...
+    def begin_work(self, kind: Literal["keep_awake", "wait_until"]) -> WorkRegion:
+        """Core counts the work until the region is released: shutdown waits for it, and
+        `keep_awake` work also keeps the actor from going to sleep."""
         ...
 
 

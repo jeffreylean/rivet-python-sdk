@@ -1,10 +1,13 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+import asyncio
+import functools
+import logging
+from collections.abc import Awaitable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal, TypeVar
 
 from . import _codec, _protocol
 from .client import Client
@@ -12,6 +15,10 @@ from .conn import Conn
 from .errors import RivetError
 from .schedule import Cron, Schedule, ScheduledFireInfo
 from .sql import Sql
+
+log = logging.getLogger("rivetkit")
+
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
@@ -26,6 +33,23 @@ invocation: ContextVar[Invocation] = ContextVar("rivetkit_invocation", default=I
 """The runtime sets it inside each action task, so actions running at once each see their own."""
 
 
+class AbortSignal:
+    """Fires when the actor starts to shut down, before `on_sleep` or `on_destroy` runs.
+    Available as `self.ctx.abort_signal`."""
+
+    def __init__(self, native: _protocol.ActorContext) -> None:
+        self._native = native
+
+    @property
+    def aborted(self) -> bool:
+        """True once the actor started to shut down."""
+        return self._native.aborted
+
+    async def wait(self) -> None:
+        """Returns once the actor started to shut down, at once if it already has."""
+        await self._native.wait_aborted()
+
+
 class ActorContext:
     """What an actor knows about itself, available as `self.ctx`."""
 
@@ -37,7 +61,9 @@ class ActorContext:
         """One-shot schedules: an action of this actor that runs once, later."""
         self.cron = Cron(native.cron)
         """Recurring jobs: an action of this actor that runs again and again."""
+        self.abort_signal = AbortSignal(native)
         self._client: Client | None = None
+        self._background: set[asyncio.Future[Any]] = set()
 
     @property
     def actor_id(self) -> str:
@@ -59,7 +85,7 @@ class ActorContext:
     @property
     def aborted(self) -> bool:
         """True once the actor started to shut down, before `on_sleep` or `on_destroy` runs."""
-        return self._native.aborted
+        return self.abort_signal.aborted
 
     @property
     def conn(self) -> Conn | None:
@@ -94,6 +120,35 @@ class ActorContext:
         are deleted."""
         self._native.destroy()
 
+    def keep_awake(self, awaitable: Awaitable[_T]) -> asyncio.Future[_T]:
+        """Runs `awaitable` in the background and keeps the actor from going to sleep until it
+        ends. Shutdown waits for it until the grace period runs out. Returns the running task,
+        which a coroutine becomes; await it for the result. A failure is logged."""
+        return self._track(awaitable, "keep_awake")
+
+    def wait_until(self, awaitable: Awaitable[Any]) -> None:
+        """Runs `awaitable` in the background. It does not keep the actor awake, but shutdown
+        waits for it until the grace period runs out. A failure is logged."""
+        self._track(awaitable, "wait_until")
+
+    def _track(
+        self, awaitable: Awaitable[_T], kind: Literal["keep_awake", "wait_until"]
+    ) -> asyncio.Future[_T]:
+        task = asyncio.ensure_future(awaitable)
+        region = self._native.begin_work(kind)
+        self._background.add(task)
+        task.add_done_callback(functools.partial(self._untrack, region, kind))
+        return task
+
+    def _untrack(self, region: _protocol.WorkRegion, kind: str, task: asyncio.Future[Any]) -> None:
+        self._background.discard(task)
+        region.release()
+        # Reading the exception also keeps asyncio from reporting it as never retrieved.
+        if not task.cancelled() and (exc := task.exception()) is not None:
+            log.warning(
+                "%s task of actor %r (%s) failed", kind, self.name, self.actor_id, exc_info=exc
+            )
+
     def client(self) -> Client:
         """A client of the engine this actor runs on, for calling other actors. Each call
         returns the same client; it closes when the actor stops."""
@@ -124,6 +179,12 @@ class ActorContext:
             )
         return self._client
 
-    async def _close_client(self) -> None:
+    async def _close(self) -> None:
+        """Ends what the actor started: cancels the background tasks still running and waits
+        for them, then closes the client."""
+        tasks = list(self._background)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         if self._client is not None:
             await self._client.close()

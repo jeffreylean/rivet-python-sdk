@@ -13,6 +13,7 @@ from typing import Any, Literal
 from rivetkit import ActorOptions, RivetError, _codec
 from rivetkit._runtime import run_actor
 from rivetkit.actor import define_actor
+from rivetkit.context import ActorContext
 
 
 class Once:
@@ -324,10 +325,22 @@ class FakeCron:
 
 
 @dataclass
+class FakeWorkRegion:
+    """`releases` counts the calls of `release`, which core takes once and then ignores."""
+
+    kind: str
+    releases: int = 0
+
+    def release(self) -> None:
+        self.releases += 1
+
+
+@dataclass
 class FakeContext:
-    """`requests` records `sleep()` and `destroy()` calls. Setting `deadline` or `revoked` is
-    core's shutdown deadline passing or core revoking action execution. `connections` is core's
-    list of open connections, and `broadcasts` records each broadcast as `(name, decoded args)`."""
+    """`requests` records `sleep()` and `destroy()` calls. Setting `abort`, `deadline` or
+    `revoked` is the actor starting to shut down, core's shutdown deadline passing or core
+    revoking action execution. `connections` is core's list of open connections, `broadcasts`
+    records each broadcast as `(name, decoded args)`, and `regions` each work region begun."""
 
     actor_id: str = "actor-1"
     name: str = "counter"
@@ -336,16 +349,21 @@ class FakeContext:
     sql: FakeDatabase = field(default_factory=FakeDatabase)
     schedule: FakeSchedule = field(default_factory=FakeSchedule)
     cron: FakeCron = field(default_factory=FakeCron)
-    aborted: bool = False
     requests: list[str] = field(default_factory=list)
+    abort: asyncio.Event = field(default_factory=asyncio.Event)
     deadline: asyncio.Event = field(default_factory=asyncio.Event)
     revoked: asyncio.Event = field(default_factory=asyncio.Event)
     connections: dict[str, FakeConn] = field(default_factory=dict)
     broadcasts: list[tuple[str, Any]] = field(default_factory=list)
+    regions: list[FakeWorkRegion] = field(default_factory=list)
     client_endpoint: str | None = "http://127.0.0.1:6420"
     client_token: str | None = "default"
     client_namespace: str | None = "default"
     client_pool_name: str | None = "default"
+
+    @property
+    def aborted(self) -> bool:
+        return self.abort.is_set()
 
     def conns(self) -> list[FakeConn]:
         return list(self.connections.values())
@@ -364,6 +382,14 @@ class FakeContext:
 
     async def wait_action_revoked(self) -> None:
         await self.revoked.wait()
+
+    async def wait_aborted(self) -> None:
+        await self.abort.wait()
+
+    def begin_work(self, kind: str) -> FakeWorkRegion:
+        region = FakeWorkRegion(kind)
+        self.regions.append(region)
+        return region
 
 
 @dataclass
@@ -406,3 +432,14 @@ async def serve(cls, *events, start=None, options=ActorOptions()):
         for event in events:
             await event.answered()
     return start
+
+
+def on_context(body):
+    """Runs `body(ctx, native)`, an async function, on an `ActorContext` over a fresh
+    `FakeContext`, and returns its result."""
+
+    async def main():
+        native = FakeContext()
+        return await body(ActorContext(native), native)
+
+    return asyncio.run(main())

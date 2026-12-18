@@ -11,10 +11,10 @@ import pytest
 from fakes import (
     FakeActionEvent,
     FakeConn,
-    FakeContext,
     FakeCronFire,
     FakeCronJob,
     FakeFireInfo,
+    on_context,
     serve,
 )
 
@@ -27,17 +27,6 @@ from rivetkit import (
     UserError,
     action,
 )
-from rivetkit.context import ActorContext
-
-
-def run(body):
-    """Runs `body(ctx, native)` on a context over a fresh fake and returns its result."""
-
-    async def main():
-        native = FakeContext()
-        return await body(ActorContext(native), native)
-
-    return asyncio.run(main())
 
 
 def test_after_schedules_the_action_with_its_args_delay_seconds_from_core_now():
@@ -45,7 +34,7 @@ def test_after_schedules_the_action_with_its_args_delay_seconds_from_core_now():
         id = await ctx.schedule.after(1.5, "remind", "tea", {"cups": 2})
         return id, await ctx.schedule.get(id), native.schedule.events[id]
 
-    id, info, stored = run(body)
+    id, info, stored = on_context(body)
     # The fakes' clock is 1_700_000_000_000 ms.
     assert stored.run_at == 1_700_000_001_500
     assert cbor2.loads(stored.args) == ["tea", {"cups": 2}]
@@ -59,7 +48,7 @@ def test_at_schedules_the_action_at_a_unix_time_in_seconds():
         id = await ctx.schedule.at(1_800_000_000.25, "remind")
         return await ctx.schedule.get(id), native.schedule.events[id]
 
-    info, stored = run(body)
+    info, stored = on_context(body)
     assert stored.run_at == 1_800_000_000_250
     assert cbor2.loads(stored.args) == []
     assert (info.action, info.args, info.run_at) == ("remind", [], 1_800_000_000.25)
@@ -74,7 +63,7 @@ def test_list_gives_every_pending_schedule_and_cancel_removes_one():
         again = await ctx.schedule.cancel(first)
         return listed, cancelled, again, await ctx.schedule.get(first), await ctx.schedule.list()
 
-    listed, cancelled, again, gone, left = run(body)
+    listed, cancelled, again, gone, left = on_context(body)
     assert [(info.action, info.args) for info in listed] == [("remind", ["a"]), ("remind", ["b"])]
     assert (cancelled, again, gone) == (True, False, None)
     assert [info.args for info in left] == [["b"]]
@@ -99,7 +88,7 @@ def test_a_delay_or_time_that_cannot_be_scheduled_raises_value_error_and_schedul
             await getattr(ctx.schedule, method)(value, "remind")
         return await ctx.schedule.list()
 
-    assert run(body) == []
+    assert on_context(body) == []
 
 
 def test_after_zero_seconds_is_allowed():
@@ -107,7 +96,7 @@ def test_after_zero_seconds_is_allowed():
         id = await ctx.schedule.after(0, "remind")
         return native.schedule.events[id].run_at
 
-    assert run(body) == 1_700_000_000_000
+    assert on_context(body) == 1_700_000_000_000
 
 
 def test_every_sets_a_job_with_its_interval_in_seconds():
@@ -115,7 +104,7 @@ def test_every_sets_a_job_with_its_interval_in_seconds():
         await ctx.cron.every("tick", 7.5, "tick", args=["fast", 1])
         return await ctx.cron.get("tick"), native.cron.jobs["tick"]
 
-    job, stored = run(body)
+    job, stored = on_context(body)
     assert (stored.interval_ms, cbor2.loads(stored.args)) == (7_500, ["fast", 1])
     assert job == CronJobInfo(
         name="tick",
@@ -139,7 +128,7 @@ def test_set_passes_the_expression_timezone_and_history_limit():
         await ctx.cron.set("weekly", "0 9 * * 1", "report")
         return await ctx.cron.get("daily"), native.cron.jobs["weekly"]
 
-    job, weekly = run(body)
+    job, weekly = on_context(body)
     assert job == CronJobInfo(
         name="daily",
         kind="cron",
@@ -170,7 +159,7 @@ def test_a_job_that_ran_gives_its_last_run_in_seconds():
         )
         return await ctx.cron.get("tick")
 
-    job = run(body)
+    job = on_context(body)
     assert (job.next_run_at, job.last_run_at, job.interval) == (
         1_700_000_010.0,
         1_700_000_005.25,
@@ -186,7 +175,7 @@ def test_list_gives_every_job_and_delete_removes_one():
         deleted, again = await ctx.cron.delete("tick"), await ctx.cron.delete("tick")
         return listed, deleted, again, await ctx.cron.get("tick"), await ctx.cron.list()
 
-    listed, deleted, again, gone, left = run(body)
+    listed, deleted, again, gone, left = on_context(body)
     assert [(job.name, job.kind) for job in listed] == [("tick", "every"), ("daily", "cron")]
     assert (deleted, again, gone) == (True, False, None)
     assert [job.name for job in left] == ["daily"]
@@ -201,7 +190,7 @@ def test_an_interval_that_is_not_positive_and_finite_raises_value_error_and_sets
             await ctx.cron.every("tick", interval, "tick")
         return await ctx.cron.list()
 
-    assert run(body) == []
+    assert on_context(body) == []
 
 
 def test_history_gives_each_run_in_seconds_and_rebuilds_the_error_it_failed_with():
@@ -227,7 +216,7 @@ def test_history_gives_each_run_in_seconds_and_rebuilds_the_error_it_failed_with
         ]
         return await ctx.cron.history("daily"), await ctx.cron.history("daily", limit=1)
 
-    fires, limited = run(body)
+    fires, limited = on_context(body)
     assert len(fires) == 3 and len(limited) == 1
     user, internal, ok = fires
     assert (user.action, user.scheduled_at, user.fired_at, user.finished_at, user.result) == (

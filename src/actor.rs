@@ -1,9 +1,12 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyFloat, PyString, PyTuple};
 use rivet_error::RivetError;
-use rivetkit_core::{ActorContext as CoreActorContext, ActorKeySegment};
+use rivetkit_core::{
+	ActorContext as CoreActorContext, ActorKeySegment, ActorWorkKind, ActorWorkRegion,
+};
 
 use crate::conn::Conn;
 use crate::error::{to_core_error, to_py_err};
@@ -184,5 +187,55 @@ impl ActorContext {
 			ctx.wait_for_action_revocation().await;
 			Ok(())
 		})
+	}
+
+	/// Resolves once the actor started to shut down.
+	fn wait_aborted<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+		let signal = self.inner.actor_abort_signal();
+		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+			signal.cancelled().await;
+			Ok(())
+		})
+	}
+
+	/// Begins work that core counts until the region is released: `"keep_awake"`, which also
+	/// holds the actor awake, or `"wait_until"`.
+	fn begin_work(&self, kind: &str) -> PyResult<WorkRegion> {
+		let kind = match kind {
+			"keep_awake" => ActorWorkKind::KeepAwake,
+			"wait_until" => ActorWorkKind::WaitUntil,
+			other => {
+				return Err(PyValueError::new_err(format!(
+					"unknown work kind {other:?}"
+				)));
+			}
+		};
+		Ok(WorkRegion::begin(&self.inner, kind))
+	}
+}
+
+/// Work core counts as running until `release()`, or until Python drops the region: shutdown
+/// waits for it, and work that holds the actor awake keeps it from going to sleep.
+#[pyclass(frozen, name = "WorkRegion", module = "rivetkit._native")]
+pub(crate) struct WorkRegion {
+	inner: Mutex<Option<Box<ActorWorkRegion>>>,
+}
+
+impl WorkRegion {
+	pub(crate) fn begin(ctx: &CoreActorContext, kind: ActorWorkKind) -> Self {
+		Self {
+			inner: Mutex::new(Some(Box::new(ctx.begin_work_region(kind)))),
+		}
+	}
+}
+
+#[pymethods]
+impl WorkRegion {
+	/// Ends the work. Later calls do nothing.
+	pub(crate) fn release(&self) {
+		self.inner
+			.lock()
+			.unwrap_or_else(PoisonError::into_inner)
+			.take();
 	}
 }

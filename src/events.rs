@@ -1,15 +1,16 @@
 use std::collections::HashMap;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use rivetkit_core::error::ActorRuntime;
 use rivetkit_core::{
 	ActorContext as CoreActorContext, ActorEvent, ActorEvents as CoreActorEvents,
-	ActorHttpResponse, ActorWorkKind, ActorWorkRegion, ConnHandle, Reply, Response, ShutdownKind,
+	ActorHttpResponse, ActorWorkKind, ConnHandle, Reply, Response, ShutdownKind,
 };
 use tokio::sync::Mutex;
 
+use crate::actor::WorkRegion;
 use crate::conn::Conn;
 use crate::error::to_core_error;
 use crate::reply::OnceReply;
@@ -328,7 +329,7 @@ pub(crate) struct DisconnectEvent {
 	at_shutdown: bool,
 	/// Core's reply for a disconnect at shutdown. `ConnectionClosed` has none.
 	reply: OnceReply<()>,
-	work: std::sync::Mutex<Option<Box<ActorWorkRegion>>>,
+	work: WorkRegion,
 }
 
 impl DisconnectEvent {
@@ -337,9 +338,7 @@ impl DisconnectEvent {
 			conn,
 			at_shutdown: reply.is_some(),
 			reply: OnceReply::new(reply),
-			work: std::sync::Mutex::new(Some(Box::new(
-				ctx.begin_work_region(ActorWorkKind::DisconnectCallback),
-			))),
+			work: WorkRegion::begin(ctx, ActorWorkKind::DisconnectCallback),
 		}
 	}
 }
@@ -359,9 +358,6 @@ impl DisconnectEvent {
 	/// Ends the event. Later calls do nothing.
 	fn done(&self) {
 		self.reply.send_if_pending(Ok(()));
-		self.work
-			.lock()
-			.unwrap_or_else(PoisonError::into_inner)
-			.take();
+		self.work.release();
 	}
 }

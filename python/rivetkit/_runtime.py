@@ -56,7 +56,7 @@ async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) ->
         start.ready()
         await _Server(definition, actor, start.ctx).serve(start.events)
     finally:
-        await ctx._close_client()
+        await ctx._close()
 
 
 class _Server:

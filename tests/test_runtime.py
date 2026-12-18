@@ -542,7 +542,7 @@ def test_actions_read_aborted_and_ask_for_sleep_or_destroy():
 
     async def main():
         start = FakeStart()
-        start.ctx.aborted = True
+        start.ctx.abort.set()
         event = FakeActionEvent("close")
         await serve(Room, event, start=start)
         return start.ctx.requests, await event.result()
