@@ -6,6 +6,7 @@ it with fakes and no engine.
 
 from __future__ import annotations
 
+import math
 from typing import Any, Awaitable, Literal, Protocol, Union, runtime_checkable
 
 
@@ -35,6 +36,22 @@ class ActorContext(Protocol):
     def region(self) -> str: ...
     @property
     def sql(self) -> Database: ...
+    @property
+    def aborted(self) -> bool: ...
+    def sleep(self) -> None: ...
+    def destroy(self) -> None: ...
+    def wait_shutdown_deadline(self) -> Awaitable[None]:
+        """Resolves when core's shutdown deadline passes; a cleanup hook still running must stop."""
+        ...
+    def wait_action_revoked(self) -> Awaitable[None]:
+        """Resolves when core revokes action execution; actions still running must stop."""
+        ...
+
+
+def milliseconds(seconds: float) -> int:
+    """A duration in whole milliseconds, as the native half takes it. Rounds up, so a duration
+    greater than zero stays greater than zero."""
+    return math.ceil(seconds * 1000)
 
 
 @runtime_checkable

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import signal
@@ -11,8 +12,11 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+
+import cbor2
 
 PORT = int(os.environ.get("RIVET_RUN_ENGINE_PORT", "6420"))
 BASE_URL = f"http://127.0.0.1:{PORT}"
@@ -58,16 +62,21 @@ class Host:
         self.start()
 
 
-def call(actor: str, action: str, key: str, *args: Any) -> tuple[int, Any]:
-    """Calls an action through the gateway. Returns the HTTP status and the decoded body."""
-    query = urllib.parse.urlencode(
-        {
-            "rvt-namespace": "default",
-            "rvt-method": "getOrCreate",
-            "rvt-key": key,
-            "rvt-pool": "default",
-        }
-    )
+def call(actor: str, action: str, key: str, *args: Any, input: Any = None) -> tuple[int, Any]:
+    """Calls an action through the gateway. Returns the HTTP status and the decoded body.
+
+    `input` reaches `on_create` when this call creates the actor.
+    """
+    params = {
+        "rvt-namespace": "default",
+        "rvt-method": "getOrCreate",
+        "rvt-key": key,
+        "rvt-pool": "default",
+    }
+    if input is not None:
+        # The gateway takes CBOR in URL-safe base64 without padding.
+        params["rvt-input"] = base64.urlsafe_b64encode(cbor2.dumps(input)).rstrip(b"=").decode()
+    query = urllib.parse.urlencode(params)
     request = urllib.request.Request(
         f"{BASE_URL}/gateway/{actor}/action/{action}?{query}",
         data=json.dumps({"args": list(args)}).encode(),
@@ -79,3 +88,14 @@ def call(actor: str, action: str, key: str, *args: Any) -> tuple[int, Any]:
             return response.status, json.loads(response.read())
     except urllib.error.HTTPError as error:
         return error.code, json.loads(error.read())
+
+
+def eventually(check: Callable[[], Any], timeout: float = 30) -> Any:
+    """Calls `check` until it returns a truthy value and returns that value. Fails after
+    `timeout` seconds, for engine work that settles in the background."""
+    deadline = time.monotonic() + timeout
+    while not (result := check()):
+        if time.monotonic() > deadline:
+            raise AssertionError(f"no truthy result within {timeout} s; the last was {result!r}")
+        time.sleep(0.25)
+    return result

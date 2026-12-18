@@ -5,7 +5,7 @@ use pyo3::types::{PyBytes, PyFloat, PyString, PyTuple};
 use rivet_error::RivetError;
 use rivetkit_core::{ActorContext as CoreActorContext, ActorKeySegment};
 
-use crate::error::to_core_error;
+use crate::error::{to_core_error, to_py_err};
 use crate::events::ActorEvents;
 use crate::reply::OnceReply;
 use crate::sql::Database;
@@ -105,5 +105,41 @@ impl ActorContext {
 	#[getter]
 	fn sql(&self) -> Database {
 		Database::new(self.inner.sql().clone())
+	}
+
+	/// True once the actor started to shut down.
+	#[getter]
+	fn aborted(&self) -> bool {
+		self.inner.actor_aborted()
+	}
+
+	fn sleep(&self) -> PyResult<()> {
+		// Core tracks the request as shutdown work when it runs inside the runtime, as it
+		// does for the Rust SDK.
+		let _runtime = pyo3_async_runtimes::tokio::get_runtime().enter();
+		self.inner.sleep().map_err(to_py_err)
+	}
+
+	fn destroy(&self) -> PyResult<()> {
+		let _runtime = pyo3_async_runtimes::tokio::get_runtime().enter();
+		self.inner.destroy().map_err(to_py_err)
+	}
+
+	/// Resolves when core's shutdown deadline passes and cleanup still running must stop.
+	fn wait_shutdown_deadline<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+		let deadline = self.inner.shutdown_deadline_token();
+		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+			deadline.cancelled().await;
+			Ok(())
+		})
+	}
+
+	/// Resolves when core revokes action execution: actions still running must stop.
+	fn wait_action_revoked<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+		let ctx = self.inner.clone();
+		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+			ctx.wait_for_action_revocation().await;
+			Ok(())
+		})
 	}
 }

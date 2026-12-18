@@ -25,7 +25,22 @@ class Actor:
         self.ctx = ctx
 
     async def on_migrate(self) -> None:
-        """Runs on every start, before any action, inside one SQL transaction."""
+        """Runs on every start, first, inside one SQL transaction."""
+
+    async def on_create(self, input: Any) -> None:
+        """Runs on the first start only, after `on_migrate`. `input` is the decoded input the
+        actor was created with, or None. Store what later starts need in SQL."""
+
+    async def on_wake(self) -> None:
+        """Runs on every start, last. Requests wait until it finishes."""
+
+    async def on_sleep(self) -> None:
+        """Runs when the actor starts to sleep. It is cancelled when the shutdown grace period
+        runs out."""
+
+    async def on_destroy(self) -> None:
+        """Runs when an awake actor is destroyed. It is cancelled when the shutdown grace period
+        runs out."""
 
 
 @overload

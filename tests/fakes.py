@@ -23,6 +23,11 @@ class Once:
         self.outcome = (kind, value)
         self.settled.set()
 
+    async def answered(self) -> None:
+        """Waits for the outcome. A runtime that never answers fails the test instead of
+        hanging it."""
+        await asyncio.wait_for(self.settled.wait(), 5)
+
 
 class FakeActionEvent(Once):
     def __init__(self, name: str, *args: Any, raw_args: bytes | None = None) -> None:
@@ -38,7 +43,7 @@ class FakeActionEvent(Once):
 
     async def result(self) -> Any:
         """The decoded output, or the exception the action failed with, raised."""
-        await self.settled.wait()
+        await self.answered()
         assert self.outcome is not None
         kind, value = self.outcome
         if kind == "fail":
@@ -127,11 +132,30 @@ class FakeTransaction:
 
 @dataclass
 class FakeContext:
+    """`requests` records `sleep()` and `destroy()` calls. Setting `deadline` or `revoked` is
+    core's shutdown deadline passing or core revoking action execution."""
+
     actor_id: str = "actor-1"
     name: str = "counter"
     key: tuple[str | float, ...] = ("key-1",)
     region: str = "local"
     sql: FakeDatabase = field(default_factory=FakeDatabase)
+    aborted: bool = False
+    requests: list[str] = field(default_factory=list)
+    deadline: asyncio.Event = field(default_factory=asyncio.Event)
+    revoked: asyncio.Event = field(default_factory=asyncio.Event)
+
+    def sleep(self) -> None:
+        self.requests.append("sleep")
+
+    def destroy(self) -> None:
+        self.requests.append("destroy")
+
+    async def wait_shutdown_deadline(self) -> None:
+        await self.deadline.wait()
+
+    async def wait_action_revoked(self) -> None:
+        await self.revoked.wait()
 
 
 @dataclass

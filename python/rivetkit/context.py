@@ -28,3 +28,18 @@ class ActorContext:
     @property
     def region(self) -> str:
         return self._native.region
+
+    @property
+    def aborted(self) -> bool:
+        """True once the actor started to shut down, before `on_sleep` or `on_destroy` runs."""
+        return self._native.aborted
+
+    def sleep(self) -> None:
+        """Asks Rivet to put the actor to sleep: `on_sleep` runs and the actor leaves memory.
+        The next request wakes it."""
+        self._native.sleep()
+
+    def destroy(self) -> None:
+        """Asks Rivet to destroy the actor: `on_destroy` runs, then the actor and its database
+        are deleted."""
+        self._native.destroy()

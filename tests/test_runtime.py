@@ -3,9 +3,11 @@ from __future__ import annotations
 import asyncio
 import logging
 
+import cbor2
 import pytest
 from fakes import FakeActionEvent, FakeCleanupEvent, FakeStart
 
+import rivetkit._runtime as runtime
 from rivetkit import Actor, RivetError, UserError, action
 from rivetkit._runtime import run_actor
 from rivetkit.actor import define_actor
@@ -55,7 +57,7 @@ async def serve(cls, *events, start=None):
         start.events.push(event)
     loop = asyncio.create_task(run_actor(define_actor("counter", cls), start))
     for event in events:
-        await event.settled.wait()
+        await event.answered()
     start.events.close()
     await loop
     return start
@@ -146,25 +148,74 @@ def test_wrong_argument_count_fails():
         call(Counter, "add", 1, 2, 3)
 
 
-def test_start_order_is_construct_then_ready_then_events():
-    order = []
+def recorder(order):
+    """An actor class that records its construction, each start hook and `ping` in `order`."""
 
-    class Recorder(Actor):
+    class Room(Actor):
         def __init__(self, ctx):
             super().__init__(ctx)
             order.append("init")
+
+        async def on_migrate(self):
+            order.append("on_migrate")
+
+        async def on_create(self, input):
+            order.append(("on_create", input))
+
+        async def on_wake(self):
+            order.append("on_wake")
 
         @action
         def ping(self):
             order.append("ping")
 
+    return Room
+
+
+@pytest.mark.parametrize(
+    "raw_input, decoded", [(cbor2.dumps({"topic": "rust"}), {"topic": "rust"}), (None, None)]
+)
+def test_a_new_actor_runs_every_start_hook_in_order_then_ready_then_events(raw_input, decoded):
+    order = []
+
     async def main():
-        start = FakeStart()
-        start.log = order
-        await serve(Recorder, FakeActionEvent("ping"), start=start)
+        start = FakeStart(input=raw_input, log=order)
+        await serve(recorder(order), FakeActionEvent("ping"), start=start)
 
     asyncio.run(main())
-    assert order == ["init", "ready", "ping"]
+    assert order == ["init", "on_migrate", ("on_create", decoded), "on_wake", "ready", "ping"]
+
+
+def test_an_existing_actor_skips_on_create():
+    order = []
+
+    async def main():
+        start = FakeStart(input=cbor2.dumps(7), is_new=False, log=order)
+        await serve(recorder(order), FakeActionEvent("ping"), start=start)
+
+    asyncio.run(main())
+    assert order == ["init", "on_migrate", "on_wake", "ready", "ping"]
+
+
+@pytest.mark.parametrize("hook", ["on_create", "on_wake"])
+def test_a_failing_start_hook_fails_the_start_with_its_cause_and_is_logged(hook, caplog):
+    async def broken(self, *args):
+        raise RuntimeError(f"{hook} broke")
+
+    cls = type("Broken", (Actor,), {hook: broken})
+
+    async def main():
+        start = FakeStart()
+        with pytest.raises(RuntimeError):
+            await run_actor(define_actor("broken", cls), start)
+        return start
+
+    with caplog.at_level(logging.ERROR, logger="rivetkit"):
+        start = asyncio.run(main())
+    assert start.log == ["fail"]
+    assert str(start.startup.outcome[1]) == f"{hook} broke"
+    [record] = caplog.records
+    assert record.exc_info is not None
 
 
 def test_context_identity_reaches_the_actor():
@@ -315,8 +366,6 @@ def test_on_migrate_failure_rolls_back_and_fails_the_start(caplog):
 
 
 def test_on_migrate_that_overruns_its_timeout_fails_the_start(monkeypatch):
-    import rivetkit._runtime as runtime
-
     monkeypatch.setattr(runtime, "MIGRATION_HOOK_TIMEOUT", 0.01)
 
     class Hangs(Actor):
@@ -325,10 +374,187 @@ def test_on_migrate_that_overruns_its_timeout_fails_the_start(monkeypatch):
 
     async def main():
         start = FakeStart()
-        with pytest.raises(asyncio.TimeoutError):
+        with pytest.raises(RivetError):
             await run_actor(define_actor("hangs", Hangs), start)
         return start
 
     start = asyncio.run(main())
     assert start.log == ["fail"]
+    exc = start.startup.outcome[1]
+    assert (exc.group, exc.code) == ("actor", "callback_timed_out")
+    assert exc.message == "callback `on_migrate` timed out after 10 ms"
+    assert exc.metadata == {"callback_name": "on_migrate", "duration_ms": 10}
     assert start.ctx.sql.log[-1] == ("rollback",)
+
+
+def test_on_migrate_that_raises_timeout_error_itself_keeps_its_own_error():
+    class Raises(Actor):
+        async def on_migrate(self):
+            raise asyncio.TimeoutError("the hook's own timeout")
+
+    async def main():
+        start = FakeStart()
+        with pytest.raises(asyncio.TimeoutError, match="the hook's own timeout"):
+            await run_actor(define_actor("raises", Raises), start)
+        return start
+
+    assert asyncio.run(main()).log == ["fail"]
+
+
+def test_an_action_past_its_time_limit_is_cancelled_and_fails_with_action_timed_out(
+    monkeypatch, caplog
+):
+    monkeypatch.setattr(runtime, "ACTION_TIMEOUT", 0.01)
+    cancelled = []
+
+    class Slow(Actor):
+        @action
+        async def hang(self):
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.append("hang")
+                raise
+
+        @action
+        def ping(self):
+            return "pong"
+
+    async def main():
+        start = FakeStart()
+        slow = start.events.push(FakeActionEvent("hang"))
+        loop = asyncio.create_task(run_actor(define_actor("slow", Slow), start))
+        await slow.answered()
+        after = start.events.push(FakeActionEvent("ping"))
+        await after.answered()
+        start.events.close()
+        await loop
+        return slow.outcome, await after.result()
+
+    with caplog.at_level(logging.ERROR, logger="rivetkit"):
+        (kind, exc), after = asyncio.run(main())
+    assert kind == "fail"
+    assert (exc.group, exc.code, exc.message) == ("actor", "action_timed_out", "Action timed out")
+    assert cancelled == ["hang"]
+    assert after == "pong"
+    [record] = caplog.records
+    assert record.exc_info is not None
+
+
+@pytest.mark.parametrize("reason, hook", [("sleep", "on_sleep"), ("destroy", "on_destroy")])
+def test_cleanup_runs_the_hook_of_its_reason_and_answers_done(reason, hook):
+    ran = []
+
+    class Room(Actor):
+        async def on_sleep(self):
+            ran.append("on_sleep")
+
+        async def on_destroy(self):
+            ran.append("on_destroy")
+
+    async def main():
+        cleanup = FakeCleanupEvent(reason)
+        await serve(Room, cleanup)
+        return cleanup.outcome
+
+    assert asyncio.run(main()) == ("done", None)
+    assert ran == [hook]
+
+
+def test_a_failing_cleanup_hook_fails_the_event_with_its_cause_and_is_logged(caplog):
+    class Broken(Actor):
+        async def on_destroy(self):
+            raise RuntimeError("cleanup broke")
+
+    async def main():
+        cleanup, late = FakeCleanupEvent("destroy"), FakeActionEvent("ping")
+        await serve(Broken, cleanup, late)
+        return cleanup.outcome, late.outcome
+
+    with caplog.at_level(logging.ERROR, logger="rivetkit"):
+        (kind, exc), (late_kind, _) = asyncio.run(main())
+    assert kind == "fail" and str(exc) == "cleanup broke"
+    assert late_kind == "fail"  # the loop kept serving: `ping` is not an action of `Broken`
+    [record] = caplog.records
+    assert record.exc_info is not None and record.exc_info[0] is RuntimeError
+
+
+def test_the_shutdown_deadline_cancels_a_running_cleanup_hook_and_answers_done(caplog):
+    async def main():
+        entered = asyncio.Event()
+        cancelled = []
+
+        class Stuck(Actor):
+            async def on_sleep(self):
+                entered.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    cancelled.append("on_sleep")
+                    raise
+
+        start = FakeStart()
+        cleanup = start.events.push(FakeCleanupEvent("sleep"))
+        loop = asyncio.create_task(run_actor(define_actor("stuck", Stuck), start))
+        await entered.wait()
+        start.ctx.deadline.set()
+        await cleanup.answered()
+        start.events.close()
+        await loop
+        return cleanup.outcome, cancelled
+
+    with caplog.at_level(logging.WARNING, logger="rivetkit"):
+        outcome, cancelled = asyncio.run(main())
+    assert outcome == ("done", None)
+    assert cancelled == ["on_sleep"]
+    [record] = caplog.records
+    assert record.levelno == logging.WARNING
+
+
+def test_revocation_cancels_running_actions_and_every_later_one():
+    async def main():
+        entered = asyncio.Event()
+        ran = []
+
+        class Slow(Actor):
+            @action
+            async def hang(self):
+                ran.append("hang")
+                entered.set()
+                await asyncio.Event().wait()
+
+        start = FakeStart()
+        running = start.events.push(FakeActionEvent("hang"))
+        loop = asyncio.create_task(run_actor(define_actor("slow", Slow), start))
+        await entered.wait()
+        start.ctx.revoked.set()
+        await running.answered()
+        late = start.events.push(FakeActionEvent("hang"))
+        await late.answered()
+        start.events.close()
+        await loop
+        return [running.outcome, late.outcome], ran
+
+    outcomes, ran = asyncio.run(main())
+    for kind, exc in outcomes:
+        assert kind == "fail"
+        assert (exc.group, exc.code) == ("actor", "shutdown_timeout")
+    assert ran == ["hang"]
+
+
+def test_actions_read_aborted_and_ask_for_sleep_or_destroy():
+    class Room(Actor):
+        @action
+        def close(self):
+            self.ctx.sleep()
+            self.ctx.destroy()
+            return self.ctx.aborted
+
+    async def main():
+        start = FakeStart()
+        start.ctx.aborted = True
+        event = FakeActionEvent("close")
+        await serve(Room, event, start=start)
+        return start.ctx.requests, await event.result()
+
+    assert asyncio.run(main()) == (["sleep", "destroy"], True)

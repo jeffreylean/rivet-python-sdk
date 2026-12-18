@@ -7,7 +7,6 @@ statement; core refuses SQL that holds more than one.
 from __future__ import annotations
 
 import contextlib
-import math
 from collections.abc import AsyncIterator, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -86,7 +85,7 @@ class Sql:
             raise RuntimeError("a transaction is already open in this context")
         if timeout is not None and not timeout > 0:
             raise ValueError("transaction timeout must be greater than zero")
-        timeout_ms = None if timeout is None else math.ceil(timeout * 1000)
+        timeout_ms = None if timeout is None else _protocol.milliseconds(timeout)
         tx = await self._native.begin(name, timeout_ms)
         token = _active.set((self, tx))
         try:
