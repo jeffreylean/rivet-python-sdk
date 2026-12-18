@@ -4,7 +4,9 @@ runs one actor start over them."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import sqlite3
+from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -32,11 +34,32 @@ class Once:
         await asyncio.wait_for(self.settled.wait(), 5)
 
 
+class FakeConn:
+    """One connection. `disconnects` records the reason of each `disconnect` call."""
+
+    def __init__(self, id: str = "conn-1", params: Any = None) -> None:
+        self.id = id
+        self.params = _codec.encode(params)
+        self.disconnects: list[str | None] = []
+
+    async def disconnect(self, reason: str | None) -> None:
+        self.disconnects.append(reason)
+
+
 class FakeActionEvent(Once):
-    def __init__(self, name: str, *args: Any, raw_args: bytes | None = None) -> None:
+    kind = "action"
+
+    def __init__(
+        self,
+        name: str,
+        *args: Any,
+        raw_args: bytes | None = None,
+        conn: FakeConn | None = None,
+    ) -> None:
         super().__init__()
         self.name = name
         self.args = _codec.encode(list(args)) if raw_args is None else raw_args
+        self.conn = conn
 
     def reply(self, output: bytes) -> None:
         self.settle("reply", output)
@@ -54,16 +77,49 @@ class FakeActionEvent(Once):
         return _codec.decode(value)
 
 
-class FakeCleanupEvent(Once):
-    def __init__(self, reason: Literal["sleep", "destroy"] = "sleep") -> None:
-        super().__init__()
-        self.reason = reason
+class FakeHookEvent(Once):
+    """An event answered with `done` or `fail`."""
 
     def done(self) -> None:
         self.settle("done")
 
     def fail(self, exc: BaseException) -> None:
         self.settle("fail", exc)
+
+
+class FakeCleanupEvent(FakeHookEvent):
+    kind = "cleanup"
+
+    def __init__(self, reason: Literal["sleep", "destroy"] = "sleep") -> None:
+        super().__init__()
+        self.reason = reason
+
+
+class FakeBeforeConnectEvent(FakeHookEvent):
+    kind = "before_connect"
+
+    def __init__(self, params: Any = None, *, raw_params: bytes | None = None) -> None:
+        super().__init__()
+        self.params = _codec.encode(params) if raw_params is None else raw_params
+
+
+class FakeConnectEvent(FakeHookEvent):
+    kind = "connect"
+
+    def __init__(self, conn: FakeConn) -> None:
+        super().__init__()
+        self.conn = conn
+
+
+class FakeDisconnectEvent(Once):
+    kind = "disconnect"
+
+    def __init__(self, conn: FakeConn) -> None:
+        super().__init__()
+        self.conn = conn
+
+    def done(self) -> None:
+        self.settle("done")
 
 
 class FakeEvents:
@@ -136,7 +192,8 @@ class FakeTransaction:
 @dataclass
 class FakeContext:
     """`requests` records `sleep()` and `destroy()` calls. Setting `deadline` or `revoked` is
-    core's shutdown deadline passing or core revoking action execution."""
+    core's shutdown deadline passing or core revoking action execution. `connections` is core's
+    list of open connections."""
 
     actor_id: str = "actor-1"
     name: str = "counter"
@@ -147,6 +204,10 @@ class FakeContext:
     requests: list[str] = field(default_factory=list)
     deadline: asyncio.Event = field(default_factory=asyncio.Event)
     revoked: asyncio.Event = field(default_factory=asyncio.Event)
+    connections: dict[str, FakeConn] = field(default_factory=dict)
+
+    def conns(self) -> list[FakeConn]:
+        return list(self.connections.values())
 
     def sleep(self) -> None:
         self.requests.append("sleep")
@@ -179,15 +240,25 @@ class FakeStart:
         self.startup.settle("fail", exc)
 
 
-async def serve(cls, *events, start=None, options=ActorOptions()):
-    """Runs one actor start over `events`. Once every event is answered, closes the channel, as
-    core does after the actor stops, and waits for the receive loop to end."""
+@contextlib.asynccontextmanager
+async def running(cls, *, start=None, options=ActorOptions()) -> AsyncIterator[FakeStart]:
+    """Runs one actor start while the block pushes events to `start.events`. When the block
+    ends, closes the channel, as core does after the actor stops, and waits for the receive
+    loop to end."""
     start = start or FakeStart()
-    for event in events:
-        start.events.push(event)
     loop = asyncio.create_task(run_actor(define_actor("counter", cls, options), start))
-    for event in events:
-        await event.answered()
-    start.events.close()
-    await loop
+    try:
+        yield start
+    finally:
+        start.events.close()
+        await loop
+
+
+async def serve(cls, *events, start=None, options=ActorOptions()):
+    """Runs one actor start over `events` until every event is answered."""
+    async with running(cls, start=start, options=options) as start:
+        for event in events:
+            start.events.push(event)
+        for event in events:
+            await event.answered()
     return start

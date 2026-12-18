@@ -5,7 +5,7 @@ import logging
 
 import cbor2
 import pytest
-from fakes import FakeActionEvent, FakeCleanupEvent, FakeStart, serve
+from fakes import FakeActionEvent, FakeCleanupEvent, FakeStart, running, serve
 
 from rivetkit import Actor, ActorOptions, RivetError, UserError, action
 from rivetkit._runtime import run_actor
@@ -246,6 +246,27 @@ def test_cleanup_is_answered_and_the_loop_runs_until_the_channel_closes():
     assert asyncio.run(main()) == (("done", None), 4)
 
 
+def test_a_running_cleanup_hook_does_not_hold_up_actions():
+    async def main():
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        class Sleepy(Counter):
+            async def on_sleep(self):
+                entered.set()
+                await release.wait()
+
+        async with running(Sleepy) as start:
+            cleanup = start.events.push(FakeCleanupEvent("sleep"))
+            await entered.wait()
+            during = await start.events.push(FakeActionEvent("add", 2)).result()
+            assert cleanup.outcome is None
+            release.set()
+            await cleanup.answered()
+        return during, cleanup.outcome
+
+    assert asyncio.run(main()) == (2, ("done", None))
+
+
 def test_unfinished_actions_are_cancelled_with_an_error_reply_when_the_channel_closes():
     class Slow(Actor):
         @action
@@ -253,15 +274,11 @@ def test_unfinished_actions_are_cancelled_with_an_error_reply_when_the_channel_c
             await asyncio.Event().wait()
 
     async def main():
-        started, queued = FakeActionEvent("hang"), FakeActionEvent("hang")
-        start = FakeStart()
-        start.events.push(started)
-        loop = asyncio.create_task(run_actor(define_actor("slow", Slow), start))
-        await asyncio.sleep(0.01)
-        # The second action is cancelled before its task ever runs.
-        start.events.push(queued)
-        start.events.close()
-        await loop
+        async with running(Slow) as start:
+            started = start.events.push(FakeActionEvent("hang"))
+            await asyncio.sleep(0.01)
+            # The second action is cancelled before its task ever runs.
+            queued = start.events.push(FakeActionEvent("hang"))
         return started.outcome, queued.outcome
 
     outcomes = asyncio.run(main())
@@ -403,15 +420,11 @@ def test_an_action_past_action_timeout_is_cancelled_and_fails_with_action_timed_
             return "pong"
 
     async def main():
-        start = FakeStart()
-        slow = start.events.push(FakeActionEvent("hang"))
-        options = ActorOptions(action_timeout=0.01)
-        loop = asyncio.create_task(run_actor(define_actor("slow", Slow, options), start))
-        await slow.answered()
-        after = start.events.push(FakeActionEvent("ping"))
-        await after.answered()
-        start.events.close()
-        await loop
+        async with running(Slow, options=ActorOptions(action_timeout=0.01)) as start:
+            slow = start.events.push(FakeActionEvent("hang"))
+            await slow.answered()
+            after = start.events.push(FakeActionEvent("ping"))
+            await after.answered()
         return slow.outcome, await after.result()
 
     with caplog.at_level(logging.ERROR, logger="rivetkit"):
@@ -476,14 +489,11 @@ def test_the_shutdown_deadline_cancels_a_running_cleanup_hook_and_answers_done(c
                     cancelled.append("on_sleep")
                     raise
 
-        start = FakeStart()
-        cleanup = start.events.push(FakeCleanupEvent("sleep"))
-        loop = asyncio.create_task(run_actor(define_actor("stuck", Stuck), start))
-        await entered.wait()
-        start.ctx.deadline.set()
-        await cleanup.answered()
-        start.events.close()
-        await loop
+        async with running(Stuck) as start:
+            cleanup = start.events.push(FakeCleanupEvent("sleep"))
+            await entered.wait()
+            start.ctx.deadline.set()
+            await cleanup.answered()
         return cleanup.outcome, cancelled
 
     with caplog.at_level(logging.WARNING, logger="rivetkit"):
@@ -506,17 +516,14 @@ def test_revocation_cancels_running_actions_and_every_later_one():
                 entered.set()
                 await asyncio.Event().wait()
 
-        start = FakeStart()
-        running = start.events.push(FakeActionEvent("hang"))
-        loop = asyncio.create_task(run_actor(define_actor("slow", Slow), start))
-        await entered.wait()
-        start.ctx.revoked.set()
-        await running.answered()
-        late = start.events.push(FakeActionEvent("hang"))
-        await late.answered()
-        start.events.close()
-        await loop
-        return [running.outcome, late.outcome], ran
+        async with running(Slow) as start:
+            first = start.events.push(FakeActionEvent("hang"))
+            await entered.wait()
+            start.ctx.revoked.set()
+            await first.answered()
+            late = start.events.push(FakeActionEvent("hang"))
+            await late.answered()
+        return [first.outcome, late.outcome], ran
 
     outcomes, ran = asyncio.run(main())
     for kind, exc in outcomes:

@@ -1,15 +1,16 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, PoisonError};
 
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use rivetkit_core::error::ActorRuntime;
 use rivetkit_core::{
 	ActorContext as CoreActorContext, ActorEvent, ActorEvents as CoreActorEvents,
-	ActorHttpResponse, Reply, Response, ShutdownKind,
+	ActorHttpResponse, ActorWorkKind, ActorWorkRegion, ConnHandle, Reply, Response, ShutdownKind,
 };
 use tokio::sync::Mutex;
 
+use crate::conn::Conn;
 use crate::error::to_core_error;
 use crate::reply::OnceReply;
 
@@ -46,10 +47,14 @@ impl ActorEvents {
 	}
 }
 
+/// Every event Python handles. Each one has a `kind` the runtime dispatches on.
 #[derive(IntoPyObject)]
 enum PythonEvent {
 	Action(ActionEvent),
 	Cleanup(CleanupEvent),
+	BeforeConnect(BeforeConnectEvent),
+	Connect(ConnectEvent),
+	Disconnect(DisconnectEvent),
 }
 
 /// The single place that decides which core events reach Python. Every other kind gets the
@@ -57,11 +62,16 @@ enum PythonEvent {
 async fn route(ctx: &CoreActorContext, event: ActorEvent) -> Option<PythonEvent> {
 	match event {
 		ActorEvent::Action {
-			name, args, reply, ..
+			name,
+			args,
+			conn,
+			reply,
+			..
 		} => {
 			return Some(PythonEvent::Action(ActionEvent {
 				name,
 				args,
+				conn,
 				reply: OnceReply::new(Some(reply)),
 			}));
 		}
@@ -74,11 +84,45 @@ async fn route(ctx: &CoreActorContext, event: ActorEvent) -> Option<PythonEvent>
 				reply: OnceReply::new(Some(reply)),
 			}));
 		}
-		ActorEvent::ConnectionPreflight { reply, .. }
-		| ActorEvent::ConnectionOpen { reply, .. }
-		| ActorEvent::SubscribeRequest { reply, .. }
-		| ActorEvent::RunWake { reply, .. } => reply.send(Ok(())),
-		ActorEvent::ConnectionClosed { .. } => {}
+		ActorEvent::ConnectionPreflight { params, reply, .. } => {
+			return Some(PythonEvent::BeforeConnect(BeforeConnectEvent {
+				params,
+				reply: OnceReply::new(Some(reply)),
+			}));
+		}
+		ActorEvent::ConnectionOpen { conn, reply, .. } => {
+			return Some(PythonEvent::Connect(ConnectEvent {
+				conn,
+				reply: OnceReply::new(Some(reply)),
+			}));
+		}
+		ActorEvent::ConnectionClosed { conn } => {
+			return Some(PythonEvent::Disconnect(DisconnectEvent::new(
+				ctx, conn, None,
+			)));
+		}
+		// Core sends this for each connection at shutdown. It closes only the transport and
+		// sends no `ConnectionClosed`, so this is the connection's one disconnect event, as the
+		// Node adapter handles it.
+		ActorEvent::DisconnectConn {
+			conn_id,
+			reason,
+			reply,
+		} => {
+			let conn = { ctx.conns().find(|conn| conn.id() == conn_id) };
+			let Some(conn) = conn else {
+				reply.send(Ok(()));
+				return None;
+			};
+			let event = DisconnectEvent::new(ctx, conn, Some(reply));
+			match ctx.disconnect_conn_with_reason(conn_id, reason).await {
+				Ok(()) => return Some(PythonEvent::Disconnect(event)),
+				Err(error) => event.reply.send_if_pending(Err(error)),
+			}
+		}
+		ActorEvent::SubscribeRequest { reply, .. } | ActorEvent::RunWake { reply, .. } => {
+			reply.send(Ok(()))
+		}
 		ActorEvent::HttpRequest { reply, .. } => reply.send(
 			Response::from_parts(404, HashMap::new(), Vec::new()).map(ActorHttpResponse::Buffered),
 		),
@@ -91,11 +135,6 @@ async fn route(ctx: &CoreActorContext, event: ActorEvent) -> Option<PythonEvent>
 			reply.send(Err(anyhow::anyhow!("websockets not supported")))
 		}
 		ActorEvent::SerializeState { reply, .. } => reply.send(Ok(Vec::new())),
-		ActorEvent::DisconnectConn {
-			conn_id,
-			reason,
-			reply,
-		} => reply.send(ctx.disconnect_conn_with_reason(conn_id, reason).await),
 		ActorEvent::WorkflowHistoryRequested { reply } => not_configured(reply, "workflow history"),
 		ActorEvent::WorkflowReplayRequested { reply, .. } => {
 			not_configured(reply, "workflow replay")
@@ -116,15 +155,27 @@ pub(crate) struct ActionEvent {
 	#[pyo3(get)]
 	name: String,
 	args: Vec<u8>,
+	conn: Option<ConnHandle>,
 	reply: OnceReply<Vec<u8>>,
 }
 
 #[pymethods]
 impl ActionEvent {
+	#[classattr]
+	fn kind() -> &'static str {
+		"action"
+	}
+
 	/// The CBOR-encoded arguments, as the client sent them.
 	#[getter]
 	fn args<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
 		PyBytes::new(py, &self.args)
+	}
+
+	/// The connection that called the action, if any.
+	#[getter]
+	fn conn(&self) -> Option<Conn> {
+		self.conn.clone().map(Conn::from)
 	}
 
 	fn reply(&self, output: &[u8]) -> PyResult<()> {
@@ -146,11 +197,117 @@ pub(crate) struct CleanupEvent {
 
 #[pymethods]
 impl CleanupEvent {
+	#[classattr]
+	fn kind() -> &'static str {
+		"cleanup"
+	}
+
 	fn done(&self) -> PyResult<()> {
 		self.reply.send(Ok(()))
 	}
 
 	fn fail(&self, exc: &Bound<'_, PyAny>) -> PyResult<()> {
 		self.reply.send(Err(to_core_error(exc)))
+	}
+}
+
+/// A client wants to connect. The connection is not in core's list yet.
+#[pyclass(frozen, name = "BeforeConnectEvent", module = "rivetkit._native")]
+pub(crate) struct BeforeConnectEvent {
+	params: Vec<u8>,
+	reply: OnceReply<()>,
+}
+
+#[pymethods]
+impl BeforeConnectEvent {
+	#[classattr]
+	fn kind() -> &'static str {
+		"before_connect"
+	}
+
+	/// The CBOR-encoded params; CBOR null when the client sent none.
+	#[getter]
+	fn params<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+		PyBytes::new(py, &self.params)
+	}
+
+	fn done(&self) -> PyResult<()> {
+		self.reply.send(Ok(()))
+	}
+
+	fn fail(&self, exc: &Bound<'_, PyAny>) -> PyResult<()> {
+		self.reply.send(Err(to_core_error(exc)))
+	}
+}
+
+/// A connection is in core's list and opens once this event is done.
+#[pyclass(frozen, name = "ConnectEvent", module = "rivetkit._native")]
+pub(crate) struct ConnectEvent {
+	conn: ConnHandle,
+	reply: OnceReply<()>,
+}
+
+#[pymethods]
+impl ConnectEvent {
+	#[classattr]
+	fn kind() -> &'static str {
+		"connect"
+	}
+
+	#[getter]
+	fn conn(&self) -> Conn {
+		Conn::from(self.conn.clone())
+	}
+
+	fn done(&self) -> PyResult<()> {
+		self.reply.send(Ok(()))
+	}
+
+	fn fail(&self, exc: &Bound<'_, PyAny>) -> PyResult<()> {
+		self.reply.send(Err(to_core_error(exc)))
+	}
+}
+
+/// A connection closed. Until `done()`, or until Python drops the event, core counts it as
+/// disconnect work: the actor does not go to sleep, and shutdown waits for it.
+#[pyclass(frozen, name = "DisconnectEvent", module = "rivetkit._native")]
+pub(crate) struct DisconnectEvent {
+	conn: ConnHandle,
+	/// Core's reply for a disconnect at shutdown. `ConnectionClosed` has none.
+	reply: OnceReply<()>,
+	work: std::sync::Mutex<Option<Box<ActorWorkRegion>>>,
+}
+
+impl DisconnectEvent {
+	fn new(ctx: &CoreActorContext, conn: ConnHandle, reply: Option<Reply<()>>) -> Self {
+		Self {
+			conn,
+			reply: OnceReply::new(reply),
+			work: std::sync::Mutex::new(Some(Box::new(
+				ctx.begin_work_region(ActorWorkKind::DisconnectCallback),
+			))),
+		}
+	}
+}
+
+#[pymethods]
+impl DisconnectEvent {
+	#[classattr]
+	fn kind() -> &'static str {
+		"disconnect"
+	}
+
+	#[getter]
+	fn conn(&self) -> Conn {
+		Conn::from(self.conn.clone())
+	}
+
+	/// Ends the event. Later calls do nothing.
+	fn done(&self) {
+		self.reply.send_if_pending(Ok(()));
+		self.work
+			.lock()
+			.unwrap_or_else(PoisonError::into_inner)
+			.take();
 	}
 }

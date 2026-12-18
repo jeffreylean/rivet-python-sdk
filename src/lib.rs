@@ -2,6 +2,7 @@
 //! `rivetkit-core`; the receive loop and every SDK behavior live in Python.
 
 mod actor;
+mod conn;
 mod error;
 mod events;
 mod registry;
@@ -22,6 +23,10 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	m.add_class::<events::ActorEvents>()?;
 	m.add_class::<events::ActionEvent>()?;
 	m.add_class::<events::CleanupEvent>()?;
+	m.add_class::<events::BeforeConnectEvent>()?;
+	m.add_class::<events::ConnectEvent>()?;
+	m.add_class::<events::DisconnectEvent>()?;
+	m.add_class::<conn::Conn>()?;
 	m.add_class::<sql::Database>()?;
 	m.add_class::<sql::Transaction>()?;
 	Ok(())

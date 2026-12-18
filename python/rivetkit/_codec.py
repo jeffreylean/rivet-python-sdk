@@ -28,6 +28,12 @@ def decode(data: bytes) -> Any:
     return cbor2.loads(data)
 
 
+def decode_optional(data: bytes | None) -> Any:
+    """`data` decoded, or None when there is none. Rivet sends CBOR null for an absent value,
+    which decodes to None too."""
+    return decode(data) if data else None
+
+
 def decode_args(data: bytes) -> list[Any]:
     """Positional action arguments, as `decode_positional` reads them.
 

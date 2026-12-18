@@ -93,11 +93,13 @@ def test_options_default_to_core_defaults_and_the_node_adapter_limits():
     options = ActorOptions()
     assert (options.sleep_timeout, options.sleep_grace_period) == (None, None)
     assert (options.on_migrate_timeout, options.action_timeout) == (30.0, 60.0)
+    assert (options.on_before_connect_timeout, options.on_connect_timeout) == (5.0, 5.0)
 
 
-@pytest.mark.parametrize(
-    "option", ["sleep_timeout", "sleep_grace_period", "on_migrate_timeout", "action_timeout"]
-)
+LIMITS = ["on_migrate_timeout", "action_timeout", "on_before_connect_timeout", "on_connect_timeout"]
+
+
+@pytest.mark.parametrize("option", ["sleep_timeout", "sleep_grace_period", *LIMITS])
 @pytest.mark.parametrize(
     "value, error",
     [
@@ -116,7 +118,7 @@ def test_options_must_be_finite_numbers_greater_than_zero(option, value, error):
         ActorOptions(**{option: value})
 
 
-@pytest.mark.parametrize("option", ["on_migrate_timeout", "action_timeout"])
+@pytest.mark.parametrize("option", LIMITS)
 def test_options_with_a_limit_of_their_own_cannot_be_none(option):
     with pytest.raises(TypeError, match=option):
         ActorOptions(**{option: None})
@@ -142,7 +144,12 @@ def test_register_hands_core_the_options_in_milliseconds(monkeypatch):
         "tuned",
         Fine,
         options=ActorOptions(
-            sleep_timeout=1, sleep_grace_period=2.5, on_migrate_timeout=0.0001, action_timeout=90
+            sleep_timeout=1,
+            sleep_grace_period=2.5,
+            on_migrate_timeout=0.0001,
+            action_timeout=90,
+            on_before_connect_timeout=0.25,
+            on_connect_timeout=7,
         ),
     )
     assert registered == {
@@ -152,19 +159,28 @@ def test_register_hands_core_the_options_in_milliseconds(monkeypatch):
             "sleep_grace_period_ms": None,
             "on_migrate_timeout_ms": 30_000,
             "action_timeout_ms": 60_000,
+            "on_before_connect_timeout_ms": 5_000,
+            "on_connect_timeout_ms": 5_000,
         },
         "tuned": {
             "sleep_timeout_ms": 1_000,
             "sleep_grace_period_ms": 2_500,
             "on_migrate_timeout_ms": 1,
             "action_timeout_ms": 90_000,
+            "on_before_connect_timeout_ms": 250,
+            "on_connect_timeout_ms": 7_000,
         },
     }
 
 
 def test_the_native_registry_accepts_every_option():
     options = ActorOptions(
-        sleep_timeout=1, sleep_grace_period=2, on_migrate_timeout=3, action_timeout=4_294_967.295
+        sleep_timeout=1,
+        sleep_grace_period=2,
+        on_migrate_timeout=3,
+        action_timeout=4,
+        on_before_connect_timeout=5,
+        on_connect_timeout=4_294_967.295,
     )
     Registry().register("actor", Fine, options=options)
 

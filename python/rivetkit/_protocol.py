@@ -7,7 +7,7 @@ it with fakes and no engine.
 from __future__ import annotations
 
 import math
-from typing import Any, Awaitable, Literal, Protocol, Union, overload, runtime_checkable
+from typing import Any, Awaitable, Literal, Protocol, Union, overload
 
 
 ExecuteOutput = tuple[list[str], list[list[Any]], int, Union[int, None]]
@@ -25,6 +25,16 @@ class Database(Protocol):
     def begin(self, name: str | None, timeout_ms: int | None) -> Awaitable[Transaction]: ...
 
 
+class Conn(Protocol):
+    @property
+    def id(self) -> str: ...
+    @property
+    def params(self) -> bytes:
+        """CBOR; null when the client sent no params."""
+        ...
+    def disconnect(self, reason: str | None) -> Awaitable[None]: ...
+
+
 class ActorContext(Protocol):
     @property
     def actor_id(self) -> str: ...
@@ -40,6 +50,9 @@ class ActorContext(Protocol):
     def aborted(self) -> bool: ...
     def sleep(self) -> None: ...
     def destroy(self) -> None: ...
+    def conns(self) -> list[Conn]:
+        """The open connections, read from core's list on each call."""
+        ...
     def wait_shutdown_deadline(self) -> Awaitable[None]:
         """Resolves when core's shutdown deadline passes; a cleanup hook still running must stop."""
         ...
@@ -60,14 +73,19 @@ def milliseconds(seconds: float | None) -> int | None:
     return None if seconds is None else math.ceil(seconds * 1000)
 
 
-@runtime_checkable
 class ActionEvent(Protocol):
     """A client called an action. Use `reply` or `fail` once."""
 
     @property
+    def kind(self) -> Literal["action"]: ...
+    @property
     def name(self) -> str: ...
     @property
     def args(self) -> bytes: ...
+    @property
+    def conn(self) -> Conn | None:
+        """The calling connection, or None when the call came with none."""
+        ...
     def reply(self, output: bytes) -> None: ...
     def fail(self, exc: BaseException) -> None: ...
 
@@ -76,12 +94,48 @@ class CleanupEvent(Protocol):
     """The actor is going to sleep or being destroyed. Use `done` or `fail` once."""
 
     @property
+    def kind(self) -> Literal["cleanup"]: ...
+    @property
     def reason(self) -> Literal["sleep", "destroy"]: ...
     def done(self) -> None: ...
     def fail(self, exc: BaseException) -> None: ...
 
 
-Event = Union[ActionEvent, CleanupEvent]
+class BeforeConnectEvent(Protocol):
+    """A client wants to connect; `fail` rejects it. Use `done` or `fail` once."""
+
+    @property
+    def kind(self) -> Literal["before_connect"]: ...
+    @property
+    def params(self) -> bytes:
+        """CBOR; null when the client sent no params."""
+        ...
+    def done(self) -> None: ...
+    def fail(self, exc: BaseException) -> None: ...
+
+
+class ConnectEvent(Protocol):
+    """A connection is in core's list; `fail` rejects it. Use `done` or `fail` once."""
+
+    @property
+    def kind(self) -> Literal["connect"]: ...
+    @property
+    def conn(self) -> Conn: ...
+    def done(self) -> None: ...
+    def fail(self, exc: BaseException) -> None: ...
+
+
+class DisconnectEvent(Protocol):
+    """A connection closed. Core keeps the actor awake, and shutdown waits, until `done`."""
+
+    @property
+    def kind(self) -> Literal["disconnect"]: ...
+    @property
+    def conn(self) -> Conn: ...
+    def done(self) -> None: ...
+
+
+Event = Union[ActionEvent, CleanupEvent, BeforeConnectEvent, ConnectEvent, DisconnectEvent]
 
 
 class ActorEvents(Protocol):

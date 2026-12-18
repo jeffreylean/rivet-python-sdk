@@ -12,6 +12,7 @@ from types import MappingProxyType
 from typing import Any, Callable, TypeVar, overload
 
 from . import _protocol
+from .conn import Conn
 from .context import ActorContext
 
 _F = TypeVar("_F", bound=Callable[..., Any])
@@ -48,6 +49,19 @@ class Actor:
         """Runs when an awake actor is destroyed. It is cancelled when the shutdown grace period
         runs out."""
 
+    async def on_before_connect(self, params: Any) -> None:
+        """Runs when a client connects, over a WebSocket or for one HTTP action call. `params`
+        is the decoded params the client sent, or None. Raise to reject the connection. The
+        connection is not in `ctx.conns` yet."""
+
+    async def on_connect(self, conn: Conn) -> None:
+        """Runs once the connection is in `ctx.conns`. Raise to reject it."""
+
+    async def on_disconnect(self, conn: Conn) -> None:
+        """Runs when a connection closes for any reason: the client left, `conn.disconnect()`
+        was called, or the actor is going to sleep or being destroyed. An error it raises is
+        logged."""
+
 
 @overload
 def action(fn: _F, /) -> _F: ...
@@ -83,6 +97,11 @@ class ActorOptions:
     """Time limit for `on_migrate`."""
     action_timeout: float = 60.0
     """Time limit for one action."""
+    on_before_connect_timeout: float = 5.0
+    """Time limit for `on_before_connect`."""
+    on_connect_timeout: float = 5.0
+    """Time limit for `on_connect` and `on_disconnect`. Rivet also gives a WebSocket this long
+    to connect, both hooks included."""
 
     def __post_init__(self) -> None:
         for option in dataclasses.fields(self):

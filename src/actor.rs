@@ -5,6 +5,7 @@ use pyo3::types::{PyBytes, PyFloat, PyString, PyTuple};
 use rivet_error::RivetError;
 use rivetkit_core::{ActorContext as CoreActorContext, ActorKeySegment};
 
+use crate::conn::Conn;
 use crate::error::{to_core_error, to_py_err};
 use crate::events::ActorEvents;
 use crate::reply::OnceReply;
@@ -111,6 +112,11 @@ impl ActorContext {
 	#[getter]
 	fn aborted(&self) -> bool {
 		self.inner.actor_aborted()
+	}
+
+	/// The open connections, read from core's list.
+	fn conns(&self) -> Vec<Conn> {
+		self.inner.conns().map(Conn::from).collect()
 	}
 
 	fn sleep(&self) -> PyResult<()> {

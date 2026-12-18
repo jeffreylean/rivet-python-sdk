@@ -32,6 +32,8 @@ class Registry:
             sleep_grace_period_ms=milliseconds(options.sleep_grace_period),
             on_migrate_timeout_ms=milliseconds(options.on_migrate_timeout),
             action_timeout_ms=milliseconds(options.action_timeout),
+            on_before_connect_timeout_ms=milliseconds(options.on_before_connect_timeout),
+            on_connect_timeout_ms=milliseconds(options.on_connect_timeout),
         )
         self._definitions[name] = definition
 

@@ -20,6 +20,7 @@ import cbor2
 
 PORT = int(os.environ.get("RIVET_RUN_ENGINE_PORT", "6420"))
 BASE_URL = f"http://127.0.0.1:{PORT}"
+TOKEN = "default"
 
 
 class Host:
@@ -62,11 +63,9 @@ class Host:
         self.start()
 
 
-def call(actor: str, action: str, key: str, *args: Any, input: Any = None) -> tuple[int, Any]:
-    """Calls an action through the gateway. Returns the HTTP status and the decoded body.
-
-    `input` reaches `on_create` when this call creates the actor.
-    """
+def query(key: str, input: Any = None) -> str:
+    """The `rvt-*` query that gets or creates the actor with `key`. `input` reaches `on_create`
+    when the request creates the actor."""
     params = {
         "rvt-namespace": "default",
         "rvt-method": "getOrCreate",
@@ -76,11 +75,24 @@ def call(actor: str, action: str, key: str, *args: Any, input: Any = None) -> tu
     if input is not None:
         # The gateway takes CBOR in URL-safe base64 without padding.
         params["rvt-input"] = base64.urlsafe_b64encode(cbor2.dumps(input)).rstrip(b"=").decode()
-    query = urllib.parse.urlencode(params)
+    return urllib.parse.urlencode(params)
+
+
+def call(
+    actor: str, action: str, key: str, *args: Any, input: Any = None, params: Any = None
+) -> tuple[int, Any]:
+    """Calls an action through the gateway. Returns the HTTP status and the decoded body.
+
+    `input` reaches `on_create` when this call creates the actor. `params` are the connection
+    params `on_before_connect` gets.
+    """
+    headers = {"x-rivet-token": TOKEN, "content-type": "application/json"}
+    if params is not None:
+        headers["x-rivet-conn-params"] = json.dumps(params)
     request = urllib.request.Request(
-        f"{BASE_URL}/gateway/{actor}/action/{action}?{query}",
+        f"{BASE_URL}/gateway/{actor}/action/{action}?{query(key, input)}",
         data=json.dumps({"args": list(args)}).encode(),
-        headers={"x-rivet-token": "default", "content-type": "application/json"},
+        headers=headers,
         method="POST",
     )
     try:

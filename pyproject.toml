@@ -11,7 +11,7 @@ requires-python = ">=3.10"
 dependencies = ["cbor2>=6.3"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "maturin>=1.16,<2"]
+dev = ["pytest>=8", "maturin>=1.16,<2", "websockets>=15"]
 
 [tool.maturin]
 module-name = "rivetkit._native"

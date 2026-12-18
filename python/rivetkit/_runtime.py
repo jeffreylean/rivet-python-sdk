@@ -1,4 +1,4 @@
-"""The start order, the receive loop and action dispatch for one actor start."""
+"""The start order, the receive loop and the handler of each event kind for one actor start."""
 
 from __future__ import annotations
 
@@ -7,11 +7,13 @@ import functools
 import inspect
 import logging
 from collections.abc import Awaitable, Callable
-from typing import Any, TypeVar
+from dataclasses import dataclass
+from typing import Any, TypeVar, Union
 
 from . import _codec, _protocol
 from .actor import Actor, ActorDefinition
-from .context import ActorContext
+from .conn import Conn
+from .context import ActorContext, caller
 from .errors import RivetError, UserError
 
 log = logging.getLogger("rivetkit")
@@ -26,8 +28,9 @@ MIGRATION_TRANSACTION_TIMEOUT = 300.0
 async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) -> None:
     """Starts one actor and serves its events until core closes the channel.
 
-    Only `on_migrate` and actions have time limits, from the definition's options; the other
-    hooks have none, as in the Rust SDK.
+    `on_create` and `on_wake` have no time limit, as in the Rust SDK. `on_sleep` and
+    `on_destroy` run until core's shutdown deadline. `on_migrate`, actions and the connection
+    hooks have the limits of the definition's options.
     """
     try:
         ctx = ActorContext(start.ctx)
@@ -41,7 +44,7 @@ async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) ->
                     limit, _call(actor.on_migrate), _callback_timed_out("on_migrate", limit)
                 )
         if start.is_new and _overrides(definition, "on_create"):
-            await _call(actor.on_create, _codec.decode(start.input) if start.input else None)
+            await _call(actor.on_create, _codec.decode_optional(start.input))
         if _overrides(definition, "on_wake"):
             await _call(actor.on_wake)
     except Exception as exc:
@@ -49,107 +52,209 @@ async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) ->
         start.fail(exc)
         raise
     start.ready()
-    await _serve(definition, actor, start)
+    await _Server(definition, actor, start.ctx).serve(start.events)
 
 
-async def _serve(definition: ActorDefinition, actor: Actor, start: _protocol.ActorStart) -> None:
-    """The receive loop. It owns three kinds of work: the action tasks in `actions`, the
-    revocation watcher, and at most one cleanup hook, which it awaits inline."""
-    actions: set[asyncio.Task[None]] = set()
-    # When core revokes action execution, or when the loop ends and cancels the watcher, every
-    # action task is cancelled; each one answers `actor/shutdown_timeout`.
-    revocation = asyncio.ensure_future(start.ctx.wait_action_revoked())
-    revocation.add_done_callback(lambda _: _cancel_all(actions))
-    try:
-        while (event := await start.events.recv()) is not None:
-            if isinstance(event, _protocol.ActionEvent):
-                task = asyncio.create_task(_run_action(definition, actor, event))
-                actions.add(task)
-                task.add_done_callback(functools.partial(_on_action_done, actions, event))
-                if revocation.done():
+class _Server:
+    """The receive loop of one actor start, and the handler of each event kind."""
+
+    def __init__(
+        self, definition: ActorDefinition, actor: Actor, native: _protocol.ActorContext
+    ) -> None:
+        self.definition = definition
+        self.actor = actor
+        self.native = native
+
+    async def serve(self, events: _protocol.ActorEvents) -> None:
+        """Runs each event as its own task, so no user code holds up the loop or another event.
+
+        When core revokes action execution, every action task, running or later, is cancelled.
+        When the channel closes, every task still running is cancelled and awaited. A cancelled
+        task's event gets the answer its handler gives for cancellation.
+        """
+        actions: set[asyncio.Task[None]] = set()
+        hooks: set[asyncio.Task[None]] = set()
+        revocation = asyncio.ensure_future(self.native.wait_action_revoked())
+        revocation.add_done_callback(lambda _: _cancel_all(actions))
+        try:
+            while (event := await events.recv()) is not None:
+                handler = _HANDLERS[event.kind]
+                tasks = actions if handler.revocable else hooks
+                task = asyncio.create_task(handler.run(self, event))
+                tasks.add(task)
+                task.add_done_callback(
+                    functools.partial(_on_done, tasks, handler.cancelled, event)
+                )
+                if handler.revocable and revocation.done():
                     task.cancel()
-            else:
-                await _run_cleanup(definition, actor, start.ctx, event)
-    finally:
-        revocation.cancel()
-        await asyncio.gather(*actions, return_exceptions=True)
+        finally:
+            revocation.cancel()
+            _cancel_all(hooks)
+            await asyncio.gather(*actions, *hooks, return_exceptions=True)
 
+    async def action(self, event: _protocol.ActionEvent) -> None:
+        attr = self.definition.actions.get(event.name)
+        if attr is None:
+            event.fail(
+                RivetError("actor", "action_not_found", f"Action `{event.name}` was not found.")
+            )
+            return
+        # Set before `_within` starts the action's own task, which copies this context.
+        caller.set(None if event.conn is None else Conn(event.conn))
+        try:
+            output = await _within(
+                self.definition.options.action_timeout,
+                _call(getattr(self.actor, attr), *_codec.decode_args(event.args)),
+                RivetError("actor", "action_timed_out", "Action timed out"),
+            )
+            encoded = _codec.encode(output)
+        except Exception as exc:
+            self._reject(event, exc, f"action {event.name!r}")
+        else:
+            event.reply(encoded)
 
-async def _run_action(
-    definition: ActorDefinition, actor: Actor, event: _protocol.ActionEvent
-) -> None:
-    attr = definition.actions.get(event.name)
-    if attr is None:
-        event.fail(
-            RivetError("actor", "action_not_found", f"Action `{event.name}` was not found.")
+    async def cleanup(self, event: _protocol.CleanupEvent) -> None:
+        """Runs `on_sleep` or `on_destroy` and answers `event` with its outcome, as the Rust
+        SDK does. When core's shutdown deadline passes first, the hook is cancelled and the event
+        is answered as done, as the Node adapter answers it."""
+        hook = "on_sleep" if event.reason == "sleep" else "on_destroy"
+        if not _overrides(self.definition, hook):
+            event.done()
+            return
+        work = asyncio.ensure_future(_call(getattr(self.actor, hook)))
+        deadline = asyncio.ensure_future(self.native.wait_shutdown_deadline())
+        try:
+            await asyncio.wait((work, deadline), return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            deadline.cancel()
+            if not work.done():
+                work.cancel()
+                await asyncio.wait((work,))
+        if work.cancelled():
+            log.warning(
+                "%s of actor %r (%s) was cancelled at the shutdown deadline",
+                hook,
+                self.definition.name,
+                self.native.actor_id,
+            )
+            event.done()
+        elif (exc := work.exception()) is not None:
+            self._log_failure(hook, exc)
+            event.fail(exc)
+        else:
+            event.done()
+
+    async def before_connect(self, event: _protocol.BeforeConnectEvent) -> None:
+        await self._guard(
+            event,
+            "on_before_connect",
+            self.definition.options.on_before_connect_timeout,
+            _codec.decode_optional(event.params),
         )
-        return
-    try:
-        output = await _within(
-            definition.options.action_timeout,
-            _call(getattr(actor, attr), *_codec.decode_args(event.args)),
-            RivetError("actor", "action_timed_out", "Action timed out"),
+
+    async def connect(self, event: _protocol.ConnectEvent) -> None:
+        await self._guard(
+            event, "on_connect", self.definition.options.on_connect_timeout, Conn(event.conn)
         )
-        encoded = _codec.encode(output)
-    except Exception as exc:
-        # A `UserError` is sent to the client on purpose. Core may hide anything else behind
-        # `internal_error`, so the traceback has to be in this process's log.
+
+    async def disconnect(self, event: _protocol.DisconnectEvent) -> None:
+        """Runs `on_disconnect` within `on_connect_timeout`, as the Node adapter does. Nothing
+        waits on its outcome, so an error is only logged."""
+        hook = "on_disconnect"
+        if _overrides(self.definition, hook):
+            limit = self.definition.options.on_connect_timeout
+            try:
+                await _within(
+                    limit,
+                    _call(self.actor.on_disconnect, Conn(event.conn)),
+                    _callback_timed_out(hook, limit),
+                )
+            except Exception as exc:
+                self._log_failure(hook, exc)
+        event.done()
+
+    async def _guard(self, event: _Guarded, hook: str, limit: float, *args: Any) -> None:
+        """Runs `hook` with `args` within `limit`: the event is done when the hook returns, and
+        fails with what it raises."""
+        if _overrides(self.definition, hook):
+            try:
+                await _within(
+                    limit, _call(getattr(self.actor, hook), *args), _callback_timed_out(hook, limit)
+                )
+            except Exception as exc:
+                self._reject(event, exc, hook)
+                return
+        event.done()
+
+    def _reject(self, event: _Guarded | _protocol.ActionEvent, exc: Exception, what: str) -> None:
+        """Fails `event` with `exc`. A `UserError` is meant for the client. Core may hide
+        anything else behind `internal_error`, so its traceback has to be in this process's
+        log."""
         if not isinstance(exc, UserError):
-            log.exception("action %r of actor %r failed", event.name, definition.name)
+            self._log_failure(what, exc)
         event.fail(exc)
-    else:
-        event.reply(encoded)
+
+    def _log_failure(self, what: str, exc: BaseException) -> None:
+        log.error(
+            "%s of actor %r (%s) failed",
+            what,
+            self.definition.name,
+            self.native.actor_id,
+            exc_info=exc,
+        )
 
 
-def _on_action_done(
-    tasks: set[asyncio.Task[None]], event: _protocol.ActionEvent, task: asyncio.Task[None]
+_Guarded = Union[_protocol.BeforeConnectEvent, _protocol.ConnectEvent]
+
+
+@dataclass(frozen=True)
+class _Handler:
+    run: Callable[[_Server, Any], Awaitable[None]]
+    cancelled: Callable[[Any], None]
+    """Answers the event of a cancelled task, which may have been cancelled before it ran."""
+    revocable: bool = False
+    """Core revoking action execution cancels the task."""
+
+
+def _fail_with(code: str, message: str) -> Callable[[Any], None]:
+    return lambda event: event.fail(RivetError("actor", code, message))
+
+
+def _done(event: Any) -> None:
+    event.done()
+
+
+# A connection hook still running when the loop ends fails as the Node adapter fails one when its
+# abort token fires.
+_stopping = _fail_with("stopping", "Actor is stopping.")
+
+_HANDLERS: dict[str, _Handler] = {
+    "action": _Handler(
+        _Server.action, _fail_with("shutdown_timeout", "Actor shutdown timed out."), revocable=True
+    ),
+    "cleanup": _Handler(_Server.cleanup, _done),
+    "before_connect": _Handler(_Server.before_connect, _stopping),
+    "connect": _Handler(_Server.connect, _stopping),
+    "disconnect": _Handler(_Server.disconnect, _done),
+}
+
+
+def _on_done(
+    tasks: set[asyncio.Task[None]],
+    cancelled: Callable[[Any], None],
+    event: Any,
+    task: asyncio.Task[None],
 ) -> None:
     tasks.discard(task)
-    # A task cancelled before it began never runs its body, so the reply is sent here.
+    # A cancelled handler did not answer its event, and a task cancelled before it began never
+    # ran at all, so the event is answered here.
     if task.cancelled():
-        event.fail(RivetError("actor", "shutdown_timeout", "Actor shutdown timed out."))
+        cancelled(event)
 
 
 def _cancel_all(tasks: set[asyncio.Task[None]]) -> None:
     for task in list(tasks):
         task.cancel()
-
-
-async def _run_cleanup(
-    definition: ActorDefinition,
-    actor: Actor,
-    native: _protocol.ActorContext,
-    event: _protocol.CleanupEvent,
-) -> None:
-    """Runs `on_sleep` or `on_destroy` and answers `event` with its outcome, as the Rust SDK
-    does. When core's shutdown deadline passes first, the hook is cancelled and the event is
-    answered as done, as the Node adapter answers it."""
-    hook = "on_sleep" if event.reason == "sleep" else "on_destroy"
-    if not _overrides(definition, hook):
-        event.done()
-        return
-    work = asyncio.ensure_future(_call(getattr(actor, hook)))
-    deadline = asyncio.ensure_future(native.wait_shutdown_deadline())
-    try:
-        await asyncio.wait((work, deadline), return_when=asyncio.FIRST_COMPLETED)
-    finally:
-        deadline.cancel()
-        if not work.done():
-            work.cancel()
-            await asyncio.wait((work,))
-    if work.cancelled():
-        log.warning(
-            "%s of actor %r (%s) was cancelled at the shutdown deadline",
-            hook,
-            definition.name,
-            native.actor_id,
-        )
-        event.done()
-    elif (exc := work.exception()) is not None:
-        log.error("%s of actor %r (%s) failed", hook, definition.name, native.actor_id, exc_info=exc)
-        event.fail(exc)
-    else:
-        event.done()
 
 
 def _overrides(definition: ActorDefinition, hook: str) -> bool:

@@ -33,6 +33,8 @@ impl Registry {
 
 	/// Registers `entry`, an async callable that receives each `ActorStart` of actor `name`.
 	/// The options are in milliseconds; an option left out keeps core's default.
+	// Python passes each option as a keyword argument, so each is a parameter here.
+	#[allow(clippy::too_many_arguments)]
 	#[pyo3(signature = (
 		name,
 		entry,
@@ -41,6 +43,8 @@ impl Registry {
 		sleep_grace_period_ms=None,
 		on_migrate_timeout_ms=None,
 		action_timeout_ms=None,
+		on_before_connect_timeout_ms=None,
+		on_connect_timeout_ms=None,
 	))]
 	fn register(
 		&mut self,
@@ -50,6 +54,8 @@ impl Registry {
 		sleep_grace_period_ms: Option<u32>,
 		on_migrate_timeout_ms: Option<u32>,
 		action_timeout_ms: Option<u32>,
+		on_before_connect_timeout_ms: Option<u32>,
+		on_connect_timeout_ms: Option<u32>,
 	) -> PyResult<()> {
 		let registry = self.inner.as_mut().ok_or_else(already_serving)?;
 		let locals = self.locals.clone();
@@ -61,6 +67,8 @@ impl Registry {
 			sleep_grace_period_ms,
 			on_migrate_timeout_ms,
 			action_timeout_ms,
+			on_before_connect_timeout_ms,
+			on_connect_timeout_ms,
 			..ActorConfigInput::default()
 		});
 		let factory = ActorFactory::new_with_manual_startup_ready(config, move |mut start| {
