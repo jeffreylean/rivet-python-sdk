@@ -1,0 +1,12 @@
+/target/
+.venv/
+__pycache__/
+*.py[cod]
+*.so
+*.dylib
+*.pyd
+/dist/
+.pytest_cache/
+.ruff_cache/
+.audit/
+.rivetkit/
