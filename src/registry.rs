@@ -6,6 +6,7 @@ use pyo3_async_runtimes::TaskLocals;
 use rivetkit_core::{
 	ActorConfig, ActorConfigInput, ActorFactory, CoreRegistry, Reply, ServeConfig,
 };
+use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use crate::actor::{ActorStart, start_error};
@@ -18,6 +19,24 @@ pub(crate) struct Registry {
 	/// The event loop `serve()` runs on; every actor entry coroutine runs there.
 	locals: Arc<OnceLock<TaskLocals>>,
 	shutdown: CancellationToken,
+	readiness: watch::Sender<Readiness>,
+}
+
+/// Where a serving registry reaches the engine, as `ServeConfig::from_env()` resolved it.
+#[derive(Clone)]
+struct ServedAt {
+	endpoint: String,
+	token: Option<String>,
+	namespace: String,
+	pool_name: String,
+}
+
+#[derive(Clone)]
+enum Readiness {
+	Pending,
+	/// Core's envoy got the engine's init, so the engine can route to this registry's actors.
+	Ready(ServedAt),
+	Stopped,
 }
 
 #[pymethods]
@@ -28,6 +47,7 @@ impl Registry {
 			inner: Some(CoreRegistry::new()),
 			locals: Arc::new(OnceLock::new()),
 			shutdown: CancellationToken::new(),
+			readiness: watch::channel(Readiness::Pending).0,
 		}
 	}
 
@@ -96,17 +116,49 @@ impl Registry {
 		let registry = self.inner.take().ok_or_else(already_serving)?;
 		let _ = self.locals.set(locals);
 		let shutdown = self.shutdown.clone();
+		let readiness = self.readiness.clone();
 		pyo3_async_runtimes::tokio::future_into_py(py, async move {
-			let config = ServeConfig::from_env().map_err(to_py_err)?;
-			registry
-				.serve_with_config(config, shutdown)
-				.await
-				.map_err(to_py_err)
+			let result: anyhow::Result<()> = async {
+				let config = ServeConfig::from_env()?;
+				let served_at = ServedAt {
+					endpoint: config.endpoint.clone(),
+					token: config.token.clone(),
+					namespace: config.namespace.clone(),
+					pool_name: config.pool_name.clone(),
+				};
+				let ready = readiness.clone();
+				registry
+					.serve_with_config_and_handle_observer(config, shutdown, move |_| {
+						ready.send_replace(Readiness::Ready(served_at.clone()));
+					})
+					.await
+			}
+			.await;
+			readiness.send_replace(Readiness::Stopped);
+			result.map_err(to_py_err)
 		})
 	}
 
 	fn shutdown(&self) {
 		self.shutdown.cancel();
+	}
+
+	/// Resolves to `(endpoint, token, namespace, pool_name)` once the registry joined the
+	/// engine. Raises `RuntimeError` when serving ends first.
+	fn ready<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+		let mut readiness = self.readiness.subscribe();
+		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+			let state = readiness
+				.wait_for(|state| !matches!(state, Readiness::Pending))
+				.await
+				.map(|state| state.clone());
+			match state {
+				Ok(Readiness::Ready(at)) => Ok((at.endpoint, at.token, at.namespace, at.pool_name)),
+				_ => Err(PyRuntimeError::new_err(
+					"the registry stopped serving before it joined the engine",
+				)),
+			}
+		})
 	}
 }
 

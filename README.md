@@ -1,6 +1,6 @@
 # rivetkit for Python
 
-Host [Rivet](https://github.com/rivet-dev/rivet) actors in a Python process. You write an actor as a class, keep its durable data in the actor's SQLite database, and expose methods as actions. Any Rivet client can call those actions through the Rivet gateway, over HTTP or over a WebSocket connection that also receives the actor's events.
+Host [Rivet](https://github.com/rivet-dev/rivet) actors in a Python process. You write an actor as a class, keep its durable data in the actor's SQLite database, and expose methods as actions. Any Rivet client can call those actions through the Rivet gateway, over HTTP or over a WebSocket connection that also receives the actor's events. `rivetkit.client` is such a client, for backends, for other actors and for tests.
 
 The package has two halves. The Rust half binds `rivetkit-core`, the engine-facing runtime that Rivet's own SDKs use. The Python half runs your actor classes on `asyncio`.
 
@@ -79,6 +79,28 @@ The first call creates the actor, so `on_create` receives the input `{"start": 1
 .venv/bin/python -c 'import base64, cbor2; print(base64.urlsafe_b64encode(cbor2.dumps({"start": 10})).rstrip(b"=").decode())'
 ```
 
+The same calls from Python, with `rivetkit.client`:
+
+```python
+import asyncio
+
+from rivetkit import UserError
+from rivetkit.client import Client
+
+
+async def main():
+    async with Client("http://127.0.0.1:6420") as client:
+        counter = client.get_or_create("counter", ["demo"], create_with_input={"start": 10})
+        print(await counter.increment(5))
+        try:
+            await counter.increment(0)
+        except UserError as error:
+            print(error.code, error.metadata)
+
+
+asyncio.run(main())
+```
+
 Press Ctrl+C to stop the host. Its actors go to sleep before it exits.
 
 ### Chat room
@@ -123,6 +145,14 @@ The server sends `Init` first. Then type one JSON message per line, such as thes
 ```
 
 The server answers the action with an `ActionResponse`, whose `id` it writes as `["$BigInt", "1"]`, and sends each `post` as an `Event` with the name and text in `args`. Rivet's gateway documentation (`docs/api/content/gateway/connect.mdx` in the Rivet checkout) describes every message.
+
+[`examples/chat_client.py`](examples/chat_client.py) does the same with `rivetkit.client`. It joins the `lobby` room with a name, prints each `message` event, posts one message and lists the members:
+
+```sh
+.venv/bin/python examples/chat_client.py ann "hi all"
+```
+
+Run it again in another terminal with another name to see both members' messages. Press Ctrl+C to leave.
 
 ## API reference
 
@@ -215,6 +245,7 @@ A client subscribes to an event by name. Override `on_subscribe` to decide who m
 | `broadcast(event, *args)` | Sends `event` to every connection subscribed to it. |
 | `sleep()` | Asks Rivet to put the actor to sleep. `on_sleep` runs, and the next request wakes the actor. |
 | `destroy()` | Asks Rivet to destroy the actor. `on_destroy` runs, then Rivet deletes the actor and its database. A later `getOrCreate` call creates a new, empty actor. |
+| `client()` | A `Client` of the engine the actor runs on. See [Calling other actors](#calling-other-actors). |
 
 ### SQL
 
@@ -230,6 +261,7 @@ The SQLite database is the only durable storage. This SDK has no actor state and
 - Any other exception from an action reaches the client as HTTP 500 with code `internal_error`, and the runtime logs its traceback.
 - `RivetError(group, code, message, metadata=...)` is a structured error. Errors from Rivet arrive as `RivetError`. Metadata must be JSON-serializable.
 - When an action runs past `action_timeout`, the client gets HTTP 408 with code `action_timed_out`. An async action is also cancelled.
+- `rivetkit.client` raises the error an actor sent as `RivetError`, or as `UserError` for group `user`, so `except UserError` catches it on the client as it does in the actor.
 
 ### Options
 
@@ -256,13 +288,126 @@ registry.register("room", Room, options=ActorOptions(sleep_timeout=300, action_t
 - `Registry.start()` serves the actors until the process gets SIGINT or SIGTERM. It blocks.
 - `await Registry.serve()` serves on an event loop that is already running, until `Registry.shutdown()`.
 
+### Client
+
+`rivetkit.client.Client` calls actors through the gateway. Use it with `async with`, or call `await client.close()` when you are done.
+
+```python
+from rivetkit.client import Client
+
+async with Client("http://127.0.0.1:6420") as client:
+    counter = client.get_or_create("counter", ["my-counter"], create_with_input={"start": 10})
+    count = await counter.increment(5)
+```
+
+`Client(endpoint, *, token=None, namespace=None, pool_name=None, headers=None, encoding="cbor", disable_metadata_lookup=False)`:
+
+| Argument | Description |
+| --- | --- |
+| `endpoint` | The engine URL. It can carry the namespace and token as `https://namespace:token@host`. |
+| `token` | The token. Without one, `RIVET_TOKEN`, then `default` for an engine on this machine. |
+| `namespace` | The namespace. Without one, `RIVET_NAMESPACE`, then `default`. |
+| `pool_name` | The pool that new actors run in. Without one, `RIVET_POOL`, then `default`. |
+| `headers` | Headers sent with every request. |
+| `encoding` | The wire encoding, `"cbor"` or `"json"`. |
+| `disable_metadata_lookup` | Skips the first request to the engine's `/metadata`, which can name another endpoint, namespace and token for clients. |
+
+A handle names one actor. Getting a handle sends no request; each call on it is a request of its own. A key is a list of strings, and a single string is a one-part key.
+
+| Method | Description |
+| --- | --- |
+| `client.get(name, key, *, params=None)` | The existing actor. A call fails with code `not_found` when there is none. |
+| `client.get_or_create(name, key, *, params=None, create_with_input=None, create_in_region=None, pool_name=None)` | The actor, created on the first call when there is none. `on_create` then gets `create_with_input`. |
+| `client.get_for_id(name, actor_id, *, params=None)` | The actor with this ID. |
+| `await client.create(name, key, *, params=None, input=None, region=None, pool_name=None)` | Creates the actor now and returns a handle by ID. Fails when the key is taken. |
+| `await handle.action(name, *args)` | Calls an action and returns its output. `await handle.increment(5)` is the same as `await handle.action("increment", 5)`. |
+| `await handle.resolve()` | The actor ID. A `get_or_create` handle creates the actor when there is none. |
+| `handle.connect()` | Opens a connection. Call it inside a running event loop. |
+
+`params` reach `on_before_connect` and `conn.params`.
+
+A connection is a WebSocket that carries actions and receives events. `handle.connect()` returns it at once and opens it in the background:
+
+```python
+async with counter.connect() as conn:
+    off = conn.on("message", lambda name, text: print(name, text))
+    await conn.post("hello")
+    off()
+```
+
+| Member | Description |
+| --- | --- |
+| `await conn.action(name, *args)` | Calls an action over the connection. `await conn.post("hello")` is the same as `await conn.action("post", "hello")`. |
+| `conn.on(event, callback)` | Calls `callback` with the arguments of each `event`, positionally. Returns a function that stops it. |
+| `conn.once(event, callback)` | Calls `callback` for the next `event` only. Returns a function that cancels it. |
+| `conn.on_open(callback)`, `conn.on_close(callback)` | Called each time the connection opens, and each time an open connection closes. |
+| `conn.on_error(callback)` | Called with each error that belongs to no action: a failed attempt to connect, an error the actor sent for the connection, such as a refusal from `on_before_connect`, or the error that stopped the connection. |
+| `conn.on_status_change(callback)` | Called with each new `ConnectionStatus`: `IDLE`, `CONNECTING`, `CONNECTED` or `DISCONNECTED`. |
+| `conn.status` | The current `ConnectionStatus`. |
+| `await conn.disconnect()` | Closes the connection. `async with` calls it on exit. |
+
+Each `on_*` method returns a function that removes the callback. A callback can be a plain function or a coroutine function, which runs as its own task.
+
+The connection reconnects by itself, as the Rust client does: at once after an open connection drops, and after 1 s, doubling up to 30 s, after a failed attempt. Each new connection subscribes to its events again. It stops for good when the actor is destroyed, when Rivet refuses the token, and when the actor of a `get_for_id` handle, or of a `get` handle that never connected, does not exist. Its status is then `IDLE`, and its actions raise the error that stopped it.
+
+An action waits while the connection opens or reconnects. An action that was sent before the connection dropped fails, because its answer can no longer arrive; it may still have run. To give up on an action, cancel it, for example with `asyncio.wait_for`. An action not yet sent is then never sent.
+
+Errors:
+
+| Error | When |
+| --- | --- |
+| `RivetError`, `UserError` | Rivet or the actor sent an error. |
+| `HttpRequestError` | A request got no answer, or an answer the client could not read. The network library's exception is the `__cause__`. |
+| `ActorConnDisposed` | An action on a connection after `disconnect()`, or one still pending when it ran. |
+| `ActorClientError` | The base of the two above. A call on a closed client raises it too. |
+
+A connection that closed with a reason such as `actor.destroyed#...` fails its actions with a `RivetError` of that group and code, and one that closed without such a reason with an `ActorClientError`.
+
+### Calling other actors
+
+`self.ctx.client()` returns a `Client` of the engine the actor runs on, with the endpoint, token, namespace and pool that the registry uses. Each call returns the same client, and the client closes when the actor stops.
+
+```python
+class Teller(Actor):
+    @action
+    async def deposit(self, account, amount):
+        ledger = self.ctx.client().get_or_create("ledger", [account])
+        return await ledger.add(amount)
+```
+
+An error the other actor raises arrives as a `RivetError` or `UserError`. When the action does not catch a `UserError`, the original caller gets the same code, message and metadata.
+
+### Testing
+
+`rivetkit.testing.serve(registry)` serves a registry inside a test. It starts serving on the running event loop, waits until the registry joined the engine, and yields a `Client`. When the block ends, it closes the client, shuts the registry down and waits until it stopped.
+
+```python
+import asyncio
+
+from rivetkit import Registry
+from rivetkit.testing import serve
+
+
+def test_increment():
+    registry = Registry()
+    registry.register("counter", Counter)
+
+    async def main():
+        async with serve(registry) as client:
+            return await client.get_or_create("counter", ["test"]).increment(5)
+
+    assert asyncio.run(main()) == 5
+```
+
+A registry serves once, so each `serve` block needs a registry of its own. Like `Registry.serve()`, `serve` starts a local engine when `RIVET_ENDPOINT` is not set.
+
 ## Not yet supported
 
 - Hibernating WebSockets. When an actor sleeps, it closes its connections, and clients reconnect to wake it.
 - Schedules.
 - Raw HTTP and WebSocket handlers.
-- A Python client library. Call actions through the gateway.
+- In the client: the BARE encoding, raw `fetch` and `web_socket` calls on a handle, queues, the SSE transport, and typed clients.
 - Named SQL bindings, such as `:name` and `$name`.
 - More than one statement in one `execute` call.
-- Rivet's tagged values, such as `["$BigInt", "..."]`. They arrive as plain lists.
+- Rivet's tagged values, such as `["$BigInt", "..."]`. They arrive as plain lists, in actors and in the client.
 - Windows.

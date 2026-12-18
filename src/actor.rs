@@ -103,6 +103,27 @@ impl ActorContext {
 		self.inner.region()
 	}
 
+	/// Where `ctx.client()` reaches the engine: what the registry's envoy connected with.
+	#[getter]
+	fn client_endpoint(&self) -> Option<&str> {
+		self.inner.client_endpoint()
+	}
+
+	#[getter]
+	fn client_token(&self) -> Option<&str> {
+		self.inner.client_token()
+	}
+
+	#[getter]
+	fn client_namespace(&self) -> Option<&str> {
+		self.inner.client_namespace()
+	}
+
+	#[getter]
+	fn client_pool_name(&self) -> Option<&str> {
+		self.inner.client_pool_name()
+	}
+
 	#[getter]
 	fn sql(&self) -> Database {
 		Database::new(self.inner.sql().clone())

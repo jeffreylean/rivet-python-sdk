@@ -1,4 +1,5 @@
-"""Host for test_gateway_client.py: a ledger that reports what reached it."""
+"""Host for test_gateway_client.py and test_gateway_client_in_actors.py: a ledger that reports
+what reached it, and a teller that calls the ledger through `ctx.client()`."""
 
 import json
 
@@ -58,6 +59,17 @@ class Ledger(Actor):
         raise ValueError("secret-detail-7f3a")
 
 
+class Teller(Actor):
+    @action
+    async def deposit(self, ledger_key, amount):
+        return await self.ctx.client().get_or_create("ledger", ledger_key).add(amount)
+
+    @action
+    async def refused(self, ledger_key, amount):
+        return await self.ctx.client().get_or_create("ledger", ledger_key).refuse(amount)
+
+
 registry = Registry()
 registry.register("ledger", Ledger)
+registry.register("teller", Teller)
 registry.start()

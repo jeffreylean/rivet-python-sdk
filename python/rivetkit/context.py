@@ -6,7 +6,9 @@ from types import MappingProxyType
 from typing import Any
 
 from . import _codec, _protocol
+from .client import Client
 from .conn import Conn
+from .errors import RivetError
 from .sql import Sql
 
 caller: ContextVar[Conn | None] = ContextVar("rivetkit_caller", default=None)
@@ -21,6 +23,7 @@ class ActorContext:
         self._native = native
         self.sql = Sql(native.sql)
         """The actor's SQLite database, its only durable storage."""
+        self._client: Client | None = None
 
     @property
     def actor_id(self) -> str:
@@ -70,3 +73,37 @@ class ActorContext:
         """Asks Rivet to destroy the actor: `on_destroy` runs, then the actor and its database
         are deleted."""
         self._native.destroy()
+
+    def client(self) -> Client:
+        """A client of the engine this actor runs on, for calling other actors. Each call
+        returns the same client; it closes when the actor stops."""
+        if self._client is None:
+            native = self._native
+            endpoint = native.client_endpoint
+            namespace = native.client_namespace
+            pool_name = native.client_pool_name
+            for component, value in (
+                ("endpoint", endpoint),
+                ("namespace", namespace),
+                ("pool name", pool_name),
+            ):
+                if value is None:
+                    raise RivetError(
+                        "actor",
+                        "not_configured",
+                        f"Actor capability 'actor client {component}' is not configured.",
+                    )
+            # These are the settings the registry reached the engine with, so a metadata lookup
+            # has nothing to add, as in the Rust SDK.
+            self._client = Client(
+                endpoint,  # type: ignore[arg-type]
+                token=native.client_token,
+                namespace=namespace,
+                pool_name=pool_name,
+                disable_metadata_lookup=True,
+            )
+        return self._client
+
+    async def _close_client(self) -> None:
+        if self._client is not None:
+            await self._client.close()

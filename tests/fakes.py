@@ -221,6 +221,10 @@ class FakeContext:
     revoked: asyncio.Event = field(default_factory=asyncio.Event)
     connections: dict[str, FakeConn] = field(default_factory=dict)
     broadcasts: list[tuple[str, Any]] = field(default_factory=list)
+    client_endpoint: str | None = "http://127.0.0.1:6420"
+    client_token: str | None = "default"
+    client_namespace: str | None = "default"
+    client_pool_name: str | None = "default"
 
     def conns(self) -> list[FakeConn]:
         return list(self.connections.values())

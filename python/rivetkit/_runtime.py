@@ -32,27 +32,30 @@ async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) ->
     `on_destroy` run until core's shutdown deadline. `on_migrate`, actions and the connection
     hooks have the limits of the definition's options.
     """
+    ctx = ActorContext(start.ctx)
     try:
-        ctx = ActorContext(start.ctx)
-        actor = definition.cls(ctx)
-        if _overrides(definition, "on_migrate"):
-            limit = definition.options.on_migrate_timeout
-            async with ctx.sql.transaction(
-                name=MIGRATION_TRANSACTION, timeout=MIGRATION_TRANSACTION_TIMEOUT
-            ):
-                await _within(
-                    limit, _call(actor.on_migrate), _callback_timed_out("on_migrate", limit)
-                )
-        if start.is_new and _overrides(definition, "on_create"):
-            await _call(actor.on_create, _codec.decode_optional(start.input))
-        if _overrides(definition, "on_wake"):
-            await _call(actor.on_wake)
-    except Exception as exc:
-        log.exception("actor %r (%s) failed to start", definition.name, start.ctx.actor_id)
-        start.fail(exc)
-        raise
-    start.ready()
-    await _Server(definition, actor, start.ctx).serve(start.events)
+        try:
+            actor = definition.cls(ctx)
+            if _overrides(definition, "on_migrate"):
+                limit = definition.options.on_migrate_timeout
+                async with ctx.sql.transaction(
+                    name=MIGRATION_TRANSACTION, timeout=MIGRATION_TRANSACTION_TIMEOUT
+                ):
+                    await _within(
+                        limit, _call(actor.on_migrate), _callback_timed_out("on_migrate", limit)
+                    )
+            if start.is_new and _overrides(definition, "on_create"):
+                await _call(actor.on_create, _codec.decode_optional(start.input))
+            if _overrides(definition, "on_wake"):
+                await _call(actor.on_wake)
+        except Exception as exc:
+            log.exception("actor %r (%s) failed to start", definition.name, start.ctx.actor_id)
+            start.fail(exc)
+            raise
+        start.ready()
+        await _Server(definition, actor, start.ctx).serve(start.events)
+    finally:
+        await ctx._close_client()
 
 
 class _Server:

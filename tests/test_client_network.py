@@ -5,61 +5,20 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cbor2
 import pytest
+from loopback import http_gateway
 from websockets.asyncio.server import serve
 
 from rivetkit import RivetError, UserError
 from rivetkit.client import Client, ConnectionStatus, HttpRequestError
 
 
-class _Gateway(BaseHTTPRequestHandler):
-    """Answers `echo` with its arguments and `refuse` with a user error, in the request's
-    encoding."""
-
-    seen: list[dict[str, str]]
-
-    def do_POST(self) -> None:  # noqa: N802 - the name http.server dispatches to
-        self.seen.append(dict(self.headers))
-        cbor = self.headers["x-rivet-encoding"] == "cbor"
-        loads, dumps = (cbor2.loads, cbor2.dumps) if cbor else (json.loads, _json_bytes)
-        args = loads(self.rfile.read(int(self.headers["content-length"])))["args"]
-        if self.path.startswith("/gateway/echo/action/echo?"):
-            status, body = 200, {"output": args}
-        else:
-            status = 400
-            body = {"group": "user", "code": "nope", "message": "refused", "metadata": args}
-        payload = dumps(body)
-        self.send_response(status)
-        self.send_header("content-type", "application/octet-stream" if cbor else "application/json")
-        self.send_header("content-length", str(len(payload)))
-        self.end_headers()
-        self.wfile.write(payload)
-
-    def log_message(self, format, *args) -> None:
-        pass
-
-
-def _json_bytes(value) -> bytes:
-    return json.dumps(value).encode()
-
-
 @pytest.fixture
 def gateway():
-    seen: list[dict[str, str]] = []
-    handler = type("Gateway", (_Gateway,), {"seen": seen})
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(
-        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
-    )
-    thread.start()
-    yield f"http://127.0.0.1:{server.server_address[1]}", seen
-    server.shutdown()
-    server.server_close()
-    thread.join()
+    with http_gateway() as served:
+        yield served
 
 
 def call(endpoint: str, action: str, *args, encoding: str = "cbor"):
@@ -74,7 +33,7 @@ def call(endpoint: str, action: str, *args, encoding: str = "cbor"):
 def test_an_action_crosses_the_network(gateway, encoding):
     endpoint, seen = gateway
     assert call(endpoint, "echo", {"a": [1, 2]}, "x", encoding=encoding) == [{"a": [1, 2]}, "x"]
-    headers = {name.lower(): value for name, value in seen[-1].items()}
+    headers = seen[-1].headers
     assert headers["x-rivet-token"] == "default"
     assert headers["x-rivet-encoding"] == encoding
 
