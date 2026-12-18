@@ -13,11 +13,11 @@ The package has two halves. The Rust half binds `rivetkit-core`, the engine-faci
 
 ## Build
 
-1. Create a virtual environment and install the build and test tools:
+1. Create a virtual environment and install the build, test and lint tools:
 
 	```sh
 	python3 -m venv .venv
-	.venv/bin/pip install 'maturin>=1.16,<2' cbor2 httpx pytest websockets
+	.venv/bin/pip install 'maturin>=1.16,<2' 'ruff>=0.15,<0.16' cbor2 httpx pytest websockets
 	```
 
 2. Build the Rust half and install `rivetkit` into the virtual environment:
@@ -33,6 +33,42 @@ The package has two halves. The Rust half binds `rivetkit-core`, the engine-faci
 	```sh
 	.venv/bin/python -m pytest -q
 	```
+
+4. Check the format and the lints:
+
+	```sh
+	cargo fmt --check
+	cargo clippy -- -D warnings
+	.venv/bin/ruff format --check .
+	.venv/bin/ruff check .
+	```
+
+	CI runs the same checks in [`.github/workflows/ci.yml`](.github/workflows/ci.yml). It also builds the wheel on Linux and macOS, runs the tests on Python 3.10 to 3.13, and runs the engine tests on Linux.
+
+## Install
+
+The package is not on PyPI. Build a wheel from this repository and install it into the environment that runs your actors.
+
+1. Build the wheel with the tools from [Build](#build):
+
+	```sh
+	.venv/bin/maturin build --release
+	```
+
+	The wheel lands in `target/wheels`, named `rivetkit-0.1.0-cp310-abi3-<platform>.whl`. It uses CPython's stable ABI, so one wheel serves Python 3.10 to 3.13. It runs only on the operating system and CPU that built it, such as macOS on Apple silicon or Linux on x86_64.
+
+2. Install it with the other environment's pip. pip also installs `cbor2`, `httpx` and `websockets`:
+
+	```sh
+	/path/to/app/.venv/bin/pip install target/wheels/rivetkit-0.1.0-cp310-abi3-*.whl
+	```
+
+To build on another machine, make a source package. Installing it compiles the Rust half, so that machine needs a Rust toolchain from rustup:
+
+```sh
+.venv/bin/maturin sdist
+/path/to/app/.venv/bin/pip install target/wheels/rivetkit-0.1.0.tar.gz
+```
 
 ## Run the examples
 
