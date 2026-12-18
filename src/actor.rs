@@ -119,6 +119,11 @@ impl ActorContext {
 		self.inner.conns().map(Conn::from).collect()
 	}
 
+	/// Sends event `name` with CBOR-encoded `args` to every connection subscribed to it.
+	fn broadcast(&self, name: &str, args: &[u8]) {
+		self.inner.broadcast(name, args);
+	}
+
 	fn sleep(&self) -> PyResult<()> {
 		// Core tracks the request as shutdown work when it runs inside the runtime, as it
 		// does for the Rust SDK.

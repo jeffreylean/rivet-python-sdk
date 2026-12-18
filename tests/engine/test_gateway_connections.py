@@ -27,23 +27,23 @@ def test_on_before_connect_rejects_a_websocket_with_its_error(host, key):
 
 def test_both_clients_are_in_conns_until_one_leaves(host, key):
     with Connection("room", key) as ann:
-        ann_id = ann.init()["connectionId"]
+        ann.init()
         with Connection("room", key) as bob:
-            bob_id = bob.init()["connectionId"]
-            assert ann.output("conn_ids") == sorted([ann_id, bob_id])
-        assert eventually(lambda: ann.output("disconnected", bob_id))
-        assert ann.output("conn_ids") == [ann_id]
+            bob.init()
+            assert ann.output("conn_ids") == sorted([ann.id, bob.id])
+        assert eventually(lambda: ann.output("disconnected", bob.id))
+        assert ann.output("conn_ids") == [ann.id]
 
 
 def test_a_kicked_client_is_closed_and_on_disconnect_runs_for_it(host, key):
     with Connection("room", key) as ann, Connection("room", key) as bob:
         ann.init()
-        bob_id = bob.init()["connectionId"]
-        ann.output("kick", bob_id)
+        bob.init()
+        ann.output("kick", bob.id)
         code, reason = bob.closed()
         assert code == 1000
         assert reason.startswith("kicked")
-        assert eventually(lambda: ann.output("disconnected", bob_id))
+        assert eventually(lambda: ann.output("disconnected", bob.id))
 
 
 def test_an_http_call_passes_its_params_through_on_before_connect(host, key):
@@ -70,8 +70,8 @@ def test_on_before_connect_past_its_limit_rejects_with_callback_timed_out(host, 
 
 def test_on_disconnect_runs_for_a_connection_closed_by_sleep(host, key):
     with Connection("room", key) as ann:
-        ann_id = ann.init()["connectionId"]
+        ann.init()
         assert call("room", "request_sleep", key) == (200, {"output": None})
         ann.closed()
     # The next call wakes the actor, and the row was written before it went to sleep.
-    assert eventually(lambda: call("room", "disconnected", key, ann_id) == (200, {"output": True}))
+    assert eventually(lambda: call("room", "disconnected", key, ann.id) == (200, {"output": True}))

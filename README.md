@@ -1,6 +1,6 @@
 # rivetkit for Python
 
-Host [Rivet](https://github.com/rivet-dev/rivet) actors in a Python process. You write an actor as a class, keep its durable data in the actor's SQLite database, and expose methods as actions. Any Rivet client can call those actions through the Rivet gateway.
+Host [Rivet](https://github.com/rivet-dev/rivet) actors in a Python process. You write an actor as a class, keep its durable data in the actor's SQLite database, and expose methods as actions. Any Rivet client can call those actions through the Rivet gateway, over HTTP or over a WebSocket connection that also receives the actor's events.
 
 The package has two halves. The Rust half binds `rivetkit-core`, the engine-facing runtime that Rivet's own SDKs use. The Python half runs your actor classes on `asyncio`.
 
@@ -22,7 +22,7 @@ The package has two halves. The Rust half binds `rivetkit-core`, the engine-faci
 
 	```sh
 	python3 -m venv .venv
-	.venv/bin/pip install 'maturin>=1.16,<2' cbor2 pytest
+	.venv/bin/pip install 'maturin>=1.16,<2' cbor2 pytest websockets
 	```
 
 2. Build the Rust half and install `rivetkit` into the virtual environment:
@@ -39,7 +39,9 @@ The package has two halves. The Rust half binds `rivetkit-core`, the engine-faci
 	.venv/bin/python -m pytest -q
 	```
 
-## Run the example
+## Run the examples
+
+### Counter
 
 [`examples/counter.py`](examples/counter.py) defines a `Counter` actor:
 
@@ -79,6 +81,49 @@ The first call creates the actor, so `on_create` receives the input `{"start": 1
 
 Press Ctrl+C to stop the host. Its actors go to sleep before it exits.
 
+### Chat room
+
+[`examples/chat_room.py`](examples/chat_room.py) defines a `ChatRoom` actor:
+
+- `on_before_connect` refuses a client that does not send a `name` param.
+- `on_connect` and `on_disconnect` keep the name of each open connection in a dict keyed by `conn.id`.
+- The `post` action stores the message in SQLite and broadcasts the `message` event with the author's name, which it finds through `ctx.conn`.
+- The `kick` action disconnects every connection of another member and broadcasts `kicked`.
+- `history` and `members` return the stored messages and the connected names.
+
+Start the host the same way as the counter:
+
+```sh
+RIVETKIT_ENGINE_AUTO_DOWNLOAD=1 RIVETKIT_STORAGE_PATH=/tmp/rivet-demo \
+	.venv/bin/python examples/chat_room.py
+```
+
+An HTTP action call sends its connection params as JSON in the `x-rivet-conn-params` header:
+
+```sh
+curl -X POST "http://127.0.0.1:6420/gateway/chat_room/action/post?rvt-namespace=default&rvt-method=getOrCreate&rvt-key=lobby&rvt-pool=default" \
+	-H "x-rivet-token: default" -H 'x-rivet-conn-params: {"name": "ann"}' \
+	-H "content-type: application/json" -d '{"args": ["hello"]}'
+```
+
+Without the header, the call fails with HTTP 400 and code `name_required`.
+
+To receive events, open a WebSocket to `/gateway/chat_room/connect` with the same `rvt-*` query. The client sends its options as subprotocols: `rivet`, `rivet_encoding.json`, `rivet_token.default`, and `rivet_conn_params.` followed by the URL-encoded JSON params. With [websocat](https://github.com/vi/websocat):
+
+```sh
+websocat --protocol 'rivet, rivet_encoding.json, rivet_token.default, rivet_conn_params.%7B%22name%22%3A%22bob%22%7D' \
+	'ws://127.0.0.1:6420/gateway/chat_room/connect?rvt-namespace=default&rvt-method=getOrCreate&rvt-key=lobby&rvt-pool=default'
+```
+
+The server sends `Init` first. Then type one JSON message per line, such as these two:
+
+```json
+{"body": {"tag": "SubscriptionRequest", "val": {"eventName": "message", "subscribe": true}}}
+{"body": {"tag": "ActionRequest", "val": {"id": 1, "name": "post", "args": ["hi"]}}}
+```
+
+The server answers the action with an `ActionResponse`, whose `id` it writes as `["$BigInt", "1"]`, and sends each `post` as an `Event` with the name and text in `args`. Rivet's gateway documentation (`docs/api/content/gateway/connect.mdx` in the Rivet checkout) describes every message.
+
 ## API reference
 
 ### Actors and actions
@@ -107,7 +152,7 @@ One instance of the class lives for each start of an actor. Fields you set in `_
 
 ### Lifecycle hooks
 
-Hooks are async methods with empty defaults. The runtime runs a hook only when your class overrides it.
+Hooks are async methods with empty defaults. You can override one with a sync or an async method. The runtime runs a hook only when your class overrides it.
 
 | Hook | When it runs | Time limit |
 | --- | --- | --- |
@@ -118,6 +163,40 @@ Hooks are async methods with empty defaults. The runtime runs a hook only when y
 | `on_destroy(self)` | When an awake actor is destroyed. | The shutdown grace period |
 
 A hook that raises during a start fails the start, and the runtime logs the traceback. Callers then get HTTP 503. When `on_migrate` runs past its limit, it is cancelled and the start fails with group `actor`, code `callback_timed_out`. When the shutdown grace period ends, a running `on_sleep` or `on_destroy` is cancelled.
+
+The actor keeps serving while `on_sleep` or `on_destroy` runs. Actions on connections that are still open, `on_disconnect` for each connection that closes, and `ctx.sql` all work until the actor stops.
+
+### Connections
+
+A connection is a client attached to the actor: a WebSocket, or one HTTP action call, which opens a connection for the length of the call. Each connection goes through these hooks:
+
+| Hook | When it runs | Time limit |
+| --- | --- | --- |
+| `on_before_connect(self, params)` | Before the connection exists. `params` is the decoded params the client sent, or `None`. Raise to refuse the connection. | `on_before_connect_timeout` |
+| `on_connect(self, conn)` | Once the connection is in `ctx.conns`. Raise to refuse the connection. | `on_connect_timeout` |
+| `on_subscribe(self, conn, event_name)` | When the connection subscribes to an event. Raise to refuse; Rivet then closes the connection. | `on_before_connect_timeout` |
+| `on_disconnect(self, conn)` | When the connection closes for any reason: the client left, `conn.disconnect()` was called, or the actor is going to sleep or being destroyed. | `on_connect_timeout` |
+
+Each hook runs as its own task, so a slow hook holds up no action and no other client. A hook that runs past its limit is cancelled and fails with group `actor`, code `callback_timed_out`.
+
+A refused connection gets the error the hook raised. A WebSocket client receives an `Error` message, and the socket closes with code 1011 and a reason that starts with `{group}.{code}`. An HTTP call fails with the error's status, such as HTTP 400 for a `UserError`. An error from `on_disconnect` is only logged.
+
+Inside an action, `self.ctx.conn` is the `Conn` that called it. `self.ctx.conns` maps the id of each open connection to its `Conn`. A `Conn` has:
+
+| Member | Description |
+| --- | --- |
+| `id` | The connection ID. A WebSocket client gets it as `connectionId` in `Init`. |
+| `params` | The decoded params the client connected with, or `None`. |
+| `send(event, *args)` | Sends `event` to this connection only. |
+| `await disconnect(reason=None)` | Closes the connection. A WebSocket client gets `reason` as the close reason, and `on_disconnect` runs. |
+
+Two `Conn` objects for the same connection are equal. Rivet 3 keeps no state per connection, so keep per-connection data in a dict keyed by `conn.id`: add to it in `on_connect` and remove from it in `on_disconnect`.
+
+### Events
+
+`self.ctx.broadcast(event, *args)` sends `event` to every connection that subscribed to it. `conn.send(event, *args)` sends it to one connection. The client receives `args` as a list. Each argument must be a value an action can return.
+
+A client subscribes to an event by name. Override `on_subscribe` to decide who may subscribe to what.
 
 ### Context
 
@@ -131,6 +210,9 @@ A hook that raises during a start fails the start, and the runtime logs the trac
 | `region` | The region the actor runs in. |
 | `sql` | The actor's SQLite database. |
 | `aborted` | `True` once the actor started to shut down, before `on_sleep` or `on_destroy` runs. |
+| `conn` | The `Conn` that called the running action. `None` outside an action. |
+| `conns` | The open connections, as a read-only mapping of connection ID to `Conn`. |
+| `broadcast(event, *args)` | Sends `event` to every connection subscribed to it. |
 | `sleep()` | Asks Rivet to put the actor to sleep. `on_sleep` runs, and the next request wakes the actor. |
 | `destroy()` | Asks Rivet to destroy the actor. `on_destroy` runs, then Rivet deletes the actor and its database. A later `getOrCreate` call creates a new, empty actor. |
 
@@ -165,6 +247,8 @@ registry.register("room", Room, options=ActorOptions(sleep_timeout=300, action_t
 | `sleep_grace_period` | Rivet's default, 15 | The whole shutdown window for sleep and destroy. |
 | `on_migrate_timeout` | 30 | Time limit for `on_migrate`. |
 | `action_timeout` | 60 | Time limit for one action. |
+| `on_before_connect_timeout` | 5 | Time limit for `on_before_connect` and for `on_subscribe`. |
+| `on_connect_timeout` | 5 | Time limit for `on_connect` and for `on_disconnect`. Rivet also gives a WebSocket this long to connect, both connection hooks included. |
 
 ### Registry
 
@@ -174,7 +258,7 @@ registry.register("room", Room, options=ActorOptions(sleep_timeout=300, action_t
 
 ## Not yet supported
 
-- Connections and events.
+- Hibernating WebSockets. When an actor sleeps, it closes its connections, and clients reconnect to wake it.
 - Schedules.
 - Raw HTTP and WebSocket handlers.
 - A Python client library. Call actions through the gateway.

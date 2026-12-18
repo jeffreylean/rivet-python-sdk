@@ -45,9 +45,10 @@ class Connection:
         return body["tag"], body["val"]
 
     def init(self) -> dict[str, Any]:
-        """Reads `Init`, which the server sends first."""
+        """Reads `Init`, which the server sends first, and keeps its `connectionId` as `id`."""
         tag, val = self.receive()
         assert tag == "Init", (tag, val)
+        self.id: str = val["connectionId"]
         return val
 
     def call(self, action: str, *args: Any) -> tuple[str, dict[str, Any]]:

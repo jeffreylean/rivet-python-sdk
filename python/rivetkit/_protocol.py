@@ -32,6 +32,9 @@ class Conn(Protocol):
     def params(self) -> bytes:
         """CBOR; null when the client sent no params."""
         ...
+    def send(self, name: str, args: bytes) -> None:
+        """Sends event `name` with CBOR `args`, whether or not the connection subscribed."""
+        ...
     def disconnect(self, reason: str | None) -> Awaitable[None]: ...
 
 
@@ -52,6 +55,9 @@ class ActorContext(Protocol):
     def destroy(self) -> None: ...
     def conns(self) -> list[Conn]:
         """The open connections, read from core's list on each call."""
+        ...
+    def broadcast(self, name: str, args: bytes) -> None:
+        """Sends event `name` with CBOR `args` to every connection subscribed to it."""
         ...
     def wait_shutdown_deadline(self) -> Awaitable[None]:
         """Resolves when core's shutdown deadline passes; a cleanup hook still running must stop."""
@@ -135,7 +141,22 @@ class DisconnectEvent(Protocol):
     def done(self) -> None: ...
 
 
-Event = Union[ActionEvent, CleanupEvent, BeforeConnectEvent, ConnectEvent, DisconnectEvent]
+class SubscribeEvent(Protocol):
+    """A connection asks for event `event_name`; `fail` refuses. Use `done` or `fail` once."""
+
+    @property
+    def kind(self) -> Literal["subscribe"]: ...
+    @property
+    def conn(self) -> Conn: ...
+    @property
+    def event_name(self) -> str: ...
+    def done(self) -> None: ...
+    def fail(self, exc: BaseException) -> None: ...
+
+
+Event = Union[
+    ActionEvent, CleanupEvent, BeforeConnectEvent, ConnectEvent, DisconnectEvent, SubscribeEvent
+]
 
 
 class ActorEvents(Protocol):

@@ -27,6 +27,11 @@ class Conn:
         """The decoded params the client connected with, or None when it sent none."""
         return _codec.decode_optional(self._native.params)
 
+    def send(self, event: str, *args: Any) -> None:
+        """Sends `event` with `args` to this connection only. The client gets `args` as a list;
+        each one must fit the value model of action outputs."""
+        self._native.send(event, _codec.encode_args(args))
+
     async def disconnect(self, reason: str | None = None) -> None:
         """Closes the connection. `on_disconnect` runs for it afterwards. A WebSocket client
         gets `reason` as the close reason."""

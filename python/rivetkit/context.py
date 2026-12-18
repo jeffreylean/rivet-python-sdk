@@ -3,8 +3,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 from contextvars import ContextVar
 from types import MappingProxyType
+from typing import Any
 
-from . import _protocol
+from . import _codec, _protocol
 from .conn import Conn
 from .sql import Sql
 
@@ -54,6 +55,11 @@ class ActorContext:
         """The open connections by id, read from Rivet on each access. A connection is in it
         from `on_connect` until it closes."""
         return MappingProxyType({native.id: Conn(native) for native in self._native.conns()})
+
+    def broadcast(self, event: str, *args: Any) -> None:
+        """Sends `event` with `args` to every connection subscribed to it. Clients get `args` as
+        a list; each one must fit the value model of action outputs."""
+        self._native.broadcast(event, _codec.encode_args(args))
 
     def sleep(self) -> None:
         """Asks Rivet to put the actor to sleep: `on_sleep` runs and the actor leaves memory.

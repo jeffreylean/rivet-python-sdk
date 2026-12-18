@@ -29,6 +29,12 @@ impl Conn {
 		PyBytes::new(py, &self.inner.params())
 	}
 
+	/// Sends event `name` with CBOR-encoded `args`, subscribed or not. Core logs a send that
+	/// fails.
+	fn send(&self, name: &str, args: &[u8]) {
+		self.inner.send(name, args);
+	}
+
 	/// Closes the connection. Core then removes it and sends the event that runs
 	/// `on_disconnect`.
 	#[pyo3(signature = (reason=None))]

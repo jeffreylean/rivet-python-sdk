@@ -57,6 +57,10 @@ class Actor:
     async def on_connect(self, conn: Conn) -> None:
         """Runs once the connection is in `ctx.conns`. Raise to reject it."""
 
+    async def on_subscribe(self, conn: Conn, event_name: str) -> None:
+        """Runs when a connection subscribes to `event_name`. Raise to refuse; Rivet then closes
+        the connection with the error."""
+
     async def on_disconnect(self, conn: Conn) -> None:
         """Runs when a connection closes for any reason: the client left, `conn.disconnect()`
         was called, or the actor is going to sleep or being destroyed. An error it raises is
@@ -98,7 +102,7 @@ class ActorOptions:
     action_timeout: float = 60.0
     """Time limit for one action."""
     on_before_connect_timeout: float = 5.0
-    """Time limit for `on_before_connect`."""
+    """Time limit for `on_before_connect` and `on_subscribe`."""
     on_connect_timeout: float = 5.0
     """Time limit for `on_connect` and `on_disconnect`. Rivet also gives a WebSocket this long
     to connect, both hooks included."""

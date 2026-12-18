@@ -26,6 +26,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	m.add_class::<events::BeforeConnectEvent>()?;
 	m.add_class::<events::ConnectEvent>()?;
 	m.add_class::<events::DisconnectEvent>()?;
+	m.add_class::<events::SubscribeEvent>()?;
 	m.add_class::<conn::Conn>()?;
 	m.add_class::<sql::Database>()?;
 	m.add_class::<sql::Transaction>()?;

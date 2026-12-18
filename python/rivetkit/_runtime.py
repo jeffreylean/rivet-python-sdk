@@ -157,6 +157,16 @@ class _Server:
             event, "on_connect", self.definition.options.on_connect_timeout, Conn(event.conn)
         )
 
+    async def subscribe(self, event: _protocol.SubscribeEvent) -> None:
+        # The Node adapter gives `onBeforeSubscribe` the `on_before_connect` limit.
+        await self._guard(
+            event,
+            "on_subscribe",
+            self.definition.options.on_before_connect_timeout,
+            Conn(event.conn),
+            event.event_name,
+        )
+
     async def disconnect(self, event: _protocol.DisconnectEvent) -> None:
         """Runs `on_disconnect` within `on_connect_timeout`, as the Node adapter does. Nothing
         waits on its outcome, so an error is only logged."""
@@ -204,7 +214,7 @@ class _Server:
         )
 
 
-_Guarded = Union[_protocol.BeforeConnectEvent, _protocol.ConnectEvent]
+_Guarded = Union[_protocol.BeforeConnectEvent, _protocol.ConnectEvent, _protocol.SubscribeEvent]
 
 
 @dataclass(frozen=True)
@@ -224,8 +234,8 @@ def _done(event: Any) -> None:
     event.done()
 
 
-# A connection hook still running when the loop ends fails as the Node adapter fails one when its
-# abort token fires.
+# A connection hook or subscription still running when the loop ends fails as the Node adapter
+# fails one when its abort token fires.
 _stopping = _fail_with("stopping", "Actor is stopping.")
 
 _HANDLERS: dict[str, _Handler] = {
@@ -236,6 +246,7 @@ _HANDLERS: dict[str, _Handler] = {
     "before_connect": _Handler(_Server.before_connect, _stopping),
     "connect": _Handler(_Server.connect, _stopping),
     "disconnect": _Handler(_Server.disconnect, _done),
+    "subscribe": _Handler(_Server.subscribe, _stopping),
 }
 
 

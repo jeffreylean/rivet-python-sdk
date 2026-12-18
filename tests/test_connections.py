@@ -1,5 +1,5 @@
-"""Connections: the connection hooks, `ctx.conn`, `ctx.conns` and `Conn`, driven through the
-fakes."""
+"""Connections and events: the connection hooks, `on_subscribe`, `ctx.conn`, `ctx.conns`,
+`ctx.broadcast` and `Conn`, driven through the fakes."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from fakes import (
     FakeConnectEvent,
     FakeDisconnectEvent,
     FakeStart,
+    FakeSubscribeEvent,
     running,
     serve,
 )
@@ -81,20 +82,43 @@ def test_on_before_connect_gets_none_when_the_client_sent_no_params(raw_params):
 
 def test_connection_events_are_done_when_the_hooks_are_not_overridden():
     conn = FakeConn()
-    events = [FakeBeforeConnectEvent(), FakeConnectEvent(conn), FakeDisconnectEvent(conn)]
+    events = [
+        FakeBeforeConnectEvent(),
+        FakeConnectEvent(conn),
+        FakeSubscribeEvent(conn, "chat"),
+        FakeDisconnectEvent(conn),
+    ]
     asyncio.run(serve(Actor, *events))
-    assert [event.outcome for event in events] == [("done", None)] * 3
+    assert [event.outcome for event in events] == [("done", None)] * 4
 
 
-@pytest.mark.parametrize(
-    "hook, event",
-    [
-        ("on_before_connect", lambda: FakeBeforeConnectEvent()),
-        ("on_connect", lambda: FakeConnectEvent(FakeConn())),
-    ],
-)
-def test_a_user_error_from_a_guard_hook_rejects_the_connection_without_a_log(hook, event, caplog):
-    async def refuse(self, arg):
+def test_on_subscribe_gets_the_connection_and_the_event_name():
+    asked = []
+
+    class Picky(Actor):
+        def on_subscribe(self, conn, event_name):
+            asked.append((conn.id, conn.params, event_name))
+
+    event = FakeSubscribeEvent(FakeConn("ann", {"user": "ann"}), "chat")
+    asyncio.run(serve(Picky, event))
+    assert event.outcome == ("done", None)
+    assert asked == [("ann", {"user": "ann"}, "chat")]
+
+
+# The hooks that can refuse what their event asks for, with the option that limits each one.
+GUARDS = [
+    ("on_before_connect", "on_before_connect_timeout", lambda: FakeBeforeConnectEvent()),
+    ("on_connect", "on_connect_timeout", lambda: FakeConnectEvent(FakeConn())),
+    ("on_subscribe", "on_before_connect_timeout", lambda: FakeSubscribeEvent(FakeConn(), "chat")),
+]
+guards = pytest.mark.parametrize("hook, option, event", GUARDS)
+
+
+@guards
+def test_a_user_error_from_a_guard_hook_refuses_its_event_without_a_log(
+    hook, option, event, caplog
+):
+    async def refuse(self, *args):
         raise UserError("not on the list", code="forbidden", metadata={"hook": hook})
 
     async def main():
@@ -109,17 +133,11 @@ def test_a_user_error_from_a_guard_hook_rejects_the_connection_without_a_log(hoo
     assert caplog.records == []
 
 
-@pytest.mark.parametrize(
-    "hook, event",
-    [
-        ("on_before_connect", lambda: FakeBeforeConnectEvent()),
-        ("on_connect", lambda: FakeConnectEvent(FakeConn())),
-    ],
-)
-def test_any_other_error_from_a_guard_hook_rejects_the_connection_and_is_logged(
-    hook, event, caplog
+@guards
+def test_any_other_error_from_a_guard_hook_refuses_its_event_and_is_logged(
+    hook, option, event, caplog
 ):
-    def broken(self, arg):
+    def broken(self, *args):
         raise KeyError("missing")
 
     async def main():
@@ -137,7 +155,7 @@ def test_any_other_error_from_a_guard_hook_rejects_the_connection_and_is_logged(
 def hangs(hook, cancelled):
     """An actor class whose `hook` waits forever and records its cancellation."""
 
-    async def wait(self, arg):
+    async def wait(self, *args):
         try:
             await asyncio.Event().wait()
         except asyncio.CancelledError:
@@ -147,13 +165,7 @@ def hangs(hook, cancelled):
     return type("Hangs", (Actor,), {hook: wait})
 
 
-@pytest.mark.parametrize(
-    "hook, option, event",
-    [
-        ("on_before_connect", "on_before_connect_timeout", lambda: FakeBeforeConnectEvent()),
-        ("on_connect", "on_connect_timeout", lambda: FakeConnectEvent(FakeConn())),
-    ],
-)
+@guards
 def test_a_guard_hook_past_its_limit_is_cancelled_and_fails_with_callback_timed_out(
     hook, option, event
 ):
@@ -209,10 +221,8 @@ def test_a_failing_on_disconnect_is_logged_and_the_event_is_still_done(error, ca
     assert record.exc_info[1] is error
 
 
-@pytest.mark.parametrize(
-    "event", [lambda: FakeBeforeConnectEvent(), lambda: FakeConnectEvent(FakeConn())]
-)
-def test_a_slow_connection_hook_does_not_delay_an_action(event):
+@guards
+def test_a_slow_guard_hook_does_not_delay_an_action(hook, option, event):
     class Slow(Actor):
         def __init__(self, ctx):
             super().__init__(ctx)
@@ -222,6 +232,9 @@ def test_a_slow_connection_hook_does_not_delay_an_action(event):
             await self.release.wait()
 
         async def on_connect(self, conn):
+            await self.release.wait()
+
+        async def on_subscribe(self, conn, event_name):
             await self.release.wait()
 
         @action
@@ -363,16 +376,68 @@ def test_hooks_still_running_when_the_channel_closes_are_cancelled_and_answered(
             async def on_before_connect(self, params):
                 await asyncio.Event().wait()
 
+            async def on_subscribe(self, conn, event_name):
+                await asyncio.Event().wait()
+
             async def on_disconnect(self, conn):
                 await asyncio.Event().wait()
 
         async with running(Stuck) as start:
             preflight = start.events.push(FakeBeforeConnectEvent())
+            subscribe = start.events.push(FakeSubscribeEvent(FakeConn(), "chat"))
             closed = start.events.push(FakeDisconnectEvent(FakeConn()))
             await asyncio.sleep(0.01)
-        return preflight.outcome, closed.outcome
+        return [preflight.outcome, subscribe.outcome], closed.outcome
 
-    (kind, exc), closed = asyncio.run(main())
-    assert kind == "fail"
-    assert (exc.group, exc.code) == ("actor", "stopping")
+    refused, closed = asyncio.run(main())
+    for kind, exc in refused:
+        assert kind == "fail"
+        assert (exc.group, exc.code) == ("actor", "stopping")
     assert closed == ("done", None)
+
+
+class Chat(Actor):
+    @action
+    def say(self, *args):
+        self.ctx.broadcast("message", *args)
+
+    @action
+    def whisper(self, id, text):
+        self.ctx.conns[id].send("whisper", self.ctx.conn.id, text)
+
+
+def test_broadcast_sends_the_positional_args_as_one_list():
+    async def main():
+        start = FakeStart()
+        await serve(
+            Chat,
+            FakeActionEvent("say", "ann", {"text": "hi"}),
+            FakeActionEvent("say"),
+            start=start,
+        )
+        return start.ctx.broadcasts
+
+    assert asyncio.run(main()) == [("message", ["ann", {"text": "hi"}]), ("message", [])]
+
+
+def test_an_event_arg_outside_the_value_model_fails_the_action_and_sends_nothing():
+    async def main():
+        start = FakeStart()
+        event = FakeActionEvent("say", raw_args=b"\x81\xf9\x7e\x00")  # [NaN]
+        await serve(Chat, event, start=start)
+        return event.outcome, start.ctx.broadcasts
+
+    (kind, exc), broadcasts = asyncio.run(main())
+    assert kind == "fail" and isinstance(exc, TypeError)
+    assert broadcasts == []
+
+
+def test_conn_send_reaches_only_that_connection():
+    async def main():
+        start = FakeStart()
+        ann, bob = FakeConn("ann"), FakeConn("bob")
+        start.ctx.connections = {"ann": ann, "bob": bob}
+        await serve(Chat, FakeActionEvent("whisper", "bob", "psst", conn=ann), start=start)
+        return ann.sent, bob.sent, start.ctx.broadcasts
+
+    assert asyncio.run(main()) == ([], [("whisper", ["ann", "psst"])], [])

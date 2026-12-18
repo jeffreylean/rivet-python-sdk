@@ -55,6 +55,7 @@ enum PythonEvent {
 	BeforeConnect(BeforeConnectEvent),
 	Connect(ConnectEvent),
 	Disconnect(DisconnectEvent),
+	Subscribe(SubscribeEvent),
 }
 
 /// The single place that decides which core events reach Python. Every other kind gets the
@@ -120,9 +121,18 @@ async fn route(ctx: &CoreActorContext, event: ActorEvent) -> Option<PythonEvent>
 				Err(error) => event.reply.send_if_pending(Err(error)),
 			}
 		}
-		ActorEvent::SubscribeRequest { reply, .. } | ActorEvent::RunWake { reply, .. } => {
-			reply.send(Ok(()))
+		ActorEvent::SubscribeRequest {
+			conn,
+			event_name,
+			reply,
+		} => {
+			return Some(PythonEvent::Subscribe(SubscribeEvent {
+				conn,
+				event_name,
+				reply: OnceReply::new(Some(reply)),
+			}));
 		}
+		ActorEvent::RunWake { reply, .. } => reply.send(Ok(())),
 		ActorEvent::HttpRequest { reply, .. } => reply.send(
 			Response::from_parts(404, HashMap::new(), Vec::new()).map(ActorHttpResponse::Buffered),
 		),
@@ -252,6 +262,36 @@ impl ConnectEvent {
 	#[classattr]
 	fn kind() -> &'static str {
 		"connect"
+	}
+
+	#[getter]
+	fn conn(&self) -> Conn {
+		Conn::from(self.conn.clone())
+	}
+
+	fn done(&self) -> PyResult<()> {
+		self.reply.send(Ok(()))
+	}
+
+	fn fail(&self, exc: &Bound<'_, PyAny>) -> PyResult<()> {
+		self.reply.send(Err(to_core_error(exc)))
+	}
+}
+
+/// A connection asks to receive event `event_name`. Core subscribes it once this event is done.
+#[pyclass(frozen, name = "SubscribeEvent", module = "rivetkit._native")]
+pub(crate) struct SubscribeEvent {
+	conn: ConnHandle,
+	#[pyo3(get)]
+	event_name: String,
+	reply: OnceReply<()>,
+}
+
+#[pymethods]
+impl SubscribeEvent {
+	#[classattr]
+	fn kind() -> &'static str {
+		"subscribe"
 	}
 
 	#[getter]

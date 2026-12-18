@@ -10,6 +10,7 @@ are not translated. They decode as the plain lists they are on the wire.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from typing import Any
 
 import cbor2
@@ -22,6 +23,12 @@ def encode(value: Any) -> bytes:
     """Encode `value`, or raise `TypeError` when it is outside the JSON value model."""
     _check(value)
     return cbor2.dumps(value)
+
+
+def encode_args(args: Sequence[Any]) -> bytes:
+    """Positional arguments as one CBOR array, as the Rust SDK's `encode_varargs` sends event
+    arguments."""
+    return encode(list(args))
 
 
 def decode(data: bytes) -> Any:

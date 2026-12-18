@@ -35,12 +35,17 @@ class Once:
 
 
 class FakeConn:
-    """One connection. `disconnects` records the reason of each `disconnect` call."""
+    """One connection. `sent` records each event sent to it as `(name, decoded args)`, and
+    `disconnects` the reason of each `disconnect` call."""
 
     def __init__(self, id: str = "conn-1", params: Any = None) -> None:
         self.id = id
         self.params = _codec.encode(params)
+        self.sent: list[tuple[str, Any]] = []
         self.disconnects: list[str | None] = []
+
+    def send(self, name: str, args: bytes) -> None:
+        self.sent.append((name, _codec.decode(args)))
 
     async def disconnect(self, reason: str | None) -> None:
         self.disconnects.append(reason)
@@ -58,7 +63,7 @@ class FakeActionEvent(Once):
     ) -> None:
         super().__init__()
         self.name = name
-        self.args = _codec.encode(list(args)) if raw_args is None else raw_args
+        self.args = _codec.encode_args(args) if raw_args is None else raw_args
         self.conn = conn
 
     def reply(self, output: bytes) -> None:
@@ -109,6 +114,15 @@ class FakeConnectEvent(FakeHookEvent):
     def __init__(self, conn: FakeConn) -> None:
         super().__init__()
         self.conn = conn
+
+
+class FakeSubscribeEvent(FakeHookEvent):
+    kind = "subscribe"
+
+    def __init__(self, conn: FakeConn, event_name: str) -> None:
+        super().__init__()
+        self.conn = conn
+        self.event_name = event_name
 
 
 class FakeDisconnectEvent(Once):
@@ -193,7 +207,7 @@ class FakeTransaction:
 class FakeContext:
     """`requests` records `sleep()` and `destroy()` calls. Setting `deadline` or `revoked` is
     core's shutdown deadline passing or core revoking action execution. `connections` is core's
-    list of open connections."""
+    list of open connections, and `broadcasts` records each broadcast as `(name, decoded args)`."""
 
     actor_id: str = "actor-1"
     name: str = "counter"
@@ -205,9 +219,13 @@ class FakeContext:
     deadline: asyncio.Event = field(default_factory=asyncio.Event)
     revoked: asyncio.Event = field(default_factory=asyncio.Event)
     connections: dict[str, FakeConn] = field(default_factory=dict)
+    broadcasts: list[tuple[str, Any]] = field(default_factory=list)
 
     def conns(self) -> list[FakeConn]:
         return list(self.connections.values())
+
+    def broadcast(self, name: str, args: bytes) -> None:
+        self.broadcasts.append((name, _codec.decode(args)))
 
     def sleep(self) -> None:
         self.requests.append("sleep")
