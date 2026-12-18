@@ -38,6 +38,52 @@ class Conn(Protocol):
     def disconnect(self, reason: str | None) -> Awaitable[None]: ...
 
 
+class ScheduledEventInfo(Protocol):
+    @property
+    def id(self) -> str: ...
+    @property
+    def action(self) -> str: ...
+    @property
+    def args(self) -> bytes:
+        """CBOR."""
+        ...
+    @property
+    def run_at(self) -> int:
+        """Unix milliseconds."""
+        ...
+
+
+class ScheduledFireInfo(Protocol):
+    @property
+    def kind(self) -> Literal["at", "cron", "every"]: ...
+    @property
+    def id(self) -> str: ...
+    @property
+    def name(self) -> str | None:
+        """The recurring job's name; None for a one-shot schedule."""
+        ...
+    @property
+    def scheduled_at(self) -> int:
+        """Unix milliseconds."""
+        ...
+    @property
+    def fired_at(self) -> int:
+        """Unix milliseconds."""
+        ...
+
+
+class Schedule(Protocol):
+    """Core's one-shot schedules. Times are Unix milliseconds and `args` is CBOR."""
+
+    def after(self, delay_ms: int, action: str, args: bytes) -> Awaitable[str]:
+        """Schedules `action` `delay_ms` from now by core's clock; resolves to its ID."""
+        ...
+    def at(self, timestamp_ms: int, action: str, args: bytes) -> Awaitable[str]: ...
+    def cancel(self, id: str) -> Awaitable[bool]: ...
+    def get(self, id: str) -> Awaitable[ScheduledEventInfo | None]: ...
+    def list(self) -> Awaitable[list[ScheduledEventInfo]]: ...
+
+
 class ActorContext(Protocol):
     @property
     def actor_id(self) -> str: ...
@@ -49,6 +95,8 @@ class ActorContext(Protocol):
     def region(self) -> str: ...
     @property
     def sql(self) -> Database: ...
+    @property
+    def schedule(self) -> Schedule: ...
     @property
     def aborted(self) -> bool: ...
     @property
@@ -84,13 +132,25 @@ def milliseconds(seconds: None) -> None: ...
 @overload
 def milliseconds(seconds: float | None) -> int | None: ...
 def milliseconds(seconds: float | None) -> int | None:
-    """A duration in whole milliseconds, as the native half takes it; None stays None, which
-    keeps core's default. Rounds up, so a duration greater than zero stays greater than zero."""
+    """A duration, or a Unix time, in whole milliseconds, as the native half takes it; None
+    stays None, which keeps core's default. Rounds up, so a duration greater than zero stays
+    greater than zero."""
     return None if seconds is None else math.ceil(seconds * 1000)
 
 
+@overload
+def seconds(milliseconds: int) -> float: ...
+@overload
+def seconds(milliseconds: None) -> None: ...
+@overload
+def seconds(milliseconds: int | None) -> float | None: ...
+def seconds(milliseconds: int | None) -> float | None:
+    """The inverse of `milliseconds`, for a duration or a Unix time the native half returns."""
+    return None if milliseconds is None else milliseconds / 1000
+
+
 class ActionEvent(Protocol):
-    """A client called an action. Use `reply` or `fail` once."""
+    """A client or a schedule called an action. Use `reply` or `fail` once."""
 
     @property
     def kind(self) -> Literal["action"]: ...
@@ -101,6 +161,10 @@ class ActionEvent(Protocol):
     @property
     def conn(self) -> Conn | None:
         """The calling connection, or None when the call came with none."""
+        ...
+    @property
+    def scheduled_fire(self) -> ScheduledFireInfo | None:
+        """The schedule that sent the action, or None for a client's call."""
         ...
     def reply(self, output: bytes) -> None: ...
     def fail(self, exc: BaseException) -> None: ...

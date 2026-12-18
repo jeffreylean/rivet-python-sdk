@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from contextvars import ContextVar
+from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any
 
@@ -9,11 +10,20 @@ from . import _codec, _protocol
 from .client import Client
 from .conn import Conn
 from .errors import RivetError
+from .schedule import Schedule, ScheduledFireInfo
 from .sql import Sql
 
-caller: ContextVar[Conn | None] = ContextVar("rivetkit_caller", default=None)
-"""The connection whose action runs in the current task. The runtime sets it inside each action
-task, so actions running at once each see their own."""
+
+@dataclass(frozen=True)
+class Invocation:
+    """What called the action that runs in the current task."""
+
+    conn: Conn | None = None
+    scheduled_fire: ScheduledFireInfo | None = None
+
+
+invocation: ContextVar[Invocation] = ContextVar("rivetkit_invocation", default=Invocation())
+"""The runtime sets it inside each action task, so actions running at once each see their own."""
 
 
 class ActorContext:
@@ -23,6 +33,8 @@ class ActorContext:
         self._native = native
         self.sql = Sql(native.sql)
         """The actor's SQLite database, its only durable storage."""
+        self.schedule = Schedule(native.schedule)
+        """One-shot schedules: an action of this actor that runs once, later."""
         self._client: Client | None = None
 
     @property
@@ -51,7 +63,13 @@ class ActorContext:
     def conn(self) -> Conn | None:
         """The connection that called the running action. None outside an action, and in an
         action that came with no connection."""
-        return caller.get()
+        return invocation.get().conn
+
+    @property
+    def scheduled_fire(self) -> ScheduledFireInfo | None:
+        """The schedule that runs the current action. None outside an action, and in an action
+        that a client called."""
+        return invocation.get().scheduled_fire
 
     @property
     def conns(self) -> Mapping[str, Conn]:

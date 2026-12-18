@@ -7,6 +7,7 @@ mod error;
 mod events;
 mod registry;
 mod reply;
+mod schedule;
 mod sql;
 
 use pyo3::prelude::*;
@@ -30,5 +31,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	m.add_class::<conn::Conn>()?;
 	m.add_class::<sql::Database>()?;
 	m.add_class::<sql::Transaction>()?;
+	m.add_class::<schedule::Schedule>()?;
+	m.add_class::<schedule::ScheduledEventInfo>()?;
+	m.add_class::<schedule::ScheduledFireInfo>()?;
 	Ok(())
 }

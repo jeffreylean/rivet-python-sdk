@@ -13,8 +13,9 @@ from typing import Any, TypeVar, Union
 from . import _codec, _protocol
 from .actor import Actor, ActorDefinition
 from .conn import Conn
-from .context import ActorContext, caller
+from .context import ActorContext, Invocation, invocation
 from .errors import RivetError, UserError
+from .schedule import fire_info
 
 log = logging.getLogger("rivetkit")
 
@@ -103,7 +104,13 @@ class _Server:
             )
             return
         # Set before `_within` starts the action's own task, which copies this context.
-        caller.set(None if event.conn is None else Conn(event.conn))
+        fire = event.scheduled_fire
+        invocation.set(
+            Invocation(
+                conn=None if event.conn is None else Conn(event.conn),
+                scheduled_fire=None if fire is None else fire_info(fire),
+            )
+        )
         try:
             output = await _within(
                 self.definition.options.action_timeout,

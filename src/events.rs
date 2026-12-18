@@ -13,6 +13,7 @@ use tokio::sync::Mutex;
 use crate::conn::Conn;
 use crate::error::to_core_error;
 use crate::reply::OnceReply;
+use crate::schedule::ScheduledFireInfo;
 
 #[pyclass(frozen, name = "ActorEvents", module = "rivetkit._native")]
 pub(crate) struct ActorEvents {
@@ -66,6 +67,7 @@ async fn route(ctx: &CoreActorContext, event: ActorEvent) -> Option<PythonEvent>
 			name,
 			args,
 			conn,
+			scheduled_fire,
 			reply,
 			..
 		} => {
@@ -73,6 +75,7 @@ async fn route(ctx: &CoreActorContext, event: ActorEvent) -> Option<PythonEvent>
 				name,
 				args,
 				conn,
+				scheduled_fire,
 				reply: OnceReply::new(Some(reply)),
 			}));
 		}
@@ -166,6 +169,7 @@ pub(crate) struct ActionEvent {
 	name: String,
 	args: Vec<u8>,
 	conn: Option<ConnHandle>,
+	scheduled_fire: Option<rivetkit_core::actor::schedule::ScheduledFireInfo>,
 	reply: OnceReply<Vec<u8>>,
 }
 
@@ -186,6 +190,12 @@ impl ActionEvent {
 	#[getter]
 	fn conn(&self) -> Option<Conn> {
 		self.conn.clone().map(Conn::from)
+	}
+
+	/// The schedule that sent the action, or None for a client's call.
+	#[getter]
+	fn scheduled_fire(&self) -> Option<ScheduledFireInfo> {
+		self.scheduled_fire.clone().map(ScheduledFireInfo::from)
 	}
 
 	fn reply(&self, output: &[u8]) -> PyResult<()> {

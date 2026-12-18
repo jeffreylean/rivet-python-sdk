@@ -51,6 +51,17 @@ class FakeConn:
         self.disconnects.append(reason)
 
 
+@dataclass(frozen=True)
+class FakeFireInfo:
+    """The native fire info: times in Unix milliseconds."""
+
+    kind: Literal["at", "cron", "every"]
+    id: str
+    name: str | None
+    scheduled_at: int
+    fired_at: int
+
+
 class FakeActionEvent(Once):
     kind = "action"
 
@@ -60,11 +71,13 @@ class FakeActionEvent(Once):
         *args: Any,
         raw_args: bytes | None = None,
         conn: FakeConn | None = None,
+        scheduled_fire: FakeFireInfo | None = None,
     ) -> None:
         super().__init__()
         self.name = name
         self.args = _codec.encode_args(args) if raw_args is None else raw_args
         self.conn = conn
+        self.scheduled_fire = scheduled_fire
 
     def reply(self, output: bytes) -> None:
         self.settle("reply", output)
@@ -204,6 +217,42 @@ class FakeTransaction:
         self.db.log.append(("rollback",))
 
 
+NOW_MS = 1_700_000_000_000
+"""Core's clock in the fakes, in Unix milliseconds."""
+
+
+@dataclass(frozen=True)
+class FakeScheduledEvent:
+    id: str
+    action: str
+    args: bytes
+    run_at: int
+
+
+class FakeSchedule:
+    """Core's one-shot schedules, by ID. Nothing ever fires them."""
+
+    def __init__(self) -> None:
+        self.events: dict[str, FakeScheduledEvent] = {}
+
+    async def after(self, delay_ms: int, action: str, args: bytes) -> str:
+        return await self.at(NOW_MS + delay_ms, action, args)
+
+    async def at(self, timestamp_ms: int, action: str, args: bytes) -> str:
+        id = f"schedule-{len(self.events) + 1}"
+        self.events[id] = FakeScheduledEvent(id, action, args, timestamp_ms)
+        return id
+
+    async def cancel(self, id: str) -> bool:
+        return self.events.pop(id, None) is not None
+
+    async def get(self, id: str) -> FakeScheduledEvent | None:
+        return self.events.get(id)
+
+    async def list(self) -> list[FakeScheduledEvent]:
+        return list(self.events.values())
+
+
 @dataclass
 class FakeContext:
     """`requests` records `sleep()` and `destroy()` calls. Setting `deadline` or `revoked` is
@@ -215,6 +264,7 @@ class FakeContext:
     key: tuple[str | float, ...] = ("key-1",)
     region: str = "local"
     sql: FakeDatabase = field(default_factory=FakeDatabase)
+    schedule: FakeSchedule = field(default_factory=FakeSchedule)
     aborted: bool = False
     requests: list[str] = field(default_factory=list)
     deadline: asyncio.Event = field(default_factory=asyncio.Event)
