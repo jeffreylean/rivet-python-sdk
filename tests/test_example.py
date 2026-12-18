@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import runpy
 from pathlib import Path
 
@@ -15,9 +16,12 @@ from fakes import (
     FakeConnectEvent,
     FakeDisconnectEvent,
     FakeFireInfo,
+    FakeRequestEvent,
     FakeStart,
+    FakeWebSocketEvent,
     running,
     serve,
+    until,
 )
 
 from rivetkit import UserError
@@ -43,6 +47,11 @@ def chat_room():
 @pytest.fixture(scope="module")
 def reminders():
     return example("reminders.py", "Reminders")
+
+
+@pytest.fixture(scope="module")
+def echo():
+    return example("echo.py", "Echo")
 
 
 def test_the_counter_starts_from_its_create_input_and_counts_up(counter):
@@ -198,3 +207,47 @@ def test_the_daily_job_forgets_reminders_sent_more_than_a_week_ago(reminders):
             return await start.events.push(FakeActionEvent("sent")).result()
 
     assert [entry["text"] for entry in asyncio.run(main())] == ["new"]
+
+
+def test_echo_answers_a_request_with_its_method_and_path(echo):
+    async def main():
+        async with running(echo) as start:
+            event = start.events.push(FakeRequestEvent(start, "POST", "/hello?x=1"))
+            await event.answered()
+        return event.outcome
+
+    kind, (status, headers, body) = asyncio.run(main())
+    assert (kind, status, headers["content-type"]) == ("reply", 200, "application/json")
+    assert json.loads(body) == {"method": "POST", "path": "/hello"}
+
+
+def test_echo_streams_three_ticks_as_server_sent_events(echo):
+    class Quick(echo):
+        tick_interval = 0
+
+    async def main():
+        async with running(Quick) as start:
+            event = start.events.push(FakeRequestEvent(start, url="/ticks"))
+            await event.answered()
+            await asyncio.wait_for(event.writer.ended.wait(), 5)
+        return event
+
+    event = asyncio.run(main())
+    kind, (status, headers) = event.outcome
+    assert (kind, status, headers["content-type"]) == ("stream", 200, "text/event-stream")
+    assert event.writer.chunks == [f"data: tick {n}\n\n".encode() for n in (1, 2, 3)]
+    assert event.writer.ending == ("end",)
+
+
+def test_echo_sends_each_websocket_message_back(echo):
+    async def main():
+        async with running(echo) as start:
+            event = start.events.push(FakeWebSocketEvent(start))
+            await event.answered()
+            event.socket.client_send("hi")
+            event.socket.client_send(b"\x01")
+            await until(lambda: len(event.socket.sent) == 2)
+            await event.client_close()
+        return event.socket.sent
+
+    assert asyncio.run(main()) == ["hi", b"\x01"]

@@ -19,13 +19,7 @@ from websockets.asyncio.client import connect as open_websocket
 from websockets.typing import Subprotocol
 
 from ..errors import HttpRequestError
-
-
-@dataclass(frozen=True)
-class Response:
-    status: int
-    content_type: str
-    body: bytes
+from ..http import Response
 
 
 @dataclass(frozen=True)
@@ -49,8 +43,9 @@ class Socket(Protocol):
         """The next frame, or `Closed` once the socket closed."""
         ...
 
-    async def close(self) -> None:
-        """Closes the socket with code 1000 and waits for the server to close it too."""
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        """Closes the socket with `code` and `reason` and waits for the server to close it
+        too."""
         ...
 
 
@@ -58,8 +53,8 @@ class Transport(Protocol):
     async def request(
         self, method: str, url: str, headers: Mapping[str, str], body: bytes | None = None
     ) -> Response:
-        """Sends one request and returns the response, whatever its status. Raises
-        `HttpRequestError` when no response arrives."""
+        """Sends one request and returns the response, whatever its status, with its body read.
+        Raises `HttpRequestError` when no response arrives."""
         ...
 
     async def connect(
@@ -89,8 +84,9 @@ class NetworkTransport:
             response = await http.request(method, url, headers=dict(headers), content=body)
         except httpx.HTTPError as error:
             raise HttpRequestError(f"Request failed: {error}") from error
+        # httpx joins the values of a repeated header with commas.
         return Response(
-            response.status_code, response.headers.get("content-type", ""), response.content
+            response.content, status=response.status_code, headers=dict(response.headers)
         )
 
     async def connect(
@@ -131,5 +127,5 @@ class _WebSocket:
         except websockets.ConnectionClosed:
             return Closed(self._ws.close_code or 1006, self._ws.close_reason or "")
 
-    async def close(self) -> None:
-        await self._ws.close()
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        await self._ws.close(code, reason)

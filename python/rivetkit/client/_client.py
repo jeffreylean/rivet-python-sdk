@@ -10,11 +10,13 @@ from urllib.parse import quote
 
 from .. import _codec
 from ..errors import ActorClientError, HttpRequestError, RivetError
+from ..http import Response
 from . import _settings
 from ._connection import ActorConnection
 from ._encoding import ENCODINGS, JSON, Encoding
 from ._query import (
     ActorQuery,
+    GatewayTarget,
     GetForId,
     GetForKey,
     GetOrCreateForKey,
@@ -24,7 +26,8 @@ from ._query import (
 )
 from ._settings import Settings
 from ._sugar import ActionAttributes
-from ._transport import NetworkTransport, Response, Transport
+from ._transport import NetworkTransport, Socket, Transport
+from ._websocket import ActorWebSocket
 
 _T = TypeVar("_T")
 
@@ -135,6 +138,31 @@ class Client:
                     )
         return self._resolved
 
+    async def _target(self, query: ActorQuery) -> tuple[Settings, GatewayTarget]:
+        """The settings, and where a gateway request for the actor `query` names goes."""
+        settings = await self._settings()
+        return settings, gateway_target(query, settings.namespace, settings.pool_name)
+
+    async def _send(
+        self,
+        method: str,
+        settings: Settings,
+        path: str,
+        *,
+        params: Any = (),
+        headers: Mapping[str, str] | None = None,
+        body: bytes | None = None,
+    ) -> Response:
+        """Sends a request with the client's headers and credentials and returns the response,
+        whatever its status."""
+        if self._closed:
+            raise ActorClientError("the client is closed")
+        sent = {**self._headers, **(headers or {})}
+        if settings.token is not None:
+            sent["x-rivet-token"] = settings.token
+        sent["x-rivet-namespace"] = settings.namespace
+        return await self._transport.request(method, settings.url(path, params), sent, body)
+
     async def _request(
         self,
         method: str,
@@ -146,21 +174,18 @@ class Client:
         headers: Mapping[str, str] | None = None,
         body: bytes | None = None,
     ) -> Response:
-        """Sends a request with the client's headers and credentials and returns a successful
-        response. An error response raises the `RivetError` it carries."""
-        if self._closed:
-            raise ActorClientError("the client is closed")
-        sent = {**self._headers, **(headers or {})}
+        """Sends a request in `encoding` and returns a successful response. An error response
+        raises the `RivetError` it carries."""
         if body is not None:
-            sent["content-type"] = encoding.content_type
-        if settings.token is not None:
-            sent["x-rivet-token"] = settings.token
-        sent["x-rivet-namespace"] = settings.namespace
-        response = await self._transport.request(method, settings.url(path, params), sent, body)
+            headers = {**(headers or {}), "content-type": encoding.content_type}
+        response = await self._send(
+            method, settings, path, params=params, headers=headers, body=body
+        )
         if 200 <= response.status < 300:
             return response
         # Errors from the gateway itself are JSON whatever the request's encoding.
-        answered = JSON if "application/json" in response.content_type else encoding
+        content_type = response.headers.get("content-type", "")
+        answered = JSON if "application/json" in content_type else encoding
         try:
             error = answered.error(response.body)
         except ValueError:
@@ -215,6 +240,31 @@ class Client:
             raise RivetError("actor", "not_found", "The actor does not exist or was destroyed.")
         return actor_id
 
+    async def _open_socket(
+        self,
+        query: ActorQuery,
+        path: str,
+        params: Any,
+        *,
+        encoding: str | None = None,
+        protocols: Sequence[str] = (),
+    ) -> Socket:
+        """Opens a WebSocket to `path` on the actor `query` names. Its subprotocols are `rivet`,
+        the encoding, the token, the connection `params` unless None, then `protocols`."""
+        if self._closed:
+            raise ActorClientError("the client is closed")
+        settings, target = await self._target(query)
+        url = "ws" + settings.url(target.path + path, target.params).removeprefix("http")
+        sent = ["rivet"]
+        if encoding is not None:
+            sent.append(f"rivet_encoding.{encoding}")
+        if settings.token is not None:
+            sent.append(f"rivet_token.{settings.token}")
+        if params is not None:
+            sent.append(f"rivet_conn_params.{quote(_json_text(params), safe='')}")
+        sent.extend(protocols)
+        return await self._transport.connect(url, sent, self._headers)
+
 
 class ActorHandle(ActionAttributes):
     """Names one actor. Getting a handle makes no request; each call is a request of its own.
@@ -235,11 +285,8 @@ class ActorHandle(ActionAttributes):
         client = self._client
         encoding = client._encoding
         body = encoding.action_request(args)
-        settings = await client._settings()
-        target = gateway_target(self._query, settings.namespace, settings.pool_name)
-        headers = {"x-rivet-encoding": encoding.name}
-        if self._params is not None:
-            headers["x-rivet-conn-params"] = JSON.dumps(self._params).decode()
+        settings, target = await client._target(self._query)
+        headers = {"x-rivet-encoding": encoding.name, **self._params_header()}
         response = await client._request(
             "POST",
             settings,
@@ -268,6 +315,53 @@ class ActorHandle(ActionAttributes):
                 raise
             return await self._client._actor_id_for_key(query.name, query.key)
 
+    async def fetch(
+        self,
+        path: str = "/",
+        *,
+        method: str = "GET",
+        headers: Mapping[str, str] | None = None,
+        body: bytes | str | None = None,
+    ) -> Response:
+        """Sends a plain HTTP request to the actor's `on_request`, which sees `path` with its
+        query. Returns the response, whatever its status, with its body read whole. Raises
+        `HttpRequestError` only when no response arrives. The handle's params go in the
+        `x-rivet-conn-params` header."""
+        client = self._client
+        settings, target = await client._target(self._query)
+        sent = {**(headers or {}), **self._params_header()}
+        return await client._send(
+            method,
+            settings,
+            target.path + _route("request", path),
+            params=target.params,
+            headers=sent,
+            body=body.encode() if isinstance(body, str) else body,
+        )
+
+    async def web_socket(self, path: str = "/", *, protocols: Sequence[str] = ()) -> ActorWebSocket:
+        """Opens a plain WebSocket to the actor's `on_websocket`, which sees `path` with its
+        query. `protocols` go after Rivet's subprotocols, which carry the token and the
+        handle's params. Raises `HttpRequestError` when it does not open."""
+        socket = await self._client._open_socket(
+            self._query, _route("websocket", path), self._params, protocols=protocols
+        )
+        return ActorWebSocket(socket)
+
+    async def gateway_url(self) -> str:
+        """The actor's URL on the gateway, with its routing and the token, as the TypeScript
+        client's `getGatewayUrl` builds it. Add `/request/{path}` or `/websocket/{path}` to the
+        URL's path, before its query, to reach `on_request` or `on_websocket`. The URL holds the
+        token, so keep it from anyone who should not have it."""
+        settings, target = await self._client._target(self._query)
+        token = settings.token
+        if isinstance(self._query, GetForId):
+            # An actor ID resolves within its namespace.
+            at = "" if token is None else "@" + quote(token, safe="")
+            return settings.url(target.path + at, [("rvt-namespace", settings.namespace)])
+        params = [*target.params, *([] if token is None else [("rvt-token", token)])]
+        return settings.url(target.path, params)
+
     def connect(self) -> ActorConnection:
         """Opens a connection to the actor in the background and returns it at once. Must be
         called inside a running event loop."""
@@ -280,6 +374,22 @@ class ActorHandle(ActionAttributes):
 
     def __repr__(self) -> str:
         return f"ActorHandle({self._query!r})"
+
+    def _params_header(self) -> dict[str, str]:
+        """The handle's params as a plain request carries them, if it has any."""
+        if self._params is None:
+            return {}
+        return {"x-rivet-conn-params": _json_text(self._params)}
+
+
+def _route(route: str, path: str) -> str:
+    """`path`, with its query, under `/{route}`, as the Rust client's `normalize_fetch_path` and
+    `normalize_raw_websocket_path` place it. Core strips `/{route}` again."""
+    return f"/{route}/{path.lstrip('/')}"
+
+
+def _json_text(value: Any) -> str:
+    return JSON.dumps(value).decode()
 
 
 def _parse(read: Callable[[bytes], _T], response: Response) -> _T:

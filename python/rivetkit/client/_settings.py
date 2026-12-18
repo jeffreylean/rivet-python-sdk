@@ -24,10 +24,13 @@ class Settings:
     """The pool `get_or_create` and `create` place new actors in."""
 
     def url(self, path: str, params: Any = ()) -> str:
-        """`path` on the endpoint, with `params`, a sequence of pairs, as the query string."""
+        """`path` on the endpoint, with `params`, a sequence of pairs, in the query string after
+        any query `path` has."""
         url = self.endpoint.rstrip("/") + path
         query = urlencode(params, quote_via=quote)
-        return f"{url}?{query}" if query else url
+        if not query:
+            return url
+        return f"{url}{'&' if '?' in path else '?'}{query}"
 
     def with_metadata(self, metadata: Mapping[str, Any]) -> Settings:
         """The settings the control plane's `/metadata` answer overrides: it may name another

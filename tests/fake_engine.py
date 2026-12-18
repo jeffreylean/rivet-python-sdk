@@ -22,9 +22,9 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 import cbor2
 
-from rivetkit import RivetError
+from rivetkit import Response, RivetError
 from rivetkit.client import HttpRequestError
-from rivetkit.client._transport import Closed, Frame, Response
+from rivetkit.client._transport import Closed, Frame
 
 Key = tuple[str, ...]
 Action = Callable[..., Any]
@@ -32,6 +32,8 @@ Action = Callable[..., Any]
 output of `NO_REPLY` leaves the action unanswered."""
 BeforeConnect = Callable[[Any, Any], None]
 """`on_before_connect(actor, params)` raises `RivetError` to refuse a connection."""
+OnRequest = Callable[[Any, "Request"], Response]
+"""`on_request(actor, request)` answers a plain request sent to the actor."""
 NO_REPLY = object()
 
 
@@ -78,9 +80,11 @@ class FakeEngine:
         metadata: Any = None,
         base_path: str = "",
         on_before_connect: Mapping[str, BeforeConnect] | None = None,
+        on_request: Mapping[str, OnRequest] | None = None,
     ) -> None:
         self.actions = actions or {}
         self.on_before_connect = on_before_connect or {}
+        self.on_request = on_request or {}
         self.base_path = base_path
         """Where the engine's routes start, for an endpoint with a path."""
         self.metadata = {} if metadata is None else metadata
@@ -93,6 +97,7 @@ class FakeEngine:
         """Fail every WebSocket open."""
         self.dials: list[Dial] = []
         self.sockets: list[FakeSocket] = []
+        self.raw_sockets: list[FakeRawSocket] = []
         self._ids = itertools.count(1)
 
     def sent(self, path: str) -> list[Request]:
@@ -114,20 +119,33 @@ class FakeEngine:
         route = re.fullmatch(r"/gateway/([^/]+)/action/([^/]+)", path)
         if route and method == "POST":
             return self._action(request, unquote(route[1]), unquote(route[2]))
+        route = re.fullmatch(r"/gateway/([^/]+)/request(/.*)?", path)
+        if route:
+            actor = self._resolve(request.query, unquote(route[1]))
+            if isinstance(actor, Response):
+                return actor
+            # Core answers 404 for an actor without `on_request`.
+            answer = self.on_request.get(actor.name)
+            return Response(status=404) if answer is None else answer(actor, request)
         return _error(404, "guard", "no_route", f"no route for {method} {path}")
 
     async def connect(
         self, url: str, subprotocols: Sequence[str], headers: Mapping[str, str]
-    ) -> FakeSocket:
+    ) -> FakeSocket | FakeRawSocket:
         dial = Dial(url, list(subprotocols), dict(headers))
         self.dials.append(dial)
         if self.unreachable:
             raise HttpRequestError("WebSocket failed to open: connection refused")
         parts = urlsplit(url)
         assert parts.scheme in ("ws", "wss")
-        route = re.fullmatch(r"/gateway/([^/]+)/connect", parts.path[len(self.base_path) :])
-        assert route, url
         assert dial.protocols[0] == "rivet"
+        path = parts.path[len(self.base_path) :]
+        if re.fullmatch(r"/gateway/[^/]+/websocket/.*", path):
+            raw = FakeRawSocket(dial)
+            self.raw_sockets.append(raw)
+            return raw
+        route = re.fullmatch(r"/gateway/([^/]+)/connect", path)
+        assert route, url
         encoding = dial.protocol("rivet_encoding")
         assert encoding in ("cbor", "json")
         params = dial.protocol("rivet_conn_params")
@@ -278,12 +296,51 @@ class Dial:
         return None
 
 
-class FakeSocket:
+class _ServedSocket:
+    """The client's end of a socket: the frames on their way to the client, and the first
+    close, by either side, after them."""
+
+    def __init__(self) -> None:
+        self.closed: Closed | None = None
+        self.closed_by_client = False
+        self._inbox: asyncio.Queue[Frame | Closed] = asyncio.Queue()
+
+    async def recv(self) -> Frame | Closed:
+        return await self._inbox.get()
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        if self.closed is None:
+            self.closed = Closed(code, reason)
+            self.closed_by_client = True
+            self._inbox.put_nowait(self.closed)
+
+    def close_from_server(self, code: int, reason: str) -> None:
+        self.closed = Closed(code, reason)
+        self._inbox.put_nowait(self.closed)
+
+
+class FakeRawSocket(_ServedSocket):
+    """A plain WebSocket, served as an `on_websocket` that echoes each message. `received`
+    records what the client sent."""
+
+    def __init__(self, dial: Dial) -> None:
+        super().__init__()
+        self.dial = dial
+        self.received: list[Frame] = []
+
+    async def send(self, frame: Frame) -> None:
+        if self.closed is None:
+            self.received.append(frame)
+            self._inbox.put_nowait(frame)
+
+
+class FakeSocket(_ServedSocket):
     """The client's end of a connection, served by the fake engine as core serves it."""
 
     _connection_ids = itertools.count(1)
 
     def __init__(self, engine: FakeEngine, actor: Any, cbor: bool, params: Any) -> None:
+        super().__init__()
         self.engine = engine
         self.actor = actor
         self.actor_id = actor.actor_id if isinstance(actor, FakeActor) else None
@@ -293,9 +350,6 @@ class FakeSocket:
         self.subscriptions: set[str] = set()
         self.received: list[dict[str, Any]] = []
         """The messages the client sent, decoded."""
-        self.closed: Closed | None = None
-        self.closed_by_client = False
-        self._inbox: asyncio.Queue[Frame | Closed] = asyncio.Queue()
 
     async def send(self, frame: Frame) -> None:
         if self.closed is not None:
@@ -319,15 +373,6 @@ class FakeSocket:
         if output is not NO_REPLY:
             self.push("ActionResponse", {"id": self._id(val["id"]), "output": output})
 
-    async def recv(self) -> Frame | Closed:
-        return await self._inbox.get()
-
-    async def close(self) -> None:
-        if self.closed is None:
-            self.closed = Closed(1000, "")
-            self.closed_by_client = True
-            self._inbox.put_nowait(self.closed)
-
     def push(self, tag: str, val: dict[str, Any]) -> None:
         message = {"body": {"tag": tag, "val": val}}
         self._inbox.put_nowait(cbor2.dumps(message) if self.cbor else json.dumps(message))
@@ -338,10 +383,6 @@ class FakeSocket:
             val["metadata"] = error.metadata
         val["actionId"] = None if action_id is None else self._id(action_id)
         self.push("Error", val)
-
-    def close_from_server(self, code: int, reason: str) -> None:
-        self.closed = Closed(code, reason)
-        self._inbox.put_nowait(self.closed)
 
     def sent_actions(self) -> list[str]:
         return [
@@ -398,9 +439,13 @@ def _error(
 
 def _encoded(status: int, value: Any, encoding: str) -> Response:
     if encoding == "cbor":
-        return Response(status, "application/octet-stream", cbor2.dumps(value))
+        return _answer(status, "application/octet-stream", cbor2.dumps(value))
     return _json(status, value)
 
 
 def _json(status: int, value: Any) -> Response:
-    return Response(status, "application/json", json.dumps(value).encode())
+    return _answer(status, "application/json", json.dumps(value).encode())
+
+
+def _answer(status: int, content_type: str, body: bytes) -> Response:
+    return Response(body, status=status, headers={"content-type": content_type})

@@ -16,11 +16,10 @@ import re
 from collections import deque
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
-from urllib.parse import quote
 
 from ..errors import ActorClientError, ActorConnDisposed, RivetError, received_error
-from ._encoding import JSON, ActionResponse, ErrorMessage, Event, Init, Message
-from ._query import ActorQuery, GetForId, GetForKey, gateway_target
+from ._encoding import ActionResponse, ErrorMessage, Event, Init, Message
+from ._query import ActorQuery, GetForId, GetForKey
 from ._sugar import ActionAttributes
 from ._transport import Closed, Frame, Socket
 
@@ -234,17 +233,9 @@ class ActorConnection(ActionAttributes):
         return opened, closed
 
     async def _dial(self) -> Socket:
-        client = self._client
-        settings = await client._settings()
-        target = gateway_target(self._query, settings.namespace, settings.pool_name)
-        url = "ws" + settings.url(f"{target.path}/connect", target.params).removeprefix("http")
-        protocols = ["rivet", f"rivet_encoding.{self._encoding.name}"]
-        if settings.token is not None:
-            protocols.append(f"rivet_token.{settings.token}")
-        if self._params is not None:
-            params = JSON.dumps(self._params).decode()
-            protocols.append(f"rivet_conn_params.{quote(params, safe='')}")
-        return await client._transport.connect(url, protocols, client._headers)
+        return await self._client._open_socket(
+            self._query, "/connect", self._params, encoding=self._encoding.name
+        )
 
     def _open(self) -> None:
         self._set_status(ConnectionStatus.CONNECTED)

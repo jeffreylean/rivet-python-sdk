@@ -194,6 +194,52 @@ asyncio.run(main())
 
 The reminder is due even when no client is connected. The actor can sleep while it waits, and Rivet wakes it to send the reminder.
 
+### Echo
+
+[`examples/echo.py`](examples/echo.py) defines an `Echo` actor with no actions:
+
+- `on_request` answers each plain HTTP request with its method and path as JSON. On `/ticks` it streams three server-sent events, one a second.
+- `on_websocket` sends each message of a plain WebSocket back.
+
+Start the host the same way as the counter:
+
+```sh
+RIVETKIT_ENGINE_AUTO_DOWNLOAD=1 RIVETKIT_STORAGE_PATH=/tmp/rivet-demo \
+	.venv/bin/python examples/echo.py
+```
+
+A plain request goes to `/gateway/{actor}/request/{path}`, with the same `rvt-*` query as an action call. The actor sees `/{path}` and the rest of the query:
+
+```sh
+curl -X POST "http://127.0.0.1:6420/gateway/echo/request/hello?rvt-namespace=default&rvt-method=getOrCreate&rvt-key=demo&rvt-pool=default" \
+	-H "x-rivet-token: default"
+curl -N "http://127.0.0.1:6420/gateway/echo/request/ticks?rvt-namespace=default&rvt-method=getOrCreate&rvt-key=demo&rvt-pool=default" \
+	-H "x-rivet-token: default"
+```
+
+The first command prints `{"method":"POST","path":"/hello"}`. The second prints a tick each second. A plain WebSocket goes to `/gateway/{actor}/websocket/{path}` in the same way, with the token in the subprotocol `rivet_token.default` next to `rivet`.
+
+The same calls from Python:
+
+```python
+import asyncio
+
+from rivetkit.client import Client
+
+
+async def main():
+    async with Client("http://127.0.0.1:6420") as client:
+        echo = client.get_or_create("echo", ["demo"])
+        response = await echo.fetch("/hello", method="POST")
+        print(response.status, response.json())
+        async with await echo.web_socket() as socket:
+            await socket.send("hi")
+            print(await socket.recv())
+
+
+asyncio.run(main())
+```
+
 ## API reference
 
 ### Actors and actions
@@ -238,7 +284,7 @@ The actor keeps serving while `on_sleep` or `on_destroy` runs. Actions on connec
 
 ### Connections
 
-A connection is a client attached to the actor: a WebSocket, or one HTTP action call, which opens a connection for the length of the call. Each connection goes through these hooks:
+A connection is a client attached to the actor: a WebSocket, or one HTTP action call, which opens a connection for the length of the call. A [plain HTTP request](#plain-http) and a [plain WebSocket](#plain-websockets) are connections too. Each connection goes through these hooks:
 
 | Hook | When it runs | Time limit |
 | --- | --- | --- |
@@ -258,7 +304,7 @@ Inside an action, `self.ctx.conn` is the `Conn` that called it. `self.ctx.conns`
 | `id` | The connection ID. A WebSocket client gets it as `connectionId` in `Init`. |
 | `params` | The decoded params the client connected with, or `None`. |
 | `send(event, *args)` | Sends `event` to this connection only. |
-| `await disconnect(reason=None)` | Closes the connection. A WebSocket client gets `reason` as the close reason, and `on_disconnect` runs. |
+| `await disconnect(reason=None)` | Closes the connection. A WebSocket client gets `reason` as the close reason, and `on_disconnect` runs. A plain WebSocket closes with code 1000 and an empty reason. |
 
 Two `Conn` objects for the same connection are equal. Rivet 3 keeps no state per connection, so keep per-connection data in a dict keyed by `conn.id`: add to it in `on_connect` and remove from it in `on_disconnect`.
 
@@ -267,6 +313,78 @@ Two `Conn` objects for the same connection are equal. Rivet 3 keeps no state per
 `self.ctx.broadcast(event, *args)` sends `event` to every connection that subscribed to it. `conn.send(event, *args)` sends it to one connection. The client receives `args` as a list. Each argument must be a value an action can return.
 
 A client subscribes to an event by name. Override `on_subscribe` to decide who may subscribe to what.
+
+### Plain HTTP
+
+Override `on_request(self, request)` to answer plain HTTP requests sent to `/gateway/{actor}/request/{path}`. It can be sync or async, and it returns a `Response`. Without it, requests get HTTP 404 with an empty body.
+
+```python
+from rivetkit import Actor, Response
+
+
+class Files(Actor):
+    async def on_request(self, request):
+        if request.method == "PUT":
+            await self.ctx.sql.execute("INSERT INTO files VALUES (?, ?)", request.path, request.body)
+            return Response(status=201)
+        return Response(json={"path": request.path, "query": dict(request.query)})
+```
+
+A `Request` is read-only:
+
+| Member | Description |
+| --- | --- |
+| `method` | The HTTP method. |
+| `url` | The path and query, such as `/hello?x=1`. |
+| `path` | The path after `/request`. It always starts with `/`. |
+| `query` | The decoded query parameters, as a mapping. The last value wins for a repeated name. |
+| `headers` | The headers, as a mapping whose names are compared without case. |
+| `body` | The body, as `bytes`. `text()` decodes it as UTF-8, and `json()` parses it. |
+| `signal` | An `AbortSignal` that fires when the client goes away, when the actor starts to shut down, and when the request is finished. |
+
+`Response(body=b"", *, json=..., status=200, headers=None)` is the answer:
+
+- `body` is `bytes`, a `str`, or an async iterable of `bytes` or `str`, such as an async generator. An async iterable is streamed as the actor produces it.
+- `json=value` sends `value` as JSON instead of `body`. `json=None` sends JSON `null`.
+- A `str` body gets `content-type: text/plain; charset=utf-8`, and a `json` body `application/json`, unless `headers` sets a content type.
+
+Each request is a connection of its own. `on_before_connect` gets the JSON of the `x-rivet-conn-params` header as `params`, or `None`. `on_connect` runs before `on_request`, `self.ctx.conn` is set inside it, and the connection closes when the response is complete: for a streamed body, when the body ends. A refusing hook fails the request with its error.
+
+`on_request` has the `action_timeout` limit and fails with code `action_timed_out` past it. A streamed body has no limit. Errors reach the client as they do from an action: a `UserError` as HTTP 400, anything else as HTTP 500 with code `internal_error`. A result that is not a `Response` is a `TypeError`. When the client leaves during a streamed body, the runtime stops the body and closes it, so the `finally` block of an async generator runs. A body that raises ends the stream with an error and is logged.
+
+Rivet keeps one value per header name and buffers the request body before the actor sees it. The gateway answers CORS preflights itself, so only `OPTIONS` requests that are not preflights reach `on_request`. It also adds CORS headers to a response that sets none.
+
+### Plain WebSockets
+
+Override `on_websocket(self, websocket)` to serve plain WebSockets opened at `/gateway/{actor}/websocket/{path}`. It runs for the life of the socket:
+
+```python
+from rivetkit import Actor
+
+
+class Echo(Actor):
+    async def on_websocket(self, websocket):
+        async for message in websocket:
+            await websocket.send(message)
+```
+
+A `WebSocket` has:
+
+| Member | Description |
+| --- | --- |
+| `request` | The `Request` that opened the socket. `path` is the path after `/websocket`, and `signal` is `None`. |
+| `restored` | `True` when the socket outlived the actor's sleep and `on_websocket` runs again. |
+| `await send(data)` | Sends a text message for a `str` and a binary one for `bytes`. Does nothing once the socket closed. |
+| `await recv()` | The next message, `str` or `bytes`. Raises `WebSocketClosed`, with `code` and `reason`, once the socket closed. |
+| `async for message in websocket` | Reads messages until the socket closes, then ends. |
+| `await close(code=1000, reason="")` | Closes the socket. Later calls do nothing. |
+| `close_code`, `close_reason` | The first close, by either side, or `None` while the socket is open. |
+
+When `on_websocket` returns, the runtime closes the socket with code 1000 if it is still open. When it raises, the runtime logs the error and closes the socket with code 1011 and the reason `{group}.{code}`, `core.internal_error` for an exception that is not a `RivetError`. Without `on_websocket`, a socket closes at once with code 1011 and reason `actor.not_configured`.
+
+Each socket is a connection of its own. The params come from the subprotocol `rivet_conn_params.{url-encoded JSON}`. The connection hooks run before `on_websocket`, and `self.ctx.conn` is set inside it. When the connection closes, the socket closes with code 1000: when the actor goes to sleep or is destroyed, or when `conn.disconnect()` is called. `conn.send` and `ctx.broadcast` do not reach a plain WebSocket. Send to it with `websocket.send`.
+
+The handler keeps the actor awake while it works, but not while it waits in `recv`. Messages wait for `recv`, so none is lost while the handler is busy.
 
 ### Context
 
@@ -473,8 +591,15 @@ A handle names one actor. Getting a handle sends no request; each call on it is 
 | `await handle.action(name, *args)` | Calls an action and returns its output. `await handle.increment(5)` is the same as `await handle.action("increment", 5)`. |
 | `await handle.resolve()` | The actor ID. A `get_or_create` handle creates the actor when there is none. |
 | `handle.connect()` | Opens a connection. Call it inside a running event loop. |
+| `await handle.fetch(path="/", *, method="GET", headers=None, body=None)` | Sends a plain HTTP request to `on_request` and returns the `Response`, whatever its status. A query in `path` reaches the actor. |
+| `await handle.web_socket(path="/", *, protocols=())` | Opens a plain WebSocket to `on_websocket` and returns an `ActorWebSocket`. `protocols` go after Rivet's own subprotocols. |
+| `await handle.gateway_url()` | The actor's URL on the gateway, with its routing and the token, for other HTTP and WebSocket clients. |
 
-`params` reach `on_before_connect` and `conn.params`.
+`params` reach `on_before_connect` and `conn.params`. `fetch` sends them in the `x-rivet-conn-params` header, and `web_socket` in a subprotocol.
+
+`fetch` reads the whole body before it returns, so `response.body` is `bytes`, with `text()` and `json()`. It raises `HttpRequestError` only when no response arrives. An `ActorWebSocket` has `send`, `recv`, `async for`, `close`, `close_code` and `close_reason`, as an actor's `WebSocket` has, and `async with` closes it. `recv` raises `rivetkit.WebSocketClosed` with the actor's close code and reason.
+
+`gateway_url()` returns a URL such as `http://127.0.0.1:6420/gateway/counter?rvt-namespace=default&rvt-method=getOrCreate&...&rvt-token=default`, or `http://127.0.0.1:6420/gateway/{actor_id}@{token}?rvt-namespace=default` for a handle by ID. Add `/request/{path}` or `/websocket/{path}` to the URL's path, before its query. The URL holds the token.
 
 A connection is a WebSocket that carries actions and receives events. `handle.connect()` returns it at once and opens it in the background:
 
@@ -554,8 +679,8 @@ A registry serves once, so each `serve` block needs a registry of its own. Like 
 ## Not yet supported
 
 - Hibernating WebSockets. When an actor sleeps, it closes its connections, and clients reconnect to wake it.
-- Raw HTTP and WebSocket handlers.
-- In the client: the BARE encoding, raw `fetch` and `web_socket` calls on a handle, queues, the SSE transport, and typed clients.
+- Streamed request bodies. Rivet buffers the body before `on_request` sees it.
+- In the client: the BARE encoding, reading the body of a `fetch` response as a stream, queues, the SSE transport, and typed clients.
 - Named SQL bindings, such as `:name` and `$name`.
 - More than one statement in one `execute` call.
 - Rivet's tagged values, such as `["$BigInt", "..."]`. They arrive as plain lists, in actors and in the client.

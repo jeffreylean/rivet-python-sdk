@@ -8,10 +8,9 @@ import asyncio
 import pytest
 from fake_engine import FakeEngine
 
-from rivetkit import RivetError, UserError
+from rivetkit import Response, RivetError, UserError
 from rivetkit.client import ActorClientError, Client, HttpRequestError
 from rivetkit.client._query import control_plane_key, gateway_key
-from rivetkit.client._transport import Response
 
 LOCAL = "http://127.0.0.1:6420"
 ENCODINGS = ["cbor", "json"]
@@ -383,7 +382,9 @@ def test_get_of_a_missing_actor_raises_not_found(engine, encoding):
 
 
 def test_an_unreadable_error_answer_raises_http_request_error():
-    gateway_down = Response(502, "text/html", b"<h1>Bad Gateway</h1>")
+    gateway_down = Response(
+        b"<h1>Bad Gateway</h1>", status=502, headers={"content-type": "text/html"}
+    )
     with pytest.raises(HttpRequestError, match="HTTP 502: <h1>Bad Gateway</h1>"):
         answered(gateway_down, lambda client: client.get("counter", "k").increment(1))
 
@@ -391,8 +392,8 @@ def test_an_unreadable_error_answer_raises_http_request_error():
 @pytest.mark.parametrize(
     "response",
     [
-        Response(200, "application/octet-stream", b"\xff\xff"),
-        Response(200, "application/octet-stream", b"\xa1\x61x\x01"),
+        Response(b"\xff\xff", headers={"content-type": "application/octet-stream"}),
+        Response(b"\xa1\x61x\x01", headers={"content-type": "application/octet-stream"}),
     ],
     ids=["not-cbor", "no-output"],
 )

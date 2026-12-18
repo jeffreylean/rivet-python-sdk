@@ -22,16 +22,23 @@ class Seen:
 
 class _Gateway(BaseHTTPRequestHandler):
     """Answers `/metadata` with no overrides, action `echo` with its arguments and any other
-    action with a user error, in the request's encoding."""
+    action with a user error, in the request's encoding. A plain request gets status 418 and
+    its method, path and body as JSON, with header `x-many` sent twice."""
 
     seen: list[Seen]
 
     def do_GET(self) -> None:  # noqa: N802 - the name http.server dispatches to
         self._record()
+        if "/request/" in self.path:
+            self._plain()
+            return
         self._answer(200, b"{}", "application/json")
 
     def do_POST(self) -> None:  # noqa: N802
         self._record()
+        if "/request/" in self.path:
+            self._plain()
+            return
         cbor = self.headers["x-rivet-encoding"] == "cbor"
         loads, dumps = (cbor2.loads, cbor2.dumps) if cbor else (json.loads, _json_bytes)
         args = loads(self.rfile.read(int(self.headers["content-length"])))["args"]
@@ -50,10 +57,24 @@ class _Gateway(BaseHTTPRequestHandler):
         headers = {name.lower(): value for name, value in self.headers.items()}
         self.seen.append(Seen(self.command, self.path, headers))
 
-    def _answer(self, status: int, payload: bytes, content_type: str) -> None:
+    def _plain(self) -> None:
+        body = self.rfile.read(int(self.headers.get("content-length") or 0)).decode()
+        payload = {"method": self.command, "path": self.path, "body": body}
+        many = (("x-many", "a"), ("x-many", "b"))
+        self._answer(418, _json_bytes(payload), "application/json", many)
+
+    def _answer(
+        self,
+        status: int,
+        payload: bytes,
+        content_type: str,
+        headers: tuple[tuple[str, str], ...] = (),
+    ) -> None:
         self.send_response(status)
         self.send_header("content-type", content_type)
         self.send_header("content-length", str(len(payload)))
+        for name, value in headers:
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(payload)
 

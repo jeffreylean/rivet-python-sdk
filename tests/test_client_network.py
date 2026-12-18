@@ -11,7 +11,7 @@ import pytest
 from loopback import http_gateway
 from websockets.asyncio.server import serve
 
-from rivetkit import RivetError, UserError
+from rivetkit import RivetError, UserError, WebSocketClosed
 from rivetkit.client import Client, ConnectionStatus, HttpRequestError
 
 
@@ -113,3 +113,59 @@ def test_a_connection_crosses_the_network(encoding):
         "rivet_token.default",
         "rivet_conn_params.%7B%22user%22%3A%22ann%22%7D",
     ]
+
+
+def test_fetch_crosses_the_network_and_returns_an_error_status(gateway):
+    endpoint, seen = gateway
+
+    async def main():
+        async with Client(endpoint, disable_metadata_lookup=True) as client:
+            handle = client.get_or_create("echo", "k", params={"user": "ann"})
+            return await handle.fetch("/hello?x=1", method="POST", body=b"hi")
+
+    response = asyncio.run(main())
+    assert response.status == 418
+    assert response.headers["x-many"] == "a, b"
+    sent = response.json()
+    assert (sent["method"], sent["body"]) == ("POST", "hi")
+    assert sent["path"].startswith("/gateway/echo/request/hello?x=1&rvt-namespace=default&")
+    assert seen[-1].headers["x-rivet-conn-params"] == '{"user":"ann"}'
+
+
+async def _raw_gateway(ws, seen):
+    """Serves a plain WebSocket as an `on_websocket` that echoes until it gets `close`."""
+    protocols = [p.strip() for p in ws.request.headers["Sec-WebSocket-Protocol"].split(",")]
+    seen.append((ws.request.path, protocols))
+    async for frame in ws:
+        if frame == "close":
+            await ws.close(4000, "bye")
+        else:
+            await ws.send(frame)
+
+
+def test_a_plain_web_socket_crosses_the_network():
+    seen = []
+
+    async def main():
+        async with serve(
+            lambda ws: _raw_gateway(ws, seen), "127.0.0.1", 0, subprotocols=["rivet"]
+        ) as server:
+            port = server.sockets[0].getsockname()[1]
+            endpoint = f"http://127.0.0.1:{port}"
+            async with Client(endpoint, disable_metadata_lookup=True) as client:
+                handle = client.get_or_create("echo", "k")
+                async with await handle.web_socket("/chat", protocols=["chat.v1"]) as socket:
+                    await socket.send("hi")
+                    await socket.send(b"\x00")
+                    echoed = [await socket.recv(), await socket.recv()]
+                    await socket.send("close")
+                    with pytest.raises(WebSocketClosed) as closed:
+                        await socket.recv()
+                return echoed, closed.value
+
+    echoed, closed = asyncio.run(main())
+    assert echoed == ["hi", b"\x00"]
+    assert (closed.code, closed.reason) == (4000, "bye")
+    ((path, protocols),) = seen
+    assert path.startswith("/gateway/echo/websocket/chat?rvt-namespace=default&")
+    assert protocols == ["rivet", "rivet_token.default", "chat.v1"]

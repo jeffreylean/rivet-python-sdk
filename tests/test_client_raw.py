@@ -1,0 +1,238 @@
+"""The client's plain HTTP and WebSocket calls, `fetch` and `web_socket`, and `gateway_url`,
+against the in-memory engine of `fake_engine`."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from urllib.parse import unquote
+
+import pytest
+from fake_engine import FakeEngine
+
+from rivetkit import Response, WebSocketClosed
+from rivetkit.client import ActorClientError, Client, HttpRequestError
+from rivetkit.client._transport import Closed
+
+LOCAL = "http://127.0.0.1:6420"
+
+
+def echo(actor, request):
+    """Answers with the request as JSON, and status 400 for path `/bad`."""
+    body = {
+        "method": request.method,
+        "url": request.url,
+        "headers": request.headers,
+        "body": (request.body or b"").decode(),
+    }
+    status = 400 if request.path.endswith("/bad") else 200
+    return Response(json=body, status=status, headers={"x-echo": "yes"})
+
+
+@pytest.fixture(autouse=True)
+def no_rivet_environment(monkeypatch):
+    for name in ("RIVET_TOKEN", "RIVET_NAMESPACE", "RIVET_POOL"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def engine():
+    return FakeEngine(on_request={"room": echo})
+
+
+def run(engine, body, endpoint=LOCAL, **options):
+    """Runs `body(client)` on a client of `engine` and returns its result."""
+
+    async def main():
+        async with Client(endpoint, _transport=engine, **options) as client:
+            return await body(client)
+
+    return asyncio.run(main())
+
+
+# fetch
+
+
+def test_fetch_sends_the_method_headers_body_and_params_and_returns_the_response(engine):
+    async def body(client):
+        handle = client.get_or_create("room", "k", params={"user": "ann"})
+        return await handle.fetch(
+            "/hello?x=1", method="POST", headers={"X-Test": "yes"}, body="hi"
+        )
+
+    response = run(engine, body)
+    assert response.status == 200
+    assert response.headers["X-Echo"] == "yes"
+    sent = response.json()
+    assert (sent["method"], sent["body"]) == ("POST", "hi")
+    assert sent["headers"]["X-Test"] == "yes"
+    assert sent["headers"]["x-rivet-conn-params"] == '{"user":"ann"}'
+    assert sent["headers"]["x-rivet-token"] == "default"
+    # The path's query goes before the routing query.
+    assert sent["url"].startswith(f"{LOCAL}/gateway/room/request/hello?x=1&rvt-namespace=")
+
+
+def test_fetch_returns_an_error_status_instead_of_raising(engine):
+    async def body(client):
+        return await client.get_or_create("room", "k").fetch("/bad")
+
+    response = run(engine, body)
+    assert response.status == 400
+    assert "x-rivet-conn-params" not in response.json()["headers"]
+
+
+def test_fetch_answers_404_from_an_actor_without_on_request():
+    async def body(client):
+        return await client.get_or_create("lobby", "k").fetch()
+
+    response = run(FakeEngine(), body)
+    assert (response.status, response.body) == (404, b"")
+
+
+@pytest.mark.parametrize(
+    ("path", "sent"),
+    [
+        ("/", "/request/"),
+        ("", "/request/"),
+        ("hello", "/request/hello"),
+        ("/a/b?x=1&y=2", "/request/a/b?x=1&y=2"),
+        ("?x=1", "/request/?x=1"),
+    ],
+)
+def test_fetch_puts_the_path_after_request(engine, path, sent):
+    async def body(client):
+        actor_id = await client.get_or_create("room", "k").resolve()
+        response = await client.get_for_id("room", actor_id).fetch(path)
+        return actor_id, response.json()["url"]
+
+    actor_id, url = run(engine, body)
+    # A handle by ID needs no routing query.
+    assert url == f"{LOCAL}/gateway/{actor_id}{sent}"
+
+
+def test_fetch_on_a_closed_client_raises(engine):
+    async def body(client):
+        handle = client.get_or_create("room", "k")
+        await client.close()
+        with pytest.raises(ActorClientError):
+            await handle.fetch()
+
+    run(engine, body)
+
+
+# web_socket
+
+
+def test_web_socket_dials_the_path_with_rivets_subprotocols_then_the_callers(engine):
+    async def body(client):
+        handle = client.get_or_create("room", "k", params={"user": "ann"})
+        async with await handle.web_socket("/chat?x=1", protocols=["chat.v1"]):
+            pass
+
+    run(engine, body)
+    [dial] = engine.dials
+    assert dial.url.startswith("ws://127.0.0.1:6420/gateway/room/websocket/chat?x=1&rvt-")
+    rivet, token, params, *theirs = dial.protocols
+    assert (rivet, token, theirs) == ("rivet", "rivet_token.default", ["chat.v1"])
+    assert params.startswith("rivet_conn_params.")
+    assert json.loads(unquote(dial.protocol("rivet_conn_params"))) == {"user": "ann"}
+
+
+def test_web_socket_without_params_or_token_sends_only_rivet(engine):
+    async def body(client):
+        await (await client.get_or_create("room", "k").web_socket()).close()
+
+    run(engine, body, endpoint="https://example.com")
+    [dial] = engine.dials
+    assert dial.url.startswith("wss://example.com/gateway/room/websocket/?")
+    assert dial.protocols == ["rivet"]
+
+
+def test_web_socket_sends_and_receives_text_and_binary(engine):
+    async def body(client):
+        async with await client.get_or_create("room", "k").web_socket() as socket:
+            await socket.send("hi")
+            await socket.send(b"\x00\x01")
+            return [await socket.recv(), await socket.recv()]
+
+    assert run(engine, body) == ["hi", b"\x00\x01"]
+    [socket] = engine.raw_sockets
+    assert socket.closed == Closed(1000, "") and socket.closed_by_client
+
+
+def test_recv_raises_the_actors_close_and_async_for_ends(engine):
+    async def body(client):
+        socket = await client.get_or_create("room", "k").web_socket()
+        await socket.send("last")
+        engine.raw_sockets[0].close_from_server(4000, "bye")
+        messages = [message async for message in socket]
+        with pytest.raises(WebSocketClosed) as closed:
+            await socket.recv()
+        await socket.send("ignored")
+        await socket.close()
+        return messages, closed.value, (socket.close_code, socket.close_reason)
+
+    messages, closed, close = run(engine, body)
+    assert messages == ["last"]
+    assert (closed.code, closed.reason) == (4000, "bye")
+    assert close == (4000, "bye")
+    # The actor closed first, so the client sends nothing more.
+    assert engine.raw_sockets[0].received == ["last"]
+    assert not engine.raw_sockets[0].closed_by_client
+
+
+def test_close_sends_its_code_and_reason_once(engine):
+    async def body(client):
+        socket = await client.get_or_create("room", "k").web_socket()
+        await socket.close(4001, "done")
+        await socket.close(4002, "again")
+        with pytest.raises(WebSocketClosed) as closed:
+            await socket.recv()
+        return closed.value
+
+    closed = run(engine, body)
+    assert (closed.code, closed.reason) == (4001, "done")
+    assert engine.raw_sockets[0].closed == Closed(4001, "done")
+
+
+def test_web_socket_that_does_not_open_raises_http_request_error(engine):
+    engine.unreachable = True
+
+    async def body(client):
+        with pytest.raises(HttpRequestError):
+            await client.get_or_create("room", "k").web_socket()
+
+    run(engine, body)
+
+
+# gateway_url
+
+
+def test_gateway_url_by_key_carries_the_routing_and_the_token(engine):
+    async def body(client):
+        return await client.get_or_create("room", ["a", "b"]).gateway_url()
+
+    assert run(engine, body) == (
+        f"{LOCAL}/gateway/room?rvt-namespace=default&rvt-method=getOrCreate"
+        "&rvt-pool=default&rvt-key=a%2Cb&rvt-token=default"
+    )
+
+
+def test_gateway_url_by_id_puts_the_token_in_the_path(engine):
+    async def body(client):
+        return await client.get_for_id("room", "actor 1").gateway_url()
+
+    url = run(engine, body, token="se/cret", namespace="team")
+    assert url == f"{LOCAL}/gateway/actor%201@se%2Fcret?rvt-namespace=team"
+
+
+def test_gateway_url_without_a_token_has_none(engine):
+    async def body(client):
+        return [
+            await client.get("room", "k").gateway_url(),
+            await client.get_for_id("room", "a1").gateway_url(),
+        ]
+
+    by_key, by_id = run(engine, body, endpoint="https://example.com")
+    assert "rvt-token" not in by_key
+    assert by_id == "https://example.com/gateway/a1?rvt-namespace=default"
