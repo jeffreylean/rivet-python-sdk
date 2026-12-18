@@ -302,7 +302,7 @@ curl -i http://127.0.0.1:3000/health
 curl http://127.0.0.1:3000/metrics
 ```
 
-The first command prints status 200 and `{"status":"ok","runtime":"rivetkit","version":"0.1.0"}` once the host joined the engine, and status 503 with another status before that. The second prints the process's metrics in the Prometheus text format, starting with lines such as `rivetkit_info`.
+The first command prints status 200 and `{"status":"ok","runtime":"rivetkit","version":"0.1.0"}` once the host joined the engine, and status 503 with another status before that. The second prints the process's metrics in the Prometheus text format: those of Rivet's core and of its Tokio runtime, such as `rivet_rivetkit_info`.
 
 ## API reference
 
