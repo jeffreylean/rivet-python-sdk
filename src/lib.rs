@@ -10,6 +10,7 @@ mod registry;
 mod reply;
 mod schedule;
 mod sql;
+mod websocket;
 
 use pyo3::prelude::*;
 
@@ -32,6 +33,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	m.add_class::<events::SubscribeEvent>()?;
 	m.add_class::<http::RequestEvent>()?;
 	m.add_class::<http::ResponseWriter>()?;
+	m.add_class::<websocket::WebSocketEvent>()?;
+	m.add_class::<websocket::WebSocket>()?;
 	m.add_class::<conn::Conn>()?;
 	m.add_class::<sql::Database>()?;
 	m.add_class::<sql::Transaction>()?;

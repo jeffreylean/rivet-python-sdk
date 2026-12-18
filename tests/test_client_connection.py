@@ -8,6 +8,7 @@ import logging
 
 import pytest
 from fake_engine import NO_REPLY, FakeEngine
+from fakes import until
 
 from rivetkit import RivetError, UserError
 from rivetkit.client import (
@@ -70,16 +71,6 @@ def run(engine, body, **options):
             return await body(client)
 
     return asyncio.run(main())
-
-
-async def until(check, timeout=2.0):
-    """Waits until `check()` is truthy, for work the connection does in the background."""
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + timeout
-    while not check():
-        if loop.time() > deadline:
-            raise AssertionError("the condition did not hold in time")
-        await asyncio.sleep(0.001)
 
 
 def record(conn):

@@ -45,6 +45,23 @@ def received_error(group: str, code: str, message: str, metadata: Any = None) ->
     return RivetError(group, code, message, metadata=metadata)
 
 
+class WebSocketClosed(Exception):
+    """`recv()` on a WebSocket that closed, in an actor or in the client. `code` and `reason`
+    are the first close, by either side; 1006 means it ended without a close frame."""
+
+    def __init__(self, code: int, reason: str) -> None:
+        super().__init__(f"WebSocket closed (code: {code}, reason: {reason!r})")
+        self.code = code
+        self.reason = reason
+
+
+def not_configured(component: str) -> RivetError:
+    """Core's `actor/not_configured` error for a capability the actor lacks."""
+    return RivetError(
+        "actor", "not_configured", f"Actor capability '{component}' is not configured."
+    )
+
+
 class ActorClientError(Exception):
     """A failure on the client's side of the wire, as opposed to an error Rivet or an actor
     sent, which is a `RivetError`."""

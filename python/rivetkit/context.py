@@ -13,7 +13,7 @@ from . import _codec, _protocol
 from .abort import AbortSignal
 from .client import Client
 from .conn import Conn
-from .errors import RivetError
+from .errors import not_configured
 from .schedule import Cron, Schedule, ScheduledFireInfo
 from .sql import Sql
 
@@ -147,11 +147,7 @@ class ActorContext:
                 ("pool name", pool_name),
             ):
                 if value is None:
-                    raise RivetError(
-                        "actor",
-                        "not_configured",
-                        f"Actor capability 'actor client {component}' is not configured.",
-                    )
+                    raise not_configured(f"actor client {component}")
             # These are the settings the registry reached the engine with, so a metadata lookup
             # has nothing to add, as in the Rust SDK.
             self._client = Client(

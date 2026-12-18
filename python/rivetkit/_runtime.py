@@ -16,9 +16,10 @@ from .abort import AbortSignal
 from .actor import Actor, ActorDefinition
 from .conn import Conn
 from .context import ActorContext, Invocation, invocation
-from .errors import RivetError, UserError
+from .errors import RivetError, UserError, not_configured
 from .http import Request, Response
 from .schedule import fire_info
+from .websocket import WebSocket
 
 log = logging.getLogger("rivetkit")
 
@@ -71,6 +72,8 @@ class _Server:
         self.definition = definition
         self.actor = actor
         self.native = native
+        self.sockets: dict[str, WebSocket] = {}
+        """The open plain WebSocket of each connection that has one, by connection id."""
 
     async def serve(self, events: _protocol.ActorEvents) -> None:
         """Runs each event as its own task, so no user code holds up the loop or another event.
@@ -181,9 +184,13 @@ class _Server:
         )
 
     async def disconnect(self, event: _protocol.DisconnectEvent) -> None:
-        """Runs `on_disconnect` with the Node adapter's limits: `on_connect_timeout`, or none
-        for a connection closed at shutdown, which runs until the actor stops. Nothing waits on
-        its outcome, so an error is only logged."""
+        """Closes the connection's plain WebSocket, if it has one, then runs `on_disconnect`
+        with the Node adapter's limits: `on_connect_timeout`, or none for a connection closed at
+        shutdown, which runs until the actor stops. Nothing waits on its outcome, so an error is
+        only logged."""
+        socket = self.sockets.get(event.conn.id)
+        if socket is not None:
+            await socket._end(event.reason or "")
         hook = "on_disconnect"
         if _overrides(self.definition, hook):
             work = _call(self.actor.on_disconnect, Conn(event.conn))
@@ -293,6 +300,41 @@ class _Server:
             self._log_failure("the streamed body of on_request", exc)
             await writer.error("the actor's response body failed")
 
+    async def websocket(self, event: _protocol.WebSocketEvent) -> None:
+        """Runs `on_websocket` for the life of a plain WebSocket. When it returns, the socket
+        closes with 1000; when it raises, with 1011 and the error's `group.code`, as core closes
+        a socket whose open failed."""
+        hook = "on_websocket"
+        if not _overrides(self.definition, hook):
+            event.fail(not_configured("websocket handler"))
+            return
+        conn = Conn(event.conn)
+        socket = WebSocket(
+            event.socket,
+            Request(event.method, _websocket_path(event.url), event.headers),
+            restored=False,
+            busy=functools.partial(self.native.begin_work, "websocket"),
+        )
+        try:
+            self.sockets[conn.id] = socket
+            invocation.set(Invocation(conn=conn))
+            event.done()
+            try:
+                await _call(self.actor.on_websocket, socket)
+            except Exception as exc:
+                self._log_failure(hook, exc)
+                if isinstance(exc, RivetError):
+                    await socket.close(1011, f"{exc.group}.{exc.code}")
+                else:
+                    await socket.close(1011, "core.internal_error")
+            else:
+                await socket.close()
+        finally:
+            # A handler cancelled at shutdown leaves the socket as it is: core closes it, or
+            # keeps it open across sleep.
+            self.sockets.pop(conn.id, None)
+            socket._release()
+
     async def _guard(self, event: _Guarded, hook: str, limit: float, *args: Any) -> None:
         """Runs `hook` with `args` within `limit`: the event is done when the hook returns, and
         fails with what it raises."""
@@ -359,6 +401,9 @@ _HANDLERS: dict[str, _Handler] = {
     "disconnect": _Handler(_Server.disconnect, _done),
     "subscribe": _Handler(_Server.subscribe, _stopping),
     "request": _Handler(_Server.request, _stopping),
+    # A plain WebSocket is answered as its handler starts. One cancelled at shutdown is left to
+    # core.
+    "websocket": _Handler(_Server.websocket, lambda event: None),
 }
 
 
@@ -386,6 +431,14 @@ def _conn_params(headers: dict[str, str]) -> Any:
     core's action route and the TypeScript runtime."""
     raw = headers.get("x-rivet-conn-params")
     return None if raw is None else json.loads(raw)
+
+
+def _websocket_path(url: str) -> str:
+    """The path and query after `/websocket` in a plain WebSocket's gateway URL. Core strips
+    `/request` from a plain request's the same way, in `normalize_actor_request_path`
+    (rivetkit-core registry/http.rs)."""
+    rest = url.removeprefix("/websocket")
+    return rest if rest[:1] in ("", "/", "?") else url
 
 
 def _overrides(definition: ActorDefinition, hook: str) -> bool:

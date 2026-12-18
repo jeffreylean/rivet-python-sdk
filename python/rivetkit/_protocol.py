@@ -216,9 +216,9 @@ class ActorContext(Protocol):
     def wait_aborted(self) -> Awaitable[None]:
         """Resolves once the actor started to shut down, when `aborted` becomes true."""
         ...
-    def begin_work(self, kind: Literal["keep_awake", "wait_until"]) -> WorkRegion:
+    def begin_work(self, kind: Literal["keep_awake", "wait_until", "websocket"]) -> WorkRegion:
         """Core counts the work until the region is released: shutdown waits for it, and
-        `keep_awake` work also keeps the actor from going to sleep."""
+        `keep_awake` and `websocket` work also keep the actor from going to sleep."""
         ...
 
 
@@ -313,6 +313,10 @@ class DisconnectEvent(Protocol):
     def at_shutdown(self) -> bool:
         """Core closed the connection because the actor is going to sleep or being destroyed."""
         ...
+    @property
+    def reason(self) -> str | None:
+        """Core's close reason, such as `actor.destroyed`, or None."""
+        ...
     def done(self) -> None: ...
 
 
@@ -368,6 +372,45 @@ class RequestEvent(Protocol):
     def fail(self, exc: BaseException) -> None: ...
 
 
+class WebSocket(Protocol):
+    """A plain WebSocket. Its messages and its close wait in a channel of its own."""
+
+    def recv(self) -> Awaitable[str | bytes | tuple[int, str]]:
+        """The next message, or `(code, reason)` once the socket closed: the first close, by
+        either side, again on every later call."""
+        ...
+    def send_text(self, text: str) -> None:
+        """Does nothing once the socket closed, as does `send_binary`."""
+        ...
+    def send_binary(self, data: bytes) -> None: ...
+    def close(self, code: int, reason: str) -> Awaitable[None]:
+        """Closes the socket and ends `recv`, even when no close comes back. Does nothing once
+        the socket closed."""
+        ...
+
+
+class WebSocketEvent(Protocol):
+    """A plain WebSocket for `on_websocket`, opened by a client or reopened after sleep. Use
+    `done` or `fail` once; core closes the socket with 1011 on `fail`."""
+
+    @property
+    def kind(self) -> Literal["websocket"]: ...
+    @property
+    def conn(self) -> Conn: ...
+    @property
+    def method(self) -> str: ...
+    @property
+    def url(self) -> str:
+        """The gateway path, which starts with `/websocket`, and the query."""
+        ...
+    @property
+    def headers(self) -> dict[str, str]: ...
+    @property
+    def socket(self) -> WebSocket: ...
+    def done(self) -> None: ...
+    def fail(self, exc: BaseException) -> None: ...
+
+
 class SubscribeEvent(Protocol):
     """A connection asks for event `event_name`; `fail` refuses. Use `done` or `fail` once."""
 
@@ -389,6 +432,7 @@ Event = Union[
     DisconnectEvent,
     SubscribeEvent,
     RequestEvent,
+    WebSocketEvent,
 ]
 
 

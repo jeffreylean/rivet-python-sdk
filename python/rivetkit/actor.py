@@ -15,6 +15,7 @@ from . import _protocol
 from .conn import Conn
 from .context import ActorContext
 from .http import Request, Response
+from .websocket import WebSocket
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 _ACTION_MARK = "__rivetkit_action__"
@@ -52,8 +53,8 @@ class Actor:
 
     async def on_before_connect(self, params: Any) -> None:
         """Runs when a client connects: over a WebSocket, or for one HTTP action call or plain
-        request. `params` is the decoded params the client sent, or None. Raise to reject the connection. The
-        connection is not in `ctx.conns` yet."""
+        request. `params` is the decoded params the client sent, or None. Raise to reject the
+        connection. The connection is not in `ctx.conns` yet."""
 
     async def on_connect(self, conn: Conn) -> None:
         """Runs once the connection is in `ctx.conns`. Raise to reject it."""
@@ -72,6 +73,14 @@ class Actor:
         is `/{path}`. It must return a `Response`. The request is a connection of its own, so
         the connection hooks run around it and `ctx.conn` is set inside. It has the
         `action_timeout` limit; a streamed body has none. Without this hook, requests get 404."""
+        raise NotImplementedError
+
+    async def on_websocket(self, websocket: WebSocket) -> None:
+        """Serves a plain WebSocket opened at `/gateway/{actor}/websocket/{path}`;
+        `websocket.request.path` is `/{path}`. It runs for the life of the socket. When it
+        returns, the socket closes with 1000; when it raises, with 1011 and the error's
+        `group.code`. The socket is a connection of its own, so the connection hooks run around
+        it and `ctx.conn` is set inside. Without this hook, the socket closes with 1011."""
         raise NotImplementedError
 
 

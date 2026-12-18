@@ -102,11 +102,11 @@ def call(
         return error.code, json.loads(error.read())
 
 
-def request_url(actor: str, key: str, path: str = "/") -> str:
-    """The gateway URL of a plain request to the `on_request` of the actor with `key`. A query
-    in `path` goes beside the `rvt-*` query."""
+def actor_path(actor: str, key: str, route: str, path: str = "/") -> str:
+    """The gateway path of `route`, `request` or `websocket`, on the actor with `key`, then
+    `path`. A query in `path` goes beside the `rvt-*` query."""
     separator = "&" if "?" in path else "?"
-    return f"{BASE_URL}/gateway/{actor}/request{path}{separator}{query(key)}"
+    return f"/gateway/{actor}/{route}{path}{separator}{query(key)}"
 
 
 def open_request(
@@ -126,12 +126,17 @@ def open_request(
     if params is not None:
         sent["x-rivet-conn-params"] = json.dumps(params)
     request = urllib.request.Request(
-        request_url(actor, key, path), data=body, headers=sent, method=method
+        BASE_URL + actor_path(actor, key, "request", path),
+        data=body,
+        headers=sent,
+        method=method,
     )
     return urllib.request.urlopen(request, timeout=60)
 
 
-def fetch(actor: str, key: str, path: str = "/", **kwargs: Any) -> tuple[int, dict[str, str], bytes]:
+def fetch(
+    actor: str, key: str, path: str = "/", **kwargs: Any
+) -> tuple[int, dict[str, str], bytes]:
     """Sends a plain request to the actor's `on_request`, with the options of `open_request`.
     Returns the status, the headers with lowercase names, and the body."""
     try:

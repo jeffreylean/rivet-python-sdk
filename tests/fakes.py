@@ -148,10 +148,13 @@ class FakeSubscribeEvent(FakeHookEvent):
 class FakeDisconnectEvent(Once):
     kind = "disconnect"
 
-    def __init__(self, conn: FakeConn, *, at_shutdown: bool = False) -> None:
+    def __init__(
+        self, conn: FakeConn, *, at_shutdown: bool = False, reason: str | None = None
+    ) -> None:
         super().__init__()
         self.conn = conn
         self.at_shutdown = at_shutdown
+        self.reason = reason
 
     def done(self) -> None:
         self.settle("done")
@@ -250,6 +253,83 @@ class FakeRequestEvent(Once):
         # The native event ignores a failure once it was answered.
         if self.outcome is None:
             self.settle("fail", exc)
+
+
+class FakeNativeWebSocket:
+    """A plain WebSocket as the native socket holds it. `client_send` and `client_close` are the
+    client's side; `sent` records each message the actor sent and `closes` each close it sent.
+    The first close, by either side, comes after the messages before it and ends `recv`."""
+
+    def __init__(self) -> None:
+        self._incoming: asyncio.Queue[str | bytes | None] = asyncio.Queue()
+        self._ended = False
+        self.first_close: tuple[int, str] | None = None
+        self.sent: list[str | bytes] = []
+        self.closes: list[tuple[int, str]] = []
+
+    def client_send(self, message: str | bytes) -> None:
+        self._incoming.put_nowait(message)
+
+    def client_close(self, code: int, reason: str) -> None:
+        self._record(code, reason)
+
+    async def recv(self) -> str | bytes | tuple[int, str]:
+        if not self._ended:
+            message = await self._incoming.get()
+            if message is not None:
+                return message
+            self._ended = True
+        assert self.first_close is not None
+        return self.first_close
+
+    def send_text(self, text: str) -> None:
+        if self.first_close is None:
+            self.sent.append(text)
+
+    def send_binary(self, data: bytes) -> None:
+        if self.first_close is None:
+            self.sent.append(data)
+
+    async def close(self, code: int, reason: str) -> None:
+        if self._record(code, reason):
+            self.closes.append((code, reason))
+
+    def _record(self, code: int, reason: str) -> bool:
+        if self.first_close is not None:
+            return False
+        self.first_close = (code, reason)
+        self._incoming.put_nowait(None)
+        return True
+
+
+class FakeWebSocketEvent(Once):
+    """A plain WebSocket to the actor that `start` runs, once core opened its connection, which
+    is in core's list. `client_close` closes the socket from the client's side, and core then
+    disconnects the connection. The outcome is `("done", None)` or `("fail", exc)`."""
+
+    kind = "websocket"
+    _ids = itertools.count(1)
+
+    def __init__(
+        self, start: FakeStart, url: str = "/websocket", headers: dict[str, str] | None = None
+    ) -> None:
+        super().__init__()
+        self.conn = FakeConn(f"websocket-{next(self._ids)}", start=start)
+        start.ctx.connections[self.conn.id] = self.conn
+        self.method = "GET"
+        self.url = url
+        self.headers = headers or {}
+        self.socket = FakeNativeWebSocket()
+
+    async def client_close(self, code: int = 1000, reason: str = "") -> None:
+        self.socket.client_close(code, reason)
+        await self.conn.disconnect(reason)
+
+    def done(self) -> None:
+        self.settle("done")
+
+    def fail(self, exc: BaseException) -> None:
+        self.settle("fail", exc)
 
 
 class FakeEvents:
@@ -533,6 +613,16 @@ async def serve(cls, *events, start=None, options=ActorOptions()):
         for event in events:
             await event.answered()
     return start
+
+
+async def until(check, timeout=2.0):
+    """Waits until `check()` is truthy, for work done in the background."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not check():
+        if loop.time() > deadline:
+            raise AssertionError("the condition did not hold in time")
+        await asyncio.sleep(0.001)
 
 
 def on_context(body):

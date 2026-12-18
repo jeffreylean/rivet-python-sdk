@@ -15,6 +15,7 @@ use crate::error::to_core_error;
 use crate::http::RequestEvent;
 use crate::reply::OnceReply;
 use crate::schedule::ScheduledFireInfo;
+use crate::websocket::WebSocketEvent;
 
 #[pyclass(frozen, name = "ActorEvents", module = "rivetkit._native")]
 pub(crate) struct ActorEvents {
@@ -59,6 +60,7 @@ enum PythonEvent {
 	Disconnect(DisconnectEvent),
 	Subscribe(SubscribeEvent),
 	Request(RequestEvent),
+	WebSocket(WebSocketEvent),
 }
 
 /// The single place that decides which core events reach Python. Every other kind gets the
@@ -104,7 +106,7 @@ async fn route(ctx: &CoreActorContext, event: ActorEvent) -> Option<PythonEvent>
 		}
 		ActorEvent::ConnectionClosed { conn } => {
 			return Some(PythonEvent::Disconnect(DisconnectEvent::new(
-				ctx, conn, None,
+				ctx, conn, None, None,
 			)));
 		}
 		// Core sends this for each connection at shutdown. It closes only the transport and
@@ -120,7 +122,7 @@ async fn route(ctx: &CoreActorContext, event: ActorEvent) -> Option<PythonEvent>
 				reply.send(Ok(()));
 				return None;
 			};
-			let event = DisconnectEvent::new(ctx, conn, Some(reply));
+			let event = DisconnectEvent::new(ctx, conn, reason, Some(reply));
 			match ctx.disconnect_conn_with_reason(conn_id, reason).await {
 				Ok(()) => return Some(PythonEvent::Disconnect(event)),
 				Err(error) => event.reply.send_if_pending(Err(error)),
@@ -146,8 +148,15 @@ async fn route(ctx: &CoreActorContext, event: ActorEvent) -> Option<PythonEvent>
 			id: name,
 		}
 		.build())),
-		ActorEvent::WebSocketOpen { reply, .. } => {
-			reply.send(Err(anyhow::anyhow!("websockets not supported")))
+		ActorEvent::WebSocketOpen {
+			conn,
+			ws,
+			request,
+			reply,
+		} => {
+			return Some(PythonEvent::WebSocket(WebSocketEvent::new(
+				conn, ws, request, reply,
+			)));
 		}
 		ActorEvent::SerializeState { reply, .. } => reply.send(Ok(Vec::new())),
 		ActorEvent::WorkflowHistoryRequested { reply } => not_configured(reply, "workflow history"),
@@ -328,16 +337,25 @@ pub(crate) struct DisconnectEvent {
 	/// Core closed the connection because the actor is going to sleep or being destroyed.
 	#[pyo3(get)]
 	at_shutdown: bool,
+	/// Core's close reason, such as `actor.destroyed`, or None.
+	#[pyo3(get)]
+	reason: Option<&'static str>,
 	/// Core's reply for a disconnect at shutdown. `ConnectionClosed` has none.
 	reply: OnceReply<()>,
 	work: WorkRegion,
 }
 
 impl DisconnectEvent {
-	fn new(ctx: &CoreActorContext, conn: ConnHandle, reply: Option<Reply<()>>) -> Self {
+	fn new(
+		ctx: &CoreActorContext,
+		conn: ConnHandle,
+		reason: Option<&'static str>,
+		reply: Option<Reply<()>>,
+	) -> Self {
 		Self {
 			conn,
 			at_shutdown: reply.is_some(),
+			reason,
 			reply: OnceReply::new(reply),
 			work: WorkRegion::begin(ctx, ActorWorkKind::DisconnectCallback),
 		}

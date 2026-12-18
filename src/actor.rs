@@ -199,11 +199,13 @@ impl ActorContext {
 	}
 
 	/// Begins work that core counts until the region is released: `"keep_awake"`, which also
-	/// holds the actor awake, or `"wait_until"`.
+	/// holds the actor awake, `"wait_until"`, or `"websocket"`, a WebSocket handler at work,
+	/// which also holds the actor awake.
 	fn begin_work(&self, kind: &str) -> PyResult<WorkRegion> {
 		let kind = match kind {
 			"keep_awake" => ActorWorkKind::KeepAwake,
 			"wait_until" => ActorWorkKind::WaitUntil,
+			"websocket" => ActorWorkKind::WebSocketCallback,
 			other => {
 				return Err(PyValueError::new_err(format!(
 					"unknown work kind {other:?}"

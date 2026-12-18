@@ -4,11 +4,12 @@ from .abort import AbortSignal
 from .actor import Actor, ActorOptions, action
 from .conn import Conn
 from .context import ActorContext
-from .errors import RivetError, UserError
+from .errors import RivetError, UserError, WebSocketClosed
 from .http import Request, Response
 from .registry import Registry
 from .schedule import CronFire, CronJobInfo, ScheduledEventInfo, ScheduledFireInfo
 from .sql import Sql, SqlResult
+from .websocket import WebSocket
 
 __all__ = [
     "AbortSignal",
@@ -27,5 +28,7 @@ __all__ = [
     "Sql",
     "SqlResult",
     "UserError",
+    "WebSocket",
+    "WebSocketClosed",
     "action",
 ]
