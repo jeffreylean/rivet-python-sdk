@@ -168,17 +168,17 @@ class _Server:
         )
 
     async def disconnect(self, event: _protocol.DisconnectEvent) -> None:
-        """Runs `on_disconnect` within `on_connect_timeout`, as the Node adapter does. Nothing
-        waits on its outcome, so an error is only logged."""
+        """Runs `on_disconnect` with the Node adapter's limits: `on_connect_timeout`, or none
+        for a connection closed at shutdown, which runs until the actor stops. Nothing waits on
+        its outcome, so an error is only logged."""
         hook = "on_disconnect"
         if _overrides(self.definition, hook):
-            limit = self.definition.options.on_connect_timeout
+            work = _call(self.actor.on_disconnect, Conn(event.conn))
+            if not event.at_shutdown:
+                limit = self.definition.options.on_connect_timeout
+                work = _within(limit, work, _callback_timed_out(hook, limit))
             try:
-                await _within(
-                    limit,
-                    _call(self.actor.on_disconnect, Conn(event.conn)),
-                    _callback_timed_out(hook, limit),
-                )
+                await work
             except Exception as exc:
                 self._log_failure(hook, exc)
         event.done()

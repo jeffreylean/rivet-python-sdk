@@ -313,6 +313,9 @@ impl SubscribeEvent {
 #[pyclass(frozen, name = "DisconnectEvent", module = "rivetkit._native")]
 pub(crate) struct DisconnectEvent {
 	conn: ConnHandle,
+	/// Core closed the connection because the actor is going to sleep or being destroyed.
+	#[pyo3(get)]
+	at_shutdown: bool,
 	/// Core's reply for a disconnect at shutdown. `ConnectionClosed` has none.
 	reply: OnceReply<()>,
 	work: std::sync::Mutex<Option<Box<ActorWorkRegion>>>,
@@ -322,6 +325,7 @@ impl DisconnectEvent {
 	fn new(ctx: &CoreActorContext, conn: ConnHandle, reply: Option<Reply<()>>) -> Self {
 		Self {
 			conn,
+			at_shutdown: reply.is_some(),
 			reply: OnceReply::new(reply),
 			work: std::sync::Mutex::new(Some(Box::new(
 				ctx.begin_work_region(ActorWorkKind::DisconnectCallback),

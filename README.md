@@ -175,7 +175,7 @@ A connection is a client attached to the actor: a WebSocket, or one HTTP action 
 | `on_before_connect(self, params)` | Before the connection exists. `params` is the decoded params the client sent, or `None`. Raise to refuse the connection. | `on_before_connect_timeout` |
 | `on_connect(self, conn)` | Once the connection is in `ctx.conns`. Raise to refuse the connection. | `on_connect_timeout` |
 | `on_subscribe(self, conn, event_name)` | When the connection subscribes to an event. Raise to refuse; Rivet then closes the connection. | `on_before_connect_timeout` |
-| `on_disconnect(self, conn)` | When the connection closes for any reason: the client left, `conn.disconnect()` was called, or the actor is going to sleep or being destroyed. | `on_connect_timeout` |
+| `on_disconnect(self, conn)` | When the connection closes for any reason: the client left, `conn.disconnect()` was called, or the actor is going to sleep or being destroyed. | `on_connect_timeout`, or none when sleep or destroy closed the connection |
 
 Each hook runs as its own task, so a slow hook holds up no action and no other client. A hook that runs past its limit is cancelled and fails with group `actor`, code `callback_timed_out`.
 
@@ -248,7 +248,7 @@ registry.register("room", Room, options=ActorOptions(sleep_timeout=300, action_t
 | `on_migrate_timeout` | 30 | Time limit for `on_migrate`. |
 | `action_timeout` | 60 | Time limit for one action. |
 | `on_before_connect_timeout` | 5 | Time limit for `on_before_connect` and for `on_subscribe`. |
-| `on_connect_timeout` | 5 | Time limit for `on_connect` and for `on_disconnect`. Rivet also gives a WebSocket this long to connect, both connection hooks included. |
+| `on_connect_timeout` | 5 | Time limit for `on_connect` and for `on_disconnect`, except an `on_disconnect` at sleep or destroy. Rivet also gives a WebSocket this long to connect, both connection hooks included. |
 
 ### Registry
 

@@ -104,8 +104,9 @@ class ActorOptions:
     on_before_connect_timeout: float = 5.0
     """Time limit for `on_before_connect` and `on_subscribe`."""
     on_connect_timeout: float = 5.0
-    """Time limit for `on_connect` and `on_disconnect`. Rivet also gives a WebSocket this long
-    to connect, both hooks included."""
+    """Time limit for `on_connect` and `on_disconnect`. An `on_disconnect` for a connection
+    closed by sleep or destroy has no limit and runs until the actor stops. Rivet also gives a
+    WebSocket this long to connect, both hooks included."""
 
     def __post_init__(self) -> None:
         for option in dataclasses.fields(self):

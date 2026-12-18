@@ -203,6 +203,26 @@ def test_on_disconnect_past_on_connect_timeout_is_cancelled_logged_and_done(capl
     assert record.exc_info[1].code == "callback_timed_out"
 
 
+def test_on_disconnect_at_shutdown_runs_past_on_connect_timeout(caplog):
+    finished = []
+
+    class Slow(Actor):
+        async def on_disconnect(self, conn):
+            await asyncio.sleep(0.05)
+            finished.append(conn.id)
+
+    async def main():
+        event = FakeDisconnectEvent(FakeConn("ann"), at_shutdown=True)
+        await serve(Slow, event, options=ActorOptions(on_connect_timeout=0.01))
+        return event.outcome
+
+    with caplog.at_level(logging.ERROR, logger="rivetkit"):
+        outcome = asyncio.run(main())
+    assert outcome == ("done", None)
+    assert finished == ["ann"]
+    assert caplog.records == []
+
+
 @pytest.mark.parametrize("error", [RuntimeError("cleanup broke"), UserError("still logged")])
 def test_a_failing_on_disconnect_is_logged_and_the_event_is_still_done(error, caplog):
     class Broken(Actor):

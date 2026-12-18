@@ -128,9 +128,10 @@ class FakeSubscribeEvent(FakeHookEvent):
 class FakeDisconnectEvent(Once):
     kind = "disconnect"
 
-    def __init__(self, conn: FakeConn) -> None:
+    def __init__(self, conn: FakeConn, *, at_shutdown: bool = False) -> None:
         super().__init__()
         self.conn = conn
+        self.at_shutdown = at_shutdown
 
     def done(self) -> None:
         self.settle("done")
