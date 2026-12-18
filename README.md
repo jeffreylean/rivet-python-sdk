@@ -486,6 +486,7 @@ class Room(Actor):
 | `broadcast(event, *args)` | Sends `event` to every connection subscribed to it. |
 | `sleep()` | Asks Rivet to put the actor to sleep. `on_sleep` runs, and the next request wakes the actor. |
 | `destroy()` | Asks Rivet to destroy the actor. `on_destroy` runs, then Rivet deletes the actor and its database. A later `getOrCreate` call creates a new, empty actor. |
+| `stop_with_error(message)` | Stops the actor with an error. Rivet records `message` as a crash, `on_sleep` runs, and the actor goes to sleep. The next request wakes it. The call comes from Rivet's Rust SDK; the TypeScript SDK has none. |
 | `client()` | A `Client` of the engine the actor runs on. See [Calling other actors](#calling-other-actors). |
 
 ### SQL

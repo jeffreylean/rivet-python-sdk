@@ -527,9 +527,9 @@ class FakeWorkRegion:
 
 @dataclass
 class FakeContext:
-    """`requests` records `sleep()` and `destroy()` calls. Setting `abort`, `deadline` or
-    `revoked` is the actor starting to shut down, core's shutdown deadline passing or core
-    revoking action execution. `connections` is core's list of open connections, `broadcasts`
+    """`requests` records `sleep()`, `destroy()` and `stop_with_error(message)` calls. Setting
+    `abort`, `deadline` or `revoked` is the actor starting to shut down, core's shutdown deadline
+    passing or core revoking action execution. `connections` is core's list of open connections, `broadcasts`
     records each broadcast as `(name, decoded args)`, and `regions` each work region begun."""
 
     actor_id: str = "actor-1"
@@ -541,7 +541,7 @@ class FakeContext:
     sql: FakeDatabase = field(default_factory=FakeDatabase)
     schedule: FakeSchedule = field(default_factory=FakeSchedule)
     cron: FakeCron = field(default_factory=FakeCron)
-    requests: list[str] = field(default_factory=list)
+    requests: list[str | tuple[str, str]] = field(default_factory=list)
     abort: asyncio.Event = field(default_factory=asyncio.Event)
     deadline: asyncio.Event = field(default_factory=asyncio.Event)
     revoked: asyncio.Event = field(default_factory=asyncio.Event)
@@ -568,6 +568,9 @@ class FakeContext:
 
     def destroy(self) -> None:
         self.requests.append("destroy")
+
+    def stop_with_error(self, message: str) -> None:
+        self.requests.append(("stop_with_error", message))
 
     async def wait_shutdown_deadline(self) -> None:
         await self.deadline.wait()

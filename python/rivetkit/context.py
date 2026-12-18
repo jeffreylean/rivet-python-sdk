@@ -112,6 +112,11 @@ class ActorContext:
         are deleted."""
         self._native.destroy()
 
+    def stop_with_error(self, message: str) -> None:
+        """Stops the actor with an error: Rivet records `message` as a crash, `on_sleep` runs
+        and the actor goes to sleep. The next request wakes it."""
+        self._native.stop_with_error(message)
+
     def keep_awake(self, awaitable: Awaitable[_T]) -> asyncio.Future[_T]:
         """Runs `awaitable` in the background and keeps the actor from going to sleep until it
         ends. Shutdown waits for it until the grace period runs out. Returns the running task,

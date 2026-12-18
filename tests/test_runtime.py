@@ -601,12 +601,13 @@ def test_revocation_cancels_running_actions_and_every_later_one():
     assert ran == ["hang"]
 
 
-def test_actions_read_aborted_and_ask_for_sleep_or_destroy():
+def test_actions_read_aborted_and_ask_for_sleep_destroy_or_a_stop_with_an_error():
     class Room(Actor):
         @action
         def close(self):
             self.ctx.sleep()
             self.ctx.destroy()
+            self.ctx.stop_with_error("boom")
             return self.ctx.aborted
 
     async def main():
@@ -616,4 +617,4 @@ def test_actions_read_aborted_and_ask_for_sleep_or_destroy():
         await serve(Room, event, start=start)
         return start.ctx.requests, await event.result()
 
-    assert asyncio.run(main()) == (["sleep", "destroy"], True)
+    assert asyncio.run(main()) == (["sleep", "destroy", ("stop_with_error", "boom")], True)

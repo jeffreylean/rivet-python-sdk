@@ -199,6 +199,13 @@ impl ActorContext {
 		self.inner.destroy().map_err(to_py_err)
 	}
 
+	/// Stops the actor with `message` as a crash: the engine records it and puts the actor to
+	/// sleep, so the local teardown takes the sleep path.
+	fn stop_with_error(&self, message: &str) -> PyResult<()> {
+		let _runtime = pyo3_async_runtimes::tokio::get_runtime().enter();
+		self.inner.stop_with_error(message).map_err(to_py_err)
+	}
+
 	/// Resolves when core's shutdown deadline passes and cleanup still running must stop.
 	fn wait_shutdown_deadline<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 		let deadline = self.inner.shutdown_deadline_token();
