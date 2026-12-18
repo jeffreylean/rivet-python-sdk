@@ -5,7 +5,7 @@ import functools
 import importlib.metadata
 import signal
 
-from . import _native
+from . import _logging, _native
 from ._protocol import milliseconds
 from ._runtime import run_actor
 from .actor import Actor, ActorDefinition, ActorOptions, define_actor
@@ -70,7 +70,11 @@ class Registry:
         return Response(body, headers={"content-type": content_type})
 
     def start(self) -> None:
-        """Serves until SIGINT or SIGTERM, then shuts down cleanly. Blocks."""
+        """Serves until SIGINT or SIGTERM, then shuts down cleanly. Blocks.
+
+        Unless the program set up logging itself, it first sends the SDK's log records to stderr
+        as logfmt lines, at the level of `RIVET_LOG_LEVEL`."""
+        _logging.configure()
         asyncio.run(self._serve_until_signal())
 
     async def _serve_until_signal(self) -> None:

@@ -10,6 +10,7 @@ from types import MappingProxyType
 from typing import Any, Literal, TypeVar
 
 from . import _codec, _protocol
+from ._logging import ActorLog
 from .abort import AbortSignal
 from .client import Client
 from .conn import Conn
@@ -47,6 +48,16 @@ class ActorContext:
         self.cron = Cron(native.cron)
         """Recurring jobs: an action of this actor that runs again and again."""
         self.abort_signal = AbortSignal(native)
+        self.log = ActorLog(
+            logging.getLogger("rivetkit.actor"),
+            {
+                "actor": native.name,
+                "key": "/".join(str(part) for part in native.key),
+                "actor_id": native.actor_id,
+            },
+        )
+        """A `logging.LoggerAdapter` over the `rivetkit.actor` logger. It adds the record fields
+        `actor`, the registered name, `key`, the key parts joined with `/`, and `actor_id`."""
         self._client: Client | None = None
         self._background: set[asyncio.Future[Any]] = set()
 

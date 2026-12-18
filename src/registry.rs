@@ -45,6 +45,7 @@ enum Readiness {
 impl Registry {
 	#[new]
 	fn new() -> Self {
+		crate::telemetry::init_tracing();
 		Self {
 			inner: Some(CoreRegistry::new()),
 			locals: Arc::new(OnceLock::new()),

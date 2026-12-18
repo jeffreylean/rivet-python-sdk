@@ -503,6 +503,7 @@ class Room(Actor):
 | `name` | The name the actor class is registered under. |
 | `key` | The key segments, as a tuple of `str` and `float`. |
 | `region` | The region the actor runs in. |
+| `log` | A `logging.LoggerAdapter` that adds the actor's name, key and ID to each record. See [Logging](#logging). |
 | `fork_chain` | The forks behind the actor, oldest first. See [Forking](#forking). |
 | `sql` | The actor's SQLite database. |
 | `schedule` | Runs an action of the actor once, later. See [Schedules](#schedules). |
@@ -870,6 +871,28 @@ Rivet opens no port for health checks or metrics. Serve them from your own HTTP 
 - `registry.prometheus_metrics()` returns a `Response` with the process's metrics in the Prometheus text format, with its content type.
 
 Both are synchronous and safe to call from another thread than the one that serves.
+
+### Logging
+
+`self.ctx.log` is a `logging.LoggerAdapter` over the logger `rivetkit.actor`. It adds three attributes to each record: `actor`, the name the actor is registered under, `key`, the key parts joined with `/`, and `actor_id`. The fields you pass in `extra` come next to them, and yours win when a name is the same:
+
+```python
+self.ctx.log.info("user connected", extra={"user_id": 123})
+```
+
+`registry.start()` writes the records of the `rivetkit` logger, which holds the SDK's own records and those of `ctx.log`, to stderr, one line each:
+
+```text
+level=INFO actor=room key=lobby actor_id=44096d46632fd087 msg="user connected" user_id=123
+```
+
+A line has `level`, then `actor`, `key` and `actor_id` when the record has them, then `msg`, then the other `extra` fields in the order you gave them, then `error` with the traceback when the record has an exception. A value that holds a space, a quote, `=`, a backslash or a character outside printable ASCII is quoted as a JSON string. A line has no timestamp.
+
+`RIVET_LOG_LEVEL` sets the level: `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent`. The default is `warn`. In these lines `trace` is the same as `debug`, because `logging` has no lower level. An unknown value logs at `warn`, with a warning that names the value.
+
+`start()` sets up nothing when the root logger or the `rivetkit` logger already has a handler, for example after `logging.basicConfig()`. Your own setup then decides the format and the level, and the fields are attributes of each record, such as `record.actor_id`. `await registry.serve()` and `rivetkit.testing.serve` never set up logging.
+
+The Rust half writes its own log lines to stderr, such as warnings about the connection to the engine, from the first `Registry()` on. `RIVET_LOG_LEVEL` sets their level too. When it is not set, `LOG_LEVEL` and then `RUST_LOG` do, and `RUST_LOG` also takes `tracing` filter directives such as `warn,rivetkit_core=debug`. These lines have the `tracing` format, with a timestamp, and have colors only when stderr is a terminal.
 
 ## Not yet supported
 

@@ -17,10 +17,6 @@ use pyo3::prelude::*;
 
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
-	let _ = tracing_subscriber::fmt()
-		.with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-		.with_writer(std::io::stderr)
-		.try_init();
 	m.add_class::<registry::Registry>()?;
 	m.add_class::<actor::ActorStart>()?;
 	m.add_class::<actor::ActorContext>()?;

@@ -1,9 +1,42 @@
-//! What a host process reports about itself: its metrics.
+//! What a host process reports about itself: its log lines and its metrics.
+
+use std::io::IsTerminal;
+use std::sync::Once;
 
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::{EnvFilter, Layer};
 
 use crate::error::to_py_err;
+
+static INIT_TRACING: Once = Once::new();
+
+/// Installs the process's subscriber for core's log lines, once. The first registry calls it,
+/// so a program that only imports `rivetkit` keeps its stderr to itself. The level is the first
+/// of `RIVET_LOG_LEVEL`, `LOG_LEVEL` and `RUST_LOG` that is set, else `warn`. `fatal` and
+/// `silent` are Rivet's words; any other value goes to the filter as written, so `RUST_LOG`
+/// directives keep working.
+pub(crate) fn init_tracing() {
+	INIT_TRACING.call_once(|| {
+		let level = ["RIVET_LOG_LEVEL", "LOG_LEVEL", "RUST_LOG"]
+			.into_iter()
+			.find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+			.unwrap_or_else(|| "warn".to_owned());
+		let level = match level.to_ascii_lowercase().as_str() {
+			"fatal" => "error".to_owned(),
+			"silent" => "off".to_owned(),
+			_ => level,
+		};
+		// Core's spans and events for trace export are not log lines.
+		let log_layer = tracing_subscriber::fmt::layer()
+			.with_writer(std::io::stderr)
+			.with_ansi(std::io::stderr().is_terminal())
+			.with_filter(EnvFilter::new(format!("{level},rivetkit::telemetry=off")));
+		let _ = tracing_subscriber::registry().with(log_layer).try_init();
+	});
+}
 
 /// `(content_type, body)` of core's process-wide metrics in the Prometheus text format.
 #[pyfunction]
