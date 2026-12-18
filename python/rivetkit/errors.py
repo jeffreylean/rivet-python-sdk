@@ -35,3 +35,21 @@ class UserError(RivetError):
 
     def __init__(self, message: str, *, code: str = "user_error", metadata: Any = None) -> None:
         super().__init__("user", code, message, metadata=metadata)
+
+
+def received_error(group: str, code: str, message: str, metadata: Any = None) -> RivetError:
+    """The error a client raises for one that Rivet or an actor sent. Group `user` is a
+    `UserError`, so `except UserError` catches it on the client as it does in the actor."""
+    if group == "user":
+        return UserError(message, code=code, metadata=metadata)
+    return RivetError(group, code, message, metadata=metadata)
+
+
+class ActorClientError(Exception):
+    """A failure on the client's side of the wire, as opposed to an error Rivet or an actor
+    sent, which is a `RivetError`."""
+
+
+class HttpRequestError(ActorClientError):
+    """A request got no answer from Rivet, or an answer the client could not read. The network
+    library's exception, if any, is the `__cause__`."""

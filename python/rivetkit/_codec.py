@@ -21,7 +21,7 @@ _INT_MAX = 2**64 - 1
 
 def encode(value: Any) -> bytes:
     """Encode `value`, or raise `TypeError` when it is outside the JSON value model."""
-    _check(value)
+    check(value)
     return cbor2.dumps(value)
 
 
@@ -32,7 +32,11 @@ def encode_args(args: Sequence[Any]) -> bytes:
 
 
 def decode(data: bytes) -> Any:
-    return cbor2.loads(data)
+    """Raises `ValueError` for bytes that are not CBOR."""
+    try:
+        return cbor2.loads(data)
+    except cbor2.CBORDecodeError as error:
+        raise ValueError(f"invalid CBOR: {error}") from error
 
 
 def decode_optional(data: bytes | None) -> Any:
@@ -57,7 +61,8 @@ def decode_args(data: bytes) -> list[Any]:
     return [value]
 
 
-def _check(value: Any) -> None:
+def check(value: Any) -> None:
+    """Raises `TypeError` when `value` is outside the JSON value model."""
     if value is None or isinstance(value, (bool, str)):
         return
     if isinstance(value, int):
@@ -70,12 +75,12 @@ def _check(value: Any) -> None:
         return
     if isinstance(value, (list, tuple)):
         for item in value:
-            _check(item)
+            check(item)
         return
     if isinstance(value, dict):
         for key, item in value.items():
             if not isinstance(key, str):
                 raise TypeError(f"dict key {key!r} is not a str")
-            _check(item)
+            check(item)
         return
     raise TypeError(f"{type(value).__name__} is not a JSON-compatible value")

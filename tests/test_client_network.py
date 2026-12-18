@@ -1,0 +1,98 @@
+"""The client's network transport, against a gateway stand-in on the loopback interface."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import socket
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import cbor2
+import pytest
+
+from rivetkit import UserError
+from rivetkit.client import Client, HttpRequestError
+
+
+class _Gateway(BaseHTTPRequestHandler):
+    """Answers `echo` with its arguments and `refuse` with a user error, in the request's
+    encoding."""
+
+    seen: list[dict[str, str]]
+
+    def do_POST(self) -> None:  # noqa: N802 - the name http.server dispatches to
+        self.seen.append(dict(self.headers))
+        cbor = self.headers["x-rivet-encoding"] == "cbor"
+        loads, dumps = (cbor2.loads, cbor2.dumps) if cbor else (json.loads, _json_bytes)
+        args = loads(self.rfile.read(int(self.headers["content-length"])))["args"]
+        if self.path.startswith("/gateway/echo/action/echo?"):
+            status, body = 200, {"output": args}
+        else:
+            status = 400
+            body = {"group": "user", "code": "nope", "message": "refused", "metadata": args}
+        payload = dumps(body)
+        self.send_response(status)
+        self.send_header("content-type", "application/octet-stream" if cbor else "application/json")
+        self.send_header("content-length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, format, *args) -> None:
+        pass
+
+
+def _json_bytes(value) -> bytes:
+    return json.dumps(value).encode()
+
+
+@pytest.fixture
+def gateway():
+    seen: list[dict[str, str]] = []
+    handler = type("Gateway", (_Gateway,), {"seen": seen})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
+    thread.start()
+    yield f"http://127.0.0.1:{server.server_address[1]}", seen
+    server.shutdown()
+    server.server_close()
+    thread.join()
+
+
+def call(endpoint: str, action: str, *args, encoding: str = "cbor"):
+    async def main():
+        async with Client(endpoint, encoding=encoding, disable_metadata_lookup=True) as client:
+            return await client.get_or_create("echo", "k").action(action, *args)
+
+    return asyncio.run(main())
+
+
+@pytest.mark.parametrize("encoding", ["cbor", "json"])
+def test_an_action_crosses_the_network(gateway, encoding):
+    endpoint, seen = gateway
+    assert call(endpoint, "echo", {"a": [1, 2]}, "x", encoding=encoding) == [{"a": [1, 2]}, "x"]
+    headers = {name.lower(): value for name, value in seen[-1].items()}
+    assert headers["x-rivet-token"] == "default"
+    assert headers["x-rivet-encoding"] == encoding
+
+
+def test_a_user_error_crosses_the_network(gateway):
+    endpoint, _ = gateway
+    with pytest.raises(UserError) as caught:
+        call(endpoint, "refuse", 7)
+    assert (caught.value.code, caught.value.message, caught.value.metadata) == (
+        "nope",
+        "refused",
+        [7],
+    )
+
+
+def test_no_answer_raises_http_request_error_with_the_network_error_as_cause():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    with pytest.raises(HttpRequestError, match="Request failed") as caught:
+        call(f"http://127.0.0.1:{port}", "echo")
+    assert caught.value.__cause__ is not None

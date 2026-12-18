@@ -1,0 +1,527 @@
+"""The stateless client: configuration, handles, actions, `resolve`, `create`, errors and the
+metadata lookup, against the in-memory engine of `fake_engine`."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from fake_engine import FakeEngine
+
+from rivetkit import RivetError, UserError
+from rivetkit.client import ActorClientError, Client, HttpRequestError
+from rivetkit.client._query import control_plane_key, gateway_key
+from rivetkit.client._transport import Response
+
+LOCAL = "http://127.0.0.1:6420"
+ENCODINGS = ["cbor", "json"]
+
+
+def increment(actor, amount):
+    actor.data["count"] = actor.data.get("count", 0) + amount
+    return actor.data["count"]
+
+
+def refuse(actor, amount):
+    raise UserError("amount must be positive", code="bad_amount", metadata={"amount": amount})
+
+
+def overload(actor):
+    raise RivetError("actor", "overloaded", "The actor is at capacity.")
+
+
+def whoami(actor):
+    return {
+        "id": actor.actor_id,
+        "key": list(actor.key),
+        "input": actor.input,
+        "params": actor.params,
+        "pool": actor.pool,
+        "region": actor.region,
+    }
+
+
+ACTIONS = {
+    "counter": {
+        "increment": increment,
+        "refuse": refuse,
+        "overload": overload,
+        "whoami": whoami,
+        "echo": lambda actor, *args: list(args),
+        "a/b c": lambda actor: "slash",
+    }
+}
+
+
+@pytest.fixture(autouse=True)
+def no_rivet_environment(monkeypatch):
+    for name in ("RIVET_TOKEN", "RIVET_NAMESPACE", "RIVET_POOL"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def engine():
+    return FakeEngine(ACTIONS)
+
+
+def client_for(engine, endpoint=LOCAL, **options):
+    return Client(endpoint, _transport=engine, **options)
+
+
+def run(engine, body, endpoint=LOCAL, **options):
+    """Runs `body(client)` on a client of `engine` and returns its result."""
+
+    async def main():
+        async with client_for(engine, endpoint, **options) as client:
+            return await body(client)
+
+    return asyncio.run(main())
+
+
+class Stub:
+    """A transport that answers every request with `response`."""
+
+    def __init__(self, response: Response) -> None:
+        self.response = response
+
+    async def request(self, method, url, headers, body=None):
+        return self.response
+
+    async def connect(self, url, subprotocols, headers):
+        raise NotImplementedError
+
+    async def close(self):
+        pass
+
+
+def answered(response: Response, body):
+    return run(Stub(response), body, disable_metadata_lookup=True)
+
+
+# Configuration
+
+
+def test_an_engine_on_this_machine_gets_the_default_token_and_namespace(engine):
+    run(engine, lambda client: client.get_or_create("counter", "k").increment(1))
+    for request in engine.requests:
+        assert request.origin == LOCAL
+        assert request.headers["x-rivet-token"] == "default"
+        assert request.headers["x-rivet-namespace"] == "default"
+    action = engine.requests[-1]
+    assert action.query["rvt-namespace"] == "default"
+    assert action.query["rvt-pool"] == "default"
+
+
+def test_a_remote_engine_gets_no_token_unless_given_one(engine):
+    run(
+        engine,
+        lambda client: client.get_or_create("counter", "k").increment(1),
+        "https://rivet.example",
+    )
+    assert all("x-rivet-token" not in request.headers for request in engine.requests)
+
+    run(
+        engine,
+        lambda client: client.get_or_create("counter", "k").increment(1),
+        "https://rivet.example",
+        token="secret",
+    )
+    assert engine.requests[-1].headers["x-rivet-token"] == "secret"
+
+
+def test_credentials_in_the_endpoint_go_in_headers_not_in_the_url():
+    engine = FakeEngine(ACTIONS, base_path="/base")
+    run(
+        engine,
+        lambda client: client.get_or_create("counter", "k").increment(1),
+        "https://team%2Fa:s3cret@rivet.example:8443/base",
+    )
+    action = engine.requests[-1]
+    assert action.url.startswith("https://rivet.example:8443/base/gateway/counter/action/")
+    assert action.headers["x-rivet-namespace"] == "team/a"
+    assert action.headers["x-rivet-token"] == "s3cret"
+    assert action.query["rvt-namespace"] == "team/a"
+
+
+def test_the_environment_fills_a_missing_token_namespace_and_pool(engine, monkeypatch):
+    monkeypatch.setenv("RIVET_TOKEN", "env-token")
+    monkeypatch.setenv("RIVET_NAMESPACE", "env-ns")
+    monkeypatch.setenv("RIVET_POOL", "env-pool")
+    out = run(engine, lambda client: client.get_or_create("counter", "k").whoami())
+    assert out["pool"] == "env-pool"
+    action = engine.requests[-1]
+    assert action.headers["x-rivet-token"] == "env-token"
+    assert action.query["rvt-namespace"] == "env-ns"
+
+
+def test_arguments_win_over_the_environment(engine, monkeypatch):
+    monkeypatch.setenv("RIVET_TOKEN", "env-token")
+    monkeypatch.setenv("RIVET_NAMESPACE", "env-ns")
+    monkeypatch.setenv("RIVET_POOL", "env-pool")
+    out = run(
+        engine,
+        lambda client: client.get_or_create("counter", "k").whoami(),
+        token="arg-token",
+        namespace="arg-ns",
+        pool_name="arg-pool",
+    )
+    assert out["pool"] == "arg-pool"
+    action = engine.requests[-1]
+    assert action.headers["x-rivet-token"] == "arg-token"
+    assert action.query["rvt-namespace"] == "arg-ns"
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "options", "message"),
+    [
+        ("ftp://rivet.example", {}, "http or https"),
+        ("rivet.example", {}, "http or https"),
+        ("http://rivet.example:port", {}, "port"),
+        ("https://rivet.example?x=1", {}, "query string"),
+        ("https://rivet.example#top", {}, "fragment"),
+        ("https://:token@rivet.example", {}, "token without a namespace"),
+        ("https://ns@rivet.example", {"namespace": "other"}, "namespace both"),
+        ("https://ns:tok@rivet.example", {"token": "other"}, "token both"),
+        (LOCAL, {"encoding": "bare"}, "encoding"),
+    ],
+)
+def test_an_invalid_configuration_raises_value_error(endpoint, options, message):
+    with pytest.raises(ValueError, match=message):
+        Client(endpoint, _transport=FakeEngine(), **options)
+
+
+def test_a_token_in_the_environment_conflicts_with_one_in_the_endpoint(monkeypatch):
+    monkeypatch.setenv("RIVET_TOKEN", "env-token")
+    with pytest.raises(ValueError, match="token both"):
+        Client("https://ns:tok@rivet.example", _transport=FakeEngine())
+
+
+def test_client_headers_go_with_every_request(engine):
+    run(
+        engine,
+        lambda client: client.get_or_create("counter", "k").increment(1),
+        headers={"x-team": "blue"},
+    )
+    assert all(request.headers["x-team"] == "blue" for request in engine.requests)
+
+
+# The metadata lookup
+
+
+def test_the_metadata_lookup_redirects_later_requests(engine):
+    engine.metadata = {
+        "clientEndpoint": "https://edge.example",
+        "clientNamespace": "edge-ns",
+        "clientToken": "edge-token",
+    }
+    run(engine, lambda client: client.get_or_create("counter", "k").increment(1))
+    lookup, action = engine.requests
+    assert lookup.url == f"{LOCAL}/metadata"
+    assert action.origin == "https://edge.example"
+    assert action.headers["x-rivet-token"] == "edge-token"
+    assert action.query["rvt-namespace"] == "edge-ns"
+
+
+def test_the_metadata_lookup_runs_once_for_concurrent_calls(engine):
+    async def body(client):
+        handle = client.get_or_create("counter", "k")
+        return await asyncio.gather(*(handle.increment(1) for _ in range(5)))
+
+    assert sorted(run(engine, body)) == [1, 2, 3, 4, 5]
+    assert len(engine.sent("/metadata")) == 1
+
+
+def test_a_disabled_metadata_lookup_sends_none(engine):
+    run(
+        engine,
+        lambda client: client.get_or_create("counter", "k").increment(1),
+        disable_metadata_lookup=True,
+    )
+    assert engine.sent("/metadata") == []
+
+
+def test_a_failed_metadata_lookup_fails_the_call_and_the_next_call_retries(engine):
+    async def body(client):
+        handle = client.get_or_create("counter", "k")
+        with pytest.raises(HttpRequestError):
+            await handle.increment(1)
+        engine.metadata = {}
+        return await handle.increment(1)
+
+    engine.metadata = ["not", "an", "object"]
+    assert run(engine, body) == 1
+    assert len(engine.sent("/metadata")) == 2
+
+
+# Actions
+
+
+@pytest.mark.parametrize("encoding", ENCODINGS)
+def test_an_action_returns_its_output_and_the_actor_keeps_its_data(engine, encoding):
+    async def body(client):
+        counter = client.get_or_create("counter", ["my-counter"])
+        return await counter.increment(5), await counter.action("increment", 2)
+
+    assert run(engine, body, encoding=encoding) == (5, 7)
+    assert engine.requests[-1].headers["x-rivet-encoding"] == encoding
+
+
+@pytest.mark.parametrize("encoding", ENCODINGS)
+def test_nested_values_round_trip(engine, encoding):
+    value = {"list": [1, -2, 3.5, None, True], "nested": {"text": "héllo", "empty": {}}}
+    out = run(
+        engine,
+        lambda client: client.get_or_create("counter", "k").echo(value, [1, [2]]),
+        encoding=encoding,
+    )
+    assert out == [value, [1, [2]]]
+
+
+def test_an_action_name_is_one_path_segment(engine):
+    out = run(engine, lambda client: client.get_or_create("counter", "k").action("a/b c"))
+    assert out == "slash"
+
+
+def test_a_name_starting_with_an_underscore_is_not_an_action(engine):
+    handle = Client(LOCAL, _transport=engine).get("counter", "k")
+    assert not hasattr(handle, "_secret")
+    with pytest.raises(AttributeError):
+        handle.__wrapped__  # noqa: B018
+
+
+def test_create_with_input_reaches_the_actor_that_call_creates(engine):
+    async def body(client):
+        first = await client.get_or_create("counter", "k", create_with_input={"start": 10}).whoami()
+        again = await client.get_or_create("counter", "k", create_with_input={"start": 99}).whoami()
+        return first, again
+
+    first, again = run(engine, body)
+    assert first["input"] == again["input"] == {"start": 10}
+
+
+def test_params_reach_the_actor(engine):
+    out = run(
+        engine, lambda client: client.get_or_create("counter", "k", params={"user": "ann"}).whoami()
+    )
+    assert out["params"] == {"user": "ann"}
+
+
+@pytest.mark.parametrize(
+    ("key", "parts"),
+    [
+        ("solo", ["solo"]),
+        (["room", "42"], ["room", "42"]),
+        (["a,b", "c\\d", ""], ["a,b", "c\\d", ""]),
+        (["x/y", "\\0"], ["x/y", "\\0"]),
+        ([], []),
+    ],
+)
+def test_a_key_reaches_the_actor_part_for_part(engine, key, parts):
+    async def body(client):
+        # Through the gateway's `rvt-key`, then through the control plane's slash form.
+        out = await client.get_or_create("counter", key).whoami()
+        resolved = await client.get("counter", key).resolve()
+        return out, resolved
+
+    out, resolved = run(engine, body)
+    assert out["key"] == parts
+    assert resolved == out["id"]
+
+
+def test_region_and_pool_reach_the_actor_a_call_creates(engine):
+    async def body(client):
+        made = await client.get_or_create(
+            "counter", "a", create_in_region="eu", pool_name="gpu"
+        ).whoami()
+        created = await client.create("counter", "b", region="us", pool_name="cpu")
+        return made, await created.whoami()
+
+    made, created = run(engine, body)
+    assert (made["region"], made["pool"]) == ("eu", "gpu")
+    assert (created["region"], created["pool"]) == ("us", "cpu")
+
+
+@pytest.mark.parametrize("encoding", ENCODINGS)
+def test_a_user_error_arrives_as_user_error_with_its_fields(engine, encoding):
+    async def body(client):
+        with pytest.raises(UserError) as caught:
+            await client.get_or_create("counter", "k").refuse(-3)
+        return caught.value
+
+    error = run(engine, body, encoding=encoding)
+    assert (error.group, error.code, error.message) == (
+        "user",
+        "bad_amount",
+        "amount must be positive",
+    )
+    assert error.metadata == {"amount": -3}
+
+
+@pytest.mark.parametrize("encoding", ENCODINGS)
+def test_a_non_public_error_arrives_as_rivet_error(engine, encoding):
+    async def body(client):
+        with pytest.raises(RivetError) as caught:
+            await client.get_or_create("counter", "k").overload()
+        return caught.value
+
+    error = run(engine, body, encoding=encoding)
+    assert not isinstance(error, UserError)
+    assert (error.group, error.code) == ("actor", "overloaded")
+
+
+@pytest.mark.parametrize("encoding", ENCODINGS)
+def test_get_of_a_missing_actor_raises_not_found(engine, encoding):
+    # The gateway answers in JSON whatever the request's encoding.
+    async def body(client):
+        with pytest.raises(RivetError) as caught:
+            await client.get("counter", "nobody").increment(1)
+        return caught.value
+
+    error = run(engine, body, encoding=encoding)
+    assert (error.group, error.code) == ("actor", "not_found")
+    assert engine.actors == {}
+
+
+def test_an_unreadable_error_answer_raises_http_request_error():
+    gateway_down = Response(502, "text/html", b"<h1>Bad Gateway</h1>")
+    with pytest.raises(HttpRequestError, match="HTTP 502: <h1>Bad Gateway</h1>"):
+        answered(gateway_down, lambda client: client.get("counter", "k").increment(1))
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        Response(200, "application/octet-stream", b"\xff\xff"),
+        Response(200, "application/octet-stream", b"\xa1\x61x\x01"),
+    ],
+    ids=["not-cbor", "no-output"],
+)
+def test_an_unreadable_answer_raises_http_request_error(response):
+    with pytest.raises(HttpRequestError, match="Failed to parse response") as caught:
+        answered(response, lambda client: client.get("counter", "k").increment(1))
+    assert caught.value.__cause__ is not None
+
+
+def test_values_outside_the_value_model_raise_type_error(engine):
+    client = Client(LOCAL, _transport=engine)
+    with pytest.raises(TypeError):
+        client.get("counter", "k", params={"when": object()})
+    with pytest.raises(TypeError):
+        client.get_or_create("counter", "k", create_with_input=float("nan"))
+    with pytest.raises(TypeError):
+        asyncio.run(client.get("counter", "k").echo({1, 2}))
+    with pytest.raises(TypeError):
+        client.get("counter", ["room", 42])
+    assert engine.requests == []
+
+
+# Handles, resolve and create
+
+
+def test_getting_a_handle_makes_no_request(engine):
+    client = Client(LOCAL, _transport=engine)
+    client.get("counter", "k")
+    client.get_or_create("counter", "k", create_with_input=1)
+    client.get_for_id("counter", "actor1")
+    assert engine.requests == []
+
+
+def test_resolve_of_a_handle_by_id_makes_no_request(engine):
+    assert run(engine, lambda client: client.get_for_id("counter", "abc").resolve()) == "abc"
+    assert engine.requests == []
+
+
+def test_resolve_of_get_or_create_creates_the_actor_once_with_its_input(engine):
+    async def body(client):
+        handle = client.get_or_create("counter", "k", create_with_input={"start": 10})
+        first, second = await handle.resolve(), await handle.resolve()
+        return first, second, await client.get_for_id("counter", first).whoami()
+
+    first, second, out = run(engine, body)
+    assert first == second == out["id"]
+    assert out["input"] == {"start": 10}
+    assert len(engine.actors) == 1
+
+
+def test_resolve_of_get_finds_the_actor_or_raises_not_found(engine):
+    async def body(client):
+        with pytest.raises(RivetError) as caught:
+            await client.get("counter", "k").resolve()
+        await client.get_or_create("counter", "k").increment(1)
+        return caught.value, await client.get("counter", "k").resolve()
+
+    error, actor_id = run(engine, body)
+    assert (error.group, error.code) == ("actor", "not_found")
+    assert actor_id == next(iter(engine.actors))
+
+
+def test_create_then_get_for_id_reaches_the_same_actor(engine):
+    async def body(client):
+        created = await client.create("counter", ["a", "b"], input={"start": 1})
+        await created.increment(3)
+        actor_id = await created.resolve()
+        return actor_id, await client.get_for_id("counter", actor_id).increment(4)
+
+    actor_id, count = run(engine, body)
+    assert count == 7
+    assert engine.actors[actor_id].input == {"start": 1}
+
+
+def test_create_of_a_taken_key_raises(engine):
+    async def body(client):
+        await client.create("counter", "k")
+        with pytest.raises(RivetError) as caught:
+            await client.create("counter", "k")
+        return caught.value
+
+    error = run(engine, body)
+    assert (error.group, error.code) == ("actor", "duplicate_key")
+
+
+def test_resolve_finds_an_actor_whose_key_another_datacenter_holds(engine):
+    async def body(client):
+        await client.create("counter", "k")
+        engine.reserved_elsewhere = True
+        return await client.get_or_create("counter", "k").resolve()
+
+    assert run(engine, body) == next(iter(engine.actors))
+
+
+# Closing
+
+
+def test_close_releases_the_transport_and_later_calls_raise(engine):
+    async def main():
+        client = client_for(engine)
+        await client.close()
+        await client.close()
+        with pytest.raises(ActorClientError, match="closed"):
+            await client.get_or_create("counter", "k").increment(1)
+
+    asyncio.run(main())
+    assert engine.closed
+    assert engine.requests == []
+
+
+def test_leaving_async_with_closes_the_client(engine):
+    run(engine, lambda client: client.get_or_create("counter", "k").increment(1))
+    assert engine.closed
+
+
+# Key encodings, against the examples in the engine's `actor_key` module
+
+
+@pytest.mark.parametrize(
+    ("key", "rvt_key"),
+    [(("chat", "42"), "chat,42"), (("a,b", ""), "a\\,b,\\0"), (("a\\b",), "a\\\\b")],
+)
+def test_gateway_key_is_the_canonical_form(key, rvt_key):
+    assert gateway_key(key) == rvt_key
+
+
+@pytest.mark.parametrize(
+    ("key", "slash"),
+    [((), "/"), (("chat", "42"), "chat/42"), (("a/b", ""), "a\\/b/\\0"), (("a\\b",), "a\\\\b")],
+)
+def test_control_plane_key_is_the_slash_form(key, slash):
+    assert control_plane_key(key) == slash

@@ -22,7 +22,7 @@ The package has two halves. The Rust half binds `rivetkit-core`, the engine-faci
 
 	```sh
 	python3 -m venv .venv
-	.venv/bin/pip install 'maturin>=1.16,<2' cbor2 pytest websockets
+	.venv/bin/pip install 'maturin>=1.16,<2' cbor2 httpx pytest websockets
 	```
 
 2. Build the Rust half and install `rivetkit` into the virtual environment:
