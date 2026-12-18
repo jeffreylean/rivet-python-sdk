@@ -1789,6 +1789,8 @@ dependencies = [
 [[package]]
 name = "rivet-envoy-client"
 version = "3.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d58ba9bd47df60d697f23fec9bb827f759ce84d370e7e771abbdf1b3ffc9c4d3"
 dependencies = [
  "anyhow",
  "futures-util",
@@ -1814,6 +1816,8 @@ dependencies = [
 [[package]]
 name = "rivet-envoy-protocol"
 version = "3.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8cef5422c88659ef65bbb6ed2a5657f682e7d48c1c7726b98467800e59dafa90"
 dependencies = [
  "anyhow",
  "hex",
@@ -1830,6 +1834,8 @@ dependencies = [
 [[package]]
 name = "rivet-error"
 version = "3.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5684af946cbe9ff3aa825a2849e415f3166284411cfc2264f2979c8714c8bdd8"
 dependencies = [
  "anyhow",
  "indoc",
@@ -1841,6 +1847,8 @@ dependencies = [
 [[package]]
 name = "rivet-error-macros"
 version = "3.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "84b24aa5821e825f56f896939c65309033d8ceb9bd54f43f53d647750295ad59"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1851,6 +1859,8 @@ dependencies = [
 [[package]]
 name = "rivet-metrics"
 version = "3.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6789c0451b7cc2fd2e86e50ca0874799b14dbe6de9e9ec898062ffc42d1e420a"
 dependencies = [
  "lazy_static",
  "parking_lot",
@@ -1860,6 +1870,8 @@ dependencies = [
 [[package]]
 name = "rivet-sqlite-types"
 version = "3.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7c8b8cff9642a79dfd01e2552e96163bc4c8c9ca5907011add919fb793099aa5"
 dependencies = [
  "bytes",
  "serde",
@@ -1868,6 +1880,8 @@ dependencies = [
 [[package]]
 name = "rivetkit-actor-persist"
 version = "3.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d71be12431c5b47896ca9afea4f22b468fd61dd55186ead3d03f65183cc7de6c"
 dependencies = [
  "anyhow",
  "serde",
@@ -1880,6 +1894,8 @@ dependencies = [
 [[package]]
 name = "rivetkit-client-protocol"
 version = "3.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aaac75dffc5912656517497ed263c06f6cfc67b8550b1963eeee7611e8d3cc51"
 dependencies = [
  "anyhow",
  "serde",
@@ -1891,6 +1907,8 @@ dependencies = [
 [[package]]
 name = "rivetkit-core"
 version = "3.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "768af397acf40a85667b11e74bc86472e5cbdfb140a18ffc6443f6071e3995e3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1952,6 +1970,8 @@ dependencies = [
 [[package]]
 name = "rivetkit-engine-process"
 version = "3.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "00cc76244eb09c13c19a5db086ca110fc63f9061f8128fd2ae4f11b8c3f9034a"
 dependencies = [
  "anyhow",
  "libc",
@@ -1968,6 +1988,8 @@ dependencies = [
 [[package]]
 name = "rivetkit-inspector-protocol"
 version = "3.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b223b5ec0a29acba11a2841812f3c9b12fe505b7cf36d085f776b7878c789e62"
 dependencies = [
  "anyhow",
  "serde",
@@ -1995,6 +2017,8 @@ dependencies = [
 [[package]]
 name = "rivetkit-shared-types"
 version = "3.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d075d4d00b4cfbae491a0dda3038fb583b6e4de13b7313c5f35ae3d591ad88a"
 dependencies = [
  "serde",
  "serde_json",
@@ -2156,7 +2180,8 @@ dependencies = [
 [[package]]
 name = "serde_bare"
 version = "0.5.0"
-source = "git+https://github.com/rivet-dev/serde_bare?rev=f63f155db7e0ab989255ee0d6991ff8eb9ebee25#f63f155db7e0ab989255ee0d6991ff8eb9ebee25"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51c55386eed0f1ae957b091dc2ca8122f287b60c79c774cbe3d5f2b69fded660"
 dependencies = [
  "serde",
 ]
@@ -2315,6 +2340,8 @@ dependencies = [
 [[package]]
 name = "sqlite-embedded"
 version = "3.1.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c11292d55e4f41381bb0e05d7ca39be4301af9de959751f9951796256f21d8b2"
 dependencies = [
  "anyhow",
  "async-trait",

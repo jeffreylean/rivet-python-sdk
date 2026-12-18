@@ -1,6 +1,6 @@
 """The wire encodings a client speaks. Both carry the same values; only the bytes differ.
 
-The shapes are core's, in the Rivet checkout: `registry/http.rs` for HTTP actions and errors,
+The shapes are core's, in Rivet's repository: `registry/http.rs` for HTTP actions and errors,
 and `registry/actor_connect.rs` for the messages of a connection.
 """
 

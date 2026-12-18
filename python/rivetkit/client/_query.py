@@ -64,7 +64,7 @@ class GatewayTarget:
 
 def gateway_target(query: ActorQuery, namespace: str, pool_name: str) -> GatewayTarget:
     """Where a gateway request for the actor `query` names goes, as
-    `docs/api/content/actor-routing.mdx` in the Rivet checkout describes. `pool_name` is the
+    `docs/api/content/actor-routing.mdx` in Rivet's repository describes. `pool_name` is the
     client's pool, for a query that sets none."""
     if isinstance(query, GetForId):
         return GatewayTarget(f"/gateway/{quote(query.actor_id, safe='')}", ())

@@ -30,7 +30,7 @@ _T = TypeVar("_T")
 MIGRATION_TRANSACTION = "rivetkit-migration"
 MIGRATION_TRANSACTION_TIMEOUT = 300.0
 
-# `docs/actors/limits.mdx` in the Rivet checkout gives `onFork` 5 seconds on the native runtime.
+# `docs/actors/limits.mdx` in Rivet's repository gives `onFork` 5 seconds on the native runtime.
 ON_FORK_TIMEOUT = 5.0
 
 

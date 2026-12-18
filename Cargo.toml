@@ -10,10 +10,9 @@ name = "_native"
 crate-type = ["cdylib"]
 
 [dependencies]
-# The Rivet checkout is expected next to this repository, at ../opensources/rivet.
-rivetkit-core = { path = "../opensources/rivet/rivetkit-rust/packages/rivetkit-core", features = ["sqlite"] }
-rivet-error = { path = "../opensources/rivet/engine/packages/error" }
-pyo3 = "0.30"
+rivetkit-core = { version = "=3.1.4", features = ["sqlite"] }
+rivet-error = "=3.1.4"
+pyo3 = { version = "0.30", features = ["abi3-py310"] }
 pyo3-async-runtimes = { version = "0.30", features = ["tokio-runtime"] }
 tokio = { version = "1.44", features = ["rt-multi-thread", "sync"] }
 tokio-util = "0.7"

@@ -1,5 +1,5 @@
 """WebSocket clients for the gateway: `Connection` speaks its JSON connection protocol, as
-`docs/api/content/gateway/connect.mdx` in the Rivet checkout describes it, and `RawSocket`
+`docs/api/content/gateway/connect.mdx` in Rivet's repository describes it, and `RawSocket`
 reaches an actor's `on_websocket`."""
 
 from __future__ import annotations

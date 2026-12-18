@@ -8,13 +8,8 @@ The package has two halves. The Rust half binds `rivetkit-core`, the engine-faci
 
 - Python 3.10 or later.
 - A Rust toolchain from [rustup](https://rustup.rs). `rust-toolchain.toml` selects the version.
-- A checkout of Rivet 3.1.4 (commit `97643ff31`) at `../opensources/rivet`, relative to this repository. `Cargo.toml` builds `rivetkit-core` from that path:
 
-```text
-<parent>/
-	rivet-python-sdk/    this repository
-	opensources/rivet/   the Rivet checkout
-```
+`Cargo.toml` pins Rivet's core at 3.1.4. It takes `rivetkit-core` and `rivet-error` from crates.io at exactly that version. To build against another Rivet version, change those two version numbers.
 
 ## Build
 
@@ -144,7 +139,7 @@ The server sends `Init` first. Then type one JSON message per line, such as thes
 {"body": {"tag": "ActionRequest", "val": {"id": 1, "name": "post", "args": ["hi"]}}}
 ```
 
-The server answers the action with an `ActionResponse`, whose `id` it writes as `["$BigInt", "1"]`, and sends each `post` as an `Event` with the name and text in `args`. Rivet's gateway documentation (`docs/api/content/gateway/connect.mdx` in the Rivet checkout) describes every message.
+The server answers the action with an `ActionResponse`, whose `id` it writes as `["$BigInt", "1"]`, and sends each `post` as an `Event` with the name and text in `args`. Rivet's gateway documentation (`docs/api/content/gateway/connect.mdx` in Rivet's repository) describes every message.
 
 [`examples/chat_client.py`](examples/chat_client.py) does the same with `rivetkit.client`. It joins the `lobby` room with a name, prints each `message` event, posts one message and lists the members:
 
