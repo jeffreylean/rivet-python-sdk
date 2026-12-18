@@ -14,6 +14,7 @@ from fakes import (
     FakeConn,
     FakeConnectEvent,
     FakeDisconnectEvent,
+    FakeFireInfo,
     FakeStart,
     running,
     serve,
@@ -37,6 +38,11 @@ def counter():
 @pytest.fixture(scope="module")
 def chat_room():
     return example("chat_room.py", "ChatRoom")
+
+
+@pytest.fixture(scope="module")
+def reminders():
+    return example("reminders.py", "Reminders")
 
 
 def test_the_counter_starts_from_its_create_input_and_counts_up(counter):
@@ -122,3 +128,73 @@ def test_a_member_cannot_kick_themselves(chat_room):
         asyncio.run(main())
     assert raised.value.code == "cannot_kick_self"
     assert ann.disconnects == []
+
+
+def test_a_new_reminders_actor_sets_its_daily_cleanup_job(reminders):
+    start = asyncio.run(serve(reminders))
+    job = start.ctx.cron.jobs["forget_old"]
+    assert (job.kind, job.action, job.interval_ms) == ("every", "forget_old", 86_400_000)
+
+
+def test_a_reminder_is_pending_until_cancelled(reminders):
+    async def main():
+        async with running(reminders) as start:
+            id = await start.events.push(FakeActionEvent("remind", 90, "stretch")).result()
+            pending = await start.events.push(FakeActionEvent("pending")).result()
+            cancelled = await start.events.push(FakeActionEvent("cancel", id)).result()
+            left = await start.events.push(FakeActionEvent("pending")).result()
+        return id, pending, cancelled, left
+
+    id, pending, cancelled, left = asyncio.run(main())
+    # The fakes' clock is 1_700_000_000 s.
+    assert pending == [{"id": id, "text": "stretch", "due_at": 1_700_000_090.0}]
+    assert (cancelled, left) == (True, [])
+
+
+def test_a_due_reminder_is_kept_with_its_schedule_id_and_broadcast(reminders):
+    fire = FakeFireInfo("at", "s-1", None, 1_700_000_090_000, 1_700_000_090_002)
+
+    async def main():
+        async with running(reminders) as start:
+            due = FakeActionEvent("send_reminder", "stretch", scheduled_fire=fire)
+            await start.events.push(due).result()
+            await start.events.push(FakeActionEvent("send_reminder", "by hand")).result()
+            sent = await start.events.push(FakeActionEvent("sent")).result()
+        return start.ctx.broadcasts, sent
+
+    broadcasts, sent = asyncio.run(main())
+    assert broadcasts == [("reminder", ["stretch"]), ("reminder", ["by hand"])]
+    assert [(entry["id"], entry["text"]) for entry in sent] == [
+        ("s-1", "stretch"),
+        (None, "by hand"),
+    ]
+
+
+@pytest.mark.parametrize(
+    "delay, text, code",
+    [(-1, "stretch", "bad_delay"), ("soon", "stretch", "bad_delay"), (60, "", "empty_reminder")],
+)
+def test_a_reminder_needs_a_delay_and_a_text(reminders, delay, text, code):
+    async def main():
+        event = FakeActionEvent("remind", delay, text)
+        start = await serve(reminders, event)
+        return start, event
+
+    start, event = asyncio.run(main())
+    kind, exc = event.outcome
+    assert (kind, exc.code) == ("fail", code)
+    assert start.ctx.schedule.events == {}
+
+
+def test_the_daily_job_forgets_reminders_sent_more_than_a_week_ago(reminders):
+    async def main():
+        async with running(reminders) as start:
+            for text in ["old", "new"]:
+                await start.events.push(FakeActionEvent("send_reminder", text)).result()
+            start.ctx.sql.run(
+                "UPDATE sent SET sent_at = sent_at - 8 * 86400 WHERE text = 'old'", []
+            )
+            await start.events.push(FakeActionEvent("forget_old")).result()
+            return await start.events.push(FakeActionEvent("sent")).result()
+
+    assert [entry["text"] for entry in asyncio.run(main())] == ["new"]

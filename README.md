@@ -154,6 +154,46 @@ The server answers the action with an `ActionResponse`, whose `id` it writes as 
 
 Run it again in another terminal with another name to see both members' messages. Press Ctrl+C to leave.
 
+### Reminders
+
+[`examples/reminders.py`](examples/reminders.py) defines a `Reminders` actor:
+
+- `remind(delay, text)` schedules `send_reminder` with the text, `delay` seconds from now, and returns the schedule ID.
+- `send_reminder(text)` stores the text in SQLite with the ID of the schedule that ran it, from `ctx.scheduled_fire`, and broadcasts the `reminder` event.
+- `pending()` lists the reminders that are not sent yet, and `cancel(id)` cancels one. `sent()` lists the sent reminders.
+- `on_create` sets a job that runs `forget_old` once a day. It deletes the reminders sent more than a week ago.
+
+Start the host the same way as the counter:
+
+```sh
+RIVETKIT_ENGINE_AUTO_DOWNLOAD=1 RIVETKIT_STORAGE_PATH=/tmp/rivet-demo \
+	.venv/bin/python examples/reminders.py
+```
+
+This client subscribes to `reminder`, asks for a reminder in 3 seconds and prints it when it arrives:
+
+```python
+import asyncio
+
+from rivetkit.client import Client
+
+
+async def main():
+    async with Client("http://127.0.0.1:6420") as client:
+        reminders = client.get_or_create("reminders", ["demo"])
+        async with reminders.connect() as conn:
+            conn.on("reminder", print)
+            await conn.remind(3, "stretch")
+            print(await conn.pending())
+            await asyncio.sleep(4)
+        print(await reminders.sent())
+
+
+asyncio.run(main())
+```
+
+The reminder is due even when no client is connected. The actor can sleep while it waits, and Rivet wakes it to send the reminder.
+
 ## API reference
 
 ### Actors and actions
@@ -239,8 +279,14 @@ A client subscribes to an event by name. Override `on_subscribe` to decide who m
 | `key` | The key segments, as a tuple of `str` and `float`. |
 | `region` | The region the actor runs in. |
 | `sql` | The actor's SQLite database. |
+| `schedule` | Runs an action of the actor once, later. See [Schedules](#schedules). |
+| `cron` | Runs an action of the actor again and again. See [Cron jobs](#cron-jobs). |
+| `scheduled_fire` | The `ScheduledFireInfo` of the schedule that runs the current action. `None` outside an action and for a client's call. |
 | `aborted` | `True` once the actor started to shut down, before `on_sleep` or `on_destroy` runs. |
-| `conn` | The `Conn` that called the running action. `None` outside an action. |
+| `abort_signal` | An `AbortSignal` that fires when the actor starts to shut down. See [Background work](#background-work). |
+| `keep_awake(awaitable)` | Runs `awaitable` in the background and keeps the actor awake until it ends. Returns the running task. |
+| `wait_until(awaitable)` | Runs `awaitable` in the background. Shutdown waits for it, but it does not keep the actor awake. |
+| `conn` | The `Conn` that called the running action. `None` outside an action and in an action that a schedule runs. |
 | `conns` | The open connections, as a read-only mapping of connection ID to `Conn`. |
 | `broadcast(event, *args)` | Sends `event` to every connection subscribed to it. |
 | `sleep()` | Asks Rivet to put the actor to sleep. `on_sleep` runs, and the next request wakes the actor. |
@@ -254,6 +300,110 @@ The SQLite database is the only durable storage. This SDK has no actor state and
 - `await self.ctx.sql.execute(sql, *params)` runs one statement with positional `?` parameters. A parameter is `None`, `bool`, `int`, `float`, `str`, `bytes`, `bytearray`, or `memoryview`.
 - The result is a `SqlResult`, a sequence of rows. Each row is a `dict` of column name to value. `result.one()` returns the single row, and `columns`, `changes`, and `last_insert_row_id` describe the statement.
 - `async with self.ctx.sql.transaction():` runs the block in one transaction. The transaction commits when the block ends and rolls back when the block raises. `execute` calls inside the block run in the transaction. Transactions do not nest.
+
+### Schedules
+
+`self.ctx.schedule` runs an action of the actor once, later. Rivet keeps each schedule in the actor's SQLite database, so it survives sleep and restarts. The actor can sleep while it waits, and Rivet wakes it when the schedule is due.
+
+```python
+class Reminders(Actor):
+    @action
+    async def remind(self, delay, text):
+        return await self.ctx.schedule.after(delay, "send_reminder", text)
+
+    @action
+    def send_reminder(self, text):
+        self.ctx.broadcast("reminder", text)
+```
+
+| Method | Description |
+| --- | --- |
+| `await schedule.after(delay, action, *args)` | Runs `action` with `args` once, `delay` seconds from now. Returns the schedule ID. |
+| `await schedule.at(when, action, *args)` | Runs `action` with `args` once at `when`, a Unix time in seconds. Returns the schedule ID. |
+| `await schedule.get(id)` | The pending schedule as a `ScheduledEventInfo`, or `None` once it ran or was cancelled. |
+| `await schedule.list()` | Every pending schedule. |
+| `await schedule.cancel(id)` | Cancels the schedule. Returns `False` when no pending schedule has the ID. |
+
+Durations are in seconds and points in time are Unix seconds, as `time.time()` returns them. Rivet's TypeScript documentation uses milliseconds for both. A delay that is negative or not finite raises `ValueError`, and so does a time that is not finite. The arguments must be values an action can return. Rivet does not check that the action exists when you schedule it.
+
+A `ScheduledEventInfo` has the `id`, the `action`, the decoded `args` and `run_at`, the time the schedule is due.
+
+A scheduled action is an ordinary action, and clients can call it too. It has the same `action_timeout`. A run that fails is not retried, so a one-shot schedule is done after its one attempt.
+
+While a schedule runs the action, `self.ctx.scheduled_fire` is a `ScheduledFireInfo`. For a client's call it is `None`. Rivet's TypeScript SDK also passes this object to the action as an extra argument. This SDK does not, so the action gets exactly the arguments that were scheduled.
+
+| Field | Description |
+| --- | --- |
+| `kind` | `"at"` for a one-shot schedule. `"cron"` or `"every"` for a cron job. |
+| `id` | The schedule ID. |
+| `name` | The cron job's name. `None` for a one-shot schedule. |
+| `scheduled_at` | When the run was due, in Unix seconds. |
+| `fired_at` | When the run started, in Unix seconds. |
+
+### Cron jobs
+
+`self.ctx.cron` runs an action of the actor again and again, on a cron expression or at a fixed interval. Each job has a name that is unique in the actor. Set jobs in `on_create`, which runs once.
+
+```python
+class Reports(Actor):
+    async def on_create(self, input):
+        await self.ctx.cron.set("daily", "0 9 * * *", "report", timezone="Europe/Berlin")
+        await self.ctx.cron.every("cleanup", 3600, "cleanup", args=[7])
+```
+
+| Method | Description |
+| --- | --- |
+| `await cron.set(name, expression, action, *, args=(), timezone=None, max_history=None)` | Runs `action` with `args` on a five-field cron expression in `timezone`. The default timezone is UTC. |
+| `await cron.every(name, interval, action, *, args=(), max_history=None)` | Runs `action` with `args` every `interval` seconds. The minimum interval is 5 seconds. |
+| `await cron.get(name)` | The job as a `CronJobInfo`, or `None`. |
+| `await cron.list()` | Every job. |
+| `await cron.delete(name)` | Deletes the job and its history. Returns `False` when there is no such job. |
+| `await cron.history(name, limit=None)` | The job's last runs as `CronFire` objects, newest first. `limit` is 20 by default and 1,000 at most. |
+
+Calling `set` or `every` with an existing name updates the job. A new expression, timezone or interval gives the job a new next run. A change to only the action, the arguments or `max_history` keeps the next run. Each run of an `every` job is due one interval after the previous run was due.
+
+A `CronJobInfo` has `name`, `kind`, `action`, the decoded `args`, `next_run_at`, `last_run_at` and `max_history`. A job of kind `cron` also has `expression` and `timezone`, and a job of kind `every` has `interval`, in seconds. The fields of the other kind are `None`.
+
+A `CronFire` has `action`, `scheduled_at`, `fired_at`, `finished_at`, `result` and `error`. `result` is `"running"`, `"ok"`, `"error"` or `"skipped"`. A run is skipped when the previous run is still going. `error` is the `RivetError` that a failed run raised. It is a `UserError` for group `user`. Each job keeps its last 100 runs. Pass `max_history` to keep up to 1,000 runs, or `0` to keep none.
+
+A failed run is not retried. The job runs again at its next time. A job is deleted when its action no longer exists, for example after you rename the action. An interval that is not a finite number greater than zero raises `ValueError`. Rivet checks the rest, such as the names, the expressions, the timezones and the 5 second minimum, and raises a `RivetError` of group `schedule`.
+
+### Background work
+
+`self.ctx.keep_awake(awaitable)` and `self.ctx.wait_until(awaitable)` run work in the background. The action or hook that starts the work does not wait for it.
+
+| | `keep_awake(awaitable)` | `wait_until(awaitable)` |
+| --- | --- | --- |
+| Keeps the actor from going to sleep | Yes | No |
+| Shutdown waits for it | Yes, until the grace period ends | Yes, until the grace period ends |
+| Returns | The running task | `None` |
+| Use for | Work the actor must stay up for | Best-effort work, such as a final write |
+
+A coroutine becomes a new task. Await the task that `keep_awake` returns to get the result. Work that raises is logged with its traceback. Work that still runs when the actor stops is cancelled. Wrapping a loop that never ends in `keep_awake` keeps the actor awake until it is destroyed.
+
+`self.ctx.abort_signal` fires when the actor starts to shut down, before `on_sleep` or `on_destroy` runs. `abort_signal.aborted` is `True` from then on, as `ctx.aborted` is. `await abort_signal.wait()` returns once shutdown started.
+
+For work that need not survive a sleep, such as a tick loop, start a task in `on_wake`. The task stops when the abort signal fires, and `on_sleep` waits for it. Such a task does not keep the actor awake.
+
+```python
+import asyncio
+
+
+class Ticker(Actor):
+    async def on_wake(self):
+        self.ticker = asyncio.create_task(self._tick())
+
+    async def _tick(self):
+        while not self.ctx.aborted:
+            self.ctx.broadcast("tick")
+            try:
+                await asyncio.wait_for(self.ctx.abort_signal.wait(), timeout=1)
+            except asyncio.TimeoutError:
+                pass
+
+    async def on_sleep(self):
+        await self.ticker
+```
 
 ### Errors
 
@@ -404,7 +554,6 @@ A registry serves once, so each `serve` block needs a registry of its own. Like 
 ## Not yet supported
 
 - Hibernating WebSockets. When an actor sleeps, it closes its connections, and clients reconnect to wake it.
-- Schedules.
 - Raw HTTP and WebSocket handlers.
 - In the client: the BARE encoding, raw `fetch` and `web_socket` calls on a handle, queues, the SSE transport, and typed clients.
 - Named SQL bindings, such as `:name` and `$name`.
