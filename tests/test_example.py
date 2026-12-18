@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import runpy
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 import cbor2
@@ -58,6 +60,16 @@ def echo():
 @pytest.fixture(scope="module")
 def document():
     return example("document.py", "Document")
+
+
+@pytest.fixture
+def health_routes():
+    """The base URL of the health example's routes, served on a free port. Its registry never
+    serves."""
+    server = example("health.py", "serve_routes")(("127.0.0.1", 0))
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
 
 
 def test_the_counter_starts_from_its_create_input_and_counts_up(counter):
@@ -287,3 +299,24 @@ def test_a_document_that_was_never_forked_reads_back_what_was_written(document):
             return await start.events.push(FakeActionEvent("read")).result()
 
     assert asyncio.run(main()) == {"title": "Untitled", "body": "First draft", "forked_from": None}
+
+
+def get(url):
+    """`(status, content type, body)` of a GET request."""
+    try:
+        response = urllib.request.urlopen(url, timeout=10)
+    except urllib.error.HTTPError as error:
+        response = error
+    with response:
+        return response.status, response.headers["content-type"], response.read()
+
+
+def test_the_health_example_serves_health_and_metrics(health_routes):
+    status, content_type, body = get(health_routes + "/health")
+    assert (status, content_type) == (503, "application/json")
+    assert json.loads(body)["status"] == "not_started"
+    status, content_type, body = get(health_routes + "/metrics")
+    assert status == 200
+    assert content_type.startswith("text/plain")
+    assert b"rivetkit_info" in body
+    assert get(health_routes + "/elsewhere")[0] == 404

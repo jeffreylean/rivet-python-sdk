@@ -3,6 +3,7 @@ use std::sync::{Arc, OnceLock};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::TaskLocals;
+use rivetkit_core::registry::CoreEnvoyHandle;
 use rivetkit_core::{
 	ActionDefinition, ActorConfig, ActorConfigInput, ActorFactory, CoreRegistry, Reply, ServeConfig,
 };
@@ -35,7 +36,8 @@ struct ServedAt {
 enum Readiness {
 	Pending,
 	/// Core's envoy got the engine's init, so the engine can route to this registry's actors.
-	Ready(ServedAt),
+	/// The handle is that envoy's, whose pings tell whether the engine still reaches it.
+	Ready(ServedAt, CoreEnvoyHandle),
 	Stopped,
 }
 
@@ -148,8 +150,8 @@ impl Registry {
 				};
 				let ready = readiness.clone();
 				registry
-					.serve_with_config_and_handle_observer(config, shutdown, move |_| {
-						ready.send_replace(Readiness::Ready(served_at.clone()));
+					.serve_with_config_and_handle_observer(config, shutdown, move |envoy| {
+						ready.send_replace(Readiness::Ready(served_at.clone(), envoy));
 					})
 					.await
 			}
@@ -163,6 +165,18 @@ impl Registry {
 		self.shutdown.cancel();
 	}
 
+	/// The status word of `Registry.health()`, as the Node binding reports it.
+	fn health(&self) -> &'static str {
+		match &*self.readiness.borrow() {
+			Readiness::Stopped => "shut_down",
+			_ if self.shutdown.is_cancelled() => "shutting_down",
+			_ if self.inner.is_some() => "not_started",
+			Readiness::Pending => "starting",
+			Readiness::Ready(_, envoy) if envoy.status().ping_healthy => "ok",
+			Readiness::Ready(..) => "engine_ping_stale",
+		}
+	}
+
 	/// Resolves to `(endpoint, token, namespace, pool_name)` once the registry joined the
 	/// engine. Raises `RuntimeError` when serving ends first.
 	fn ready<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
@@ -173,7 +187,9 @@ impl Registry {
 				.await
 				.map(|state| state.clone());
 			match state {
-				Ok(Readiness::Ready(at)) => Ok((at.endpoint, at.token, at.namespace, at.pool_name)),
+				Ok(Readiness::Ready(at, _)) => {
+					Ok((at.endpoint, at.token, at.namespace, at.pool_name))
+				}
 				_ => Err(PyRuntimeError::new_err(
 					"the registry stopped serving before it joined the engine",
 				)),

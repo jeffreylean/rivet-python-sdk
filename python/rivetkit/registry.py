@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import importlib.metadata
 import signal
 
 from . import _native
 from ._protocol import milliseconds
 from ._runtime import run_actor
 from .actor import Actor, ActorDefinition, ActorOptions, define_actor
+from .http import Response
 
 
 class Registry:
@@ -49,6 +51,24 @@ class Registry:
         """Stops serving: actors sleep and `serve()` returns."""
         self._native.shutdown()
 
+    def health(self) -> Response:
+        """Whether this process serves its actors, for a health check: status 200 while it does
+        and 503 otherwise, with a JSON body of `status`, `runtime` and `version`. `status` is
+        `ok` once the registry joined the engine and the engine's pings arrive, and otherwise
+        `not_started`, `starting`, `engine_ping_stale`, `shutting_down` or `shut_down`. Safe to
+        call from any thread."""
+        status = self._native.health()
+        return Response(
+            json={"status": status, "runtime": "rivetkit", "version": _version()},
+            status=200 if status == "ok" else 503,
+        )
+
+    def prometheus_metrics(self) -> Response:
+        """This process's metrics in the Prometheus text format, for a scrape route. Safe to call
+        from any thread."""
+        content_type, body = _native.prometheus_metrics()
+        return Response(body, headers={"content-type": content_type})
+
     def start(self) -> None:
         """Serves until SIGINT or SIGTERM, then shuts down cleanly. Blocks."""
         asyncio.run(self._serve_until_signal())
@@ -63,3 +83,8 @@ class Registry:
         finally:
             for sig in signals:
                 loop.remove_signal_handler(sig)
+
+
+@functools.cache
+def _version() -> str:
+    return importlib.metadata.version("rivetkit")

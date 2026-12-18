@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.metadata
 import types
 
 import pytest
@@ -226,3 +227,49 @@ def test_the_native_registry_accepts_every_option():
 def test_register_rejects_options_that_are_not_actor_options():
     with pytest.raises(TypeError, match="ActorOptions"):
         Registry().register("actor", Fine, options={"action_timeout": 5})
+
+
+def test_health_of_a_registry_that_never_served_is_503_not_started():
+    response = Registry().health()
+    assert response.status == 503
+    assert response.headers["content-type"] == "application/json"
+    assert response.json() == {
+        "status": "not_started",
+        "runtime": "rivetkit",
+        "version": importlib.metadata.version("rivetkit"),
+    }
+
+
+def test_health_of_a_registry_told_to_shut_down_is_shutting_down():
+    registry = Registry()
+    registry.shutdown()
+    response = registry.health()
+    assert (response.status, response.json()["status"]) == (503, "shutting_down")
+
+
+@pytest.mark.parametrize(
+    "word, status",
+    [
+        ("ok", 200),
+        ("not_started", 503),
+        ("starting", 503),
+        ("engine_ping_stale", 503),
+        ("shutting_down", 503),
+        ("shut_down", 503),
+    ],
+)
+def test_health_is_200_only_while_ok(monkeypatch, word, status):
+    class NativeRegistry:
+        def health(self):
+            return word
+
+    monkeypatch.setattr("rivetkit.registry._native", types.SimpleNamespace(Registry=NativeRegistry))
+    response = Registry().health()
+    assert (response.status, response.json()["status"]) == (status, word)
+
+
+def test_prometheus_metrics_are_the_process_metrics_as_text():
+    response = Registry().prometheus_metrics()
+    assert response.status == 200
+    assert response.headers["content-type"].startswith("text/plain")
+    assert "rivetkit_info" in response.text()

@@ -10,6 +10,7 @@ mod registry;
 mod reply;
 mod schedule;
 mod sql;
+mod telemetry;
 mod websocket;
 
 use pyo3::prelude::*;
@@ -44,5 +45,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	m.add_class::<schedule::Cron>()?;
 	m.add_class::<schedule::CronJobInfo>()?;
 	m.add_class::<schedule::CronFire>()?;
+	m.add_function(wrap_pyfunction!(telemetry::prometheus_metrics, m)?)?;
 	Ok(())
 }

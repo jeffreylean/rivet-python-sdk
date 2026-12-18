@@ -284,6 +284,26 @@ The fork starts with the original's body and its own title, and each document ke
 {'title': 'Copy of doc-1', 'body': 'Second draft', 'forked_from': '<ID of doc-1>'}
 ```
 
+### Health and metrics routes
+
+[`examples/health.py`](examples/health.py) hosts a `ping` actor and serves two routes beside it with the standard library's `http.server`: `/health` answers with `registry.health()` and `/metrics` with `registry.prometheus_metrics()`. They listen on port 3000, or on the port in `PORT`.
+
+Start the host the same way as the counter:
+
+```sh
+RIVETKIT_ENGINE_AUTO_DOWNLOAD=1 RIVETKIT_STORAGE_PATH=/tmp/rivet-demo \
+	.venv/bin/python examples/health.py
+```
+
+In a second terminal:
+
+```sh
+curl -i http://127.0.0.1:3000/health
+curl http://127.0.0.1:3000/metrics
+```
+
+The first command prints status 200 and `{"status":"ok","runtime":"rivetkit","version":"0.1.0"}` once the host joined the engine, and status 503 with another status before that. The second prints the process's metrics in the Prometheus text format, starting with lines such as `rivetkit_info`.
+
 ## API reference
 
 ### Actors and actions
@@ -651,6 +671,7 @@ registry.register("room", Room, options=ActorOptions(sleep_timeout=300, action_t
 - `Registry.register(name, cls, options=ActorOptions())` hosts an actor class. It raises at once when the class or the options are invalid.
 - `Registry.start()` serves the actors until the process gets SIGINT or SIGTERM. It blocks.
 - `await Registry.serve()` serves on an event loop that is already running, until `Registry.shutdown()`.
+- `Registry.health()` and `Registry.prometheus_metrics()` return a `Response` for a health route and a metrics route. See [Health and metrics](#health-and-metrics).
 
 ### Client
 
@@ -823,6 +844,33 @@ def test_increment():
 
 A registry serves once, so each `serve` block needs a registry of its own. Like `Registry.serve()`, `serve` starts a local engine when `RIVET_ENDPOINT` is not set.
 
+## Running in production
+
+A host is a node: a long-running process that connects out to Rivet and runs the actors Rivet assigns to it. Actor traffic comes over that connection, so the host needs no public URL and no inbound port.
+
+These environment variables connect the host to Rivet. Rivet's `docs/general/content/environment-variables.mdx` describes them.
+
+| Variable | Description |
+| --- | --- |
+| `RIVET_ENDPOINT` | The URL of Rivet. It can hold the namespace and the token, as in `https://my-namespace:<rivet-token>@rivet.example.com`. Without it, the host starts a local engine. |
+| `RIVET_TOKEN` | The token, when the URL does not hold it. |
+| `RIVET_NAMESPACE` | The namespace, when the URL does not hold it. The default is `default`. |
+| `RIVET_POOL` | The node pool to join. The default is `default`. |
+| `RIVET_NODE_VERSION` | The version number of this node. The default is 1. Increase it on every deploy. |
+
+The pool must exist before the host connects: a remote engine refuses a node whose pool does not exist. Rivet's `docs/general/content/nodes.mdx` shows how to create one. When the host starts a local engine, or connects to one on `localhost`, it creates the pool itself.
+
+When the process gets SIGINT or SIGTERM, `registry.start()` stops taking actors and returns once its actors stopped. Rivet stops them for the host, paced by the pool's eviction settings, and each actor then has the actor stop threshold, 30 seconds by default, to finish. Whatever supervises the process must allow the pool's `actor_eviction_delay` plus its `actor_eviction_period` plus that threshold, for example with Kubernetes `terminationGracePeriodSeconds`.
+
+### Health and metrics
+
+Rivet opens no port for health checks or metrics. Serve them from your own HTTP server, as [`examples/health.py`](examples/health.py) does:
+
+- `registry.health()` returns a `Response` with a JSON body of `status`, `runtime` and `version`. Its status is 200 when `status` is `ok`: the registry joined the engine and the engine's pings arrive. Otherwise it is 503, and `status` is `not_started` before `start()` or `serve()`, `starting` until the registry joined the engine, `engine_ping_stale` when the engine's pings stopped arriving, `shutting_down` after a signal or `shutdown()`, and `shut_down` once serving ended.
+- `registry.prometheus_metrics()` returns a `Response` with the process's metrics in the Prometheus text format, with its content type.
+
+Both are synchronous and safe to call from another thread than the one that serves.
+
 ## Not yet supported
 
 - Namespace forks, which copy a whole namespace.
@@ -832,4 +880,6 @@ A registry serves once, so each `serve` block needs a registry of its own. Like 
 - Streamed request bodies. Rivet buffers the body before `on_request` sees it.
 - In the client: the BARE encoding, reading the body of a `fetch` response as a stream, queues, the SSE transport, and typed clients.
 - Rivet's tagged values, such as `["$BigInt", "..."]`. They arrive as plain lists, in actors and in the client.
+- Serverless hosts. Rivet 3.1.4 disables serverless, so a host is always a node. See [Running in production](#running-in-production).
+- Connection settings in code. The environment variables are the only way to set the endpoint, the token, the namespace and the pool.
 - Windows.
