@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import urllib.parse
+from contextlib import ExitStack
 from typing import Any
 
 from gateway import PORT, TOKEN, query
@@ -21,11 +22,16 @@ class Connection:
         if params is not None:
             encoded = urllib.parse.quote(json.dumps(params), safe="")
             subprotocols.append(f"rivet_conn_params.{encoded}")
-        self._ws = connect(
-            f"ws://127.0.0.1:{PORT}/gateway/{actor}/connect?{query(key)}",
-            subprotocols=subprotocols,
-            proxy=None,
-            open_timeout=60,
+        # websockets wants its client entered as a context manager. The stack keeps it open
+        # until `close`.
+        self._open = ExitStack()
+        self._ws = self._open.enter_context(
+            connect(
+                f"ws://127.0.0.1:{PORT}/gateway/{actor}/connect?{query(key)}",
+                subprotocols=subprotocols,
+                proxy=None,
+                open_timeout=60,
+            )
         )
         self._last_id = 0
 
@@ -36,7 +42,7 @@ class Connection:
         self.close()
 
     def close(self) -> None:
-        self._ws.close()
+        self._open.close()
 
     def receive(self, timeout: float = 30) -> tuple[str, dict[str, Any]]:
         """The next message, as its tag and value: `Init`, `ActionResponse`, `Event` or
