@@ -39,3 +39,15 @@ def test_a_failing_on_migrate_fails_the_call_instead_of_hanging(host, key):
     status, body = call("broken", "ping", key)
     assert status != 200
     assert "code" in body
+
+
+def test_a_sql_error_is_500_internal_error_without_its_text(host, key):
+    status, body = call("notes", "select_from_missing_table", key)
+    assert (status, body["code"]) == (500, "internal_error")
+    assert "table_7f3a" not in str(body)
+
+
+def test_sql_with_two_statements_is_refused(host, key):
+    status, body = call("notes", "two_statements", key)
+    assert (status, body["code"]) == (500, "internal_error")
+    assert call("notes", "count", key, "anything") == (200, {"output": 0})

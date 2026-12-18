@@ -95,9 +95,11 @@ def test_wire_name_override():
 
 
 @pytest.mark.parametrize("name", ["missing", "helper", "__init__", "on_migrate"])
-def test_unknown_or_unmarked_action_is_not_found(name):
-    with pytest.raises(RivetError) as raised:
-        call(Counter, name)
+def test_unknown_or_unmarked_action_is_not_found(name, caplog):
+    with caplog.at_level(logging.ERROR, logger="rivetkit"):
+        with pytest.raises(RivetError) as raised:
+            call(Counter, name)
+    assert caplog.records == []
     assert (raised.value.group, raised.value.code) == ("actor", "action_not_found")
     assert raised.value.message == f"Action `{name}` was not found."
 
@@ -117,6 +119,19 @@ def test_plain_exception_fails_the_reply_and_logs_its_traceback(caplog):
             call(Counter, "explode")
     [record] = caplog.records
     assert record.exc_info is not None and record.exc_info[0] is ValueError
+
+
+def test_structured_error_other_than_user_error_logs_its_traceback(caplog):
+    class Broken(Actor):
+        @action
+        def query(self):
+            raise RivetError("core", "internal_error", "no such table: missing")
+
+    with caplog.at_level(logging.ERROR, logger="rivetkit"):
+        with pytest.raises(RivetError, match="no such table"):
+            call(Broken, "query")
+    [record] = caplog.records
+    assert record.exc_info is not None and record.exc_info[0] is RivetError
 
 
 def test_output_outside_the_value_model_fails(caplog):

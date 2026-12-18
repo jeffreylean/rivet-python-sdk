@@ -10,7 +10,7 @@ import logging
 from . import _codec, _protocol
 from .actor import Actor, ActorDefinition
 from .context import ActorContext
-from .errors import RivetError
+from .errors import RivetError, UserError
 
 log = logging.getLogger("rivetkit")
 
@@ -60,18 +60,22 @@ async def _serve(
 async def _run_action(
     definition: ActorDefinition, actor: Actor, event: _protocol.ActionEvent
 ) -> None:
+    attr = definition.actions.get(event.name)
+    if attr is None:
+        event.fail(
+            RivetError("actor", "action_not_found", f"Action `{event.name}` was not found.")
+        )
+        return
     try:
-        attr = definition.actions.get(event.name)
-        if attr is None:
-            raise RivetError("actor", "action_not_found", f"Action `{event.name}` was not found.")
         output = getattr(actor, attr)(*_codec.decode_args(event.args))
         if inspect.isawaitable(output):
             output = await output
         encoded = _codec.encode(output)
-    except RivetError as exc:
-        event.fail(exc)
     except Exception as exc:
-        log.exception("action %r of actor %r failed", event.name, definition.name)
+        # A `UserError` is sent to the client on purpose. Core may hide anything else behind
+        # `internal_error`, so the traceback has to be in this process's log.
+        if not isinstance(exc, UserError):
+            log.exception("action %r of actor %r failed", event.name, definition.name)
         event.fail(exc)
     else:
         event.reply(encoded)

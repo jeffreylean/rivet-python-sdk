@@ -51,6 +51,14 @@ class Notes(Actor):
         return result.one()["n"]
 
     @action
+    async def select_from_missing_table(self):
+        return list(await self.ctx.sql.execute("SELECT * FROM table_7f3a"))
+
+    @action
+    async def two_statements(self):
+        return list(await self.ctx.sql.execute("SELECT 1 AS a; SELECT 2 AS b"))
+
+    @action
     async def round_trip(self, blob_hex, number, text):
         await self.ctx.sql.execute(
             "INSERT INTO cells (b, n, f, t) VALUES (?, ?, ?, ?)",
