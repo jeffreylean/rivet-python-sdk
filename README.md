@@ -962,4 +962,4 @@ Rivet's `docs/general/content/tracing.mdx` describes them. Each action, each pla
 - Spans for SQL statements and for calls to other actors. Rivet's Node binding records both.
 - Spans of your own code joined to Rivet's traces.
 - Ray IDs in log lines.
-- Windows.
+- Platforms other than macOS on Apple silicon. Every build and test so far ran there. The CI workflow builds and tests on Linux, but it has not run yet. Nothing covers Windows or Intel Macs.
