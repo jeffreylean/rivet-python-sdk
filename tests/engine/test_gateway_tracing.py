@@ -1,5 +1,6 @@
 """Trace export against a real engine: the spans of actions reach an OTLP collector."""
 
+import contextlib
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -54,10 +55,10 @@ def collector():
     collector.server_close()
 
 
-@pytest.fixture(scope="module")
-def host(collector):
-    """The host, exporting to `collector`. The exporter sends what it queued every 10 seconds,
-    up from 5, so a span that arrives at once after a restart came from the flush at exit."""
+@contextlib.contextmanager
+def exporting(collector: Collector, every_ms: int):
+    """A started host that exports to `collector` and sends what it queued every `every_ms`
+    milliseconds. Stops the host at the end, unless the block already did."""
     endpoint = f"http://127.0.0.1:{collector.server_address[1]}/v1/traces"
     host = Host(
         HOST_SCRIPT,
@@ -65,12 +66,15 @@ def host(collector):
             "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": endpoint,
             "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/json",
             "OTEL_SERVICE_NAME": "rivetkit-python-test",
-            "OTEL_BSP_SCHEDULE_DELAY": "10000",
+            "OTEL_BSP_SCHEDULE_DELAY": str(every_ms),
         },
     )
     host.start()
-    yield host
-    host.stop()
+    try:
+        yield host
+    finally:
+        if host.process is not None:
+            host.stop()
 
 
 def output(response):
@@ -79,12 +83,15 @@ def output(response):
     return body["output"]
 
 
-def test_an_action_exports_a_span_named_actor_slash_action(host, collector, key):
-    assert output(call("traced", "first", key)) == "first"
-    eventually(lambda: "traced/first" in collector.span_names(), timeout=30)
+def test_an_action_exports_a_span_named_actor_slash_action(collector, key):
+    with exporting(collector, every_ms=1000):
+        assert output(call("traced", "first", key)) == "first"
+        eventually(lambda: "traced/first" in collector.span_names())
 
 
-def test_start_exports_the_queued_spans_before_the_host_exits(host, collector, key):
-    assert output(call("traced", "second", key)) == "second"
-    host.restart()
+def test_start_exports_the_queued_spans_before_the_host_exits(collector, key):
+    # An hour between exports, so the span can only arrive with the export at exit.
+    with exporting(collector, every_ms=3_600_000) as host:
+        assert output(call("traced", "second", key)) == "second"
+        host.stop()
     assert "traced/second" in collector.span_names()
