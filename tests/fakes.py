@@ -536,6 +536,8 @@ class FakeContext:
     name: str = "counter"
     key: tuple[str | float, ...] = ("key-1",)
     region: str = "local"
+    fork_chain: list[tuple[str, tuple[str | float, ...], int]] = field(default_factory=list)
+    """The native fork chain: `(actor_id, key, forked_at)` with times in Unix milliseconds."""
     sql: FakeDatabase = field(default_factory=FakeDatabase)
     schedule: FakeSchedule = field(default_factory=FakeSchedule)
     cron: FakeCron = field(default_factory=FakeCron)
@@ -590,6 +592,8 @@ class FakeStart:
     is_new: bool = True
     hibernated: list[str] = field(default_factory=list)
     """The ids of the connections whose WebSockets stayed open while the actor slept."""
+    fork: tuple[tuple[str, tuple[str | float, ...], int], bytes | None] | None = None
+    """The native fork start: `((actor_id, key, forked_at), input)`."""
     log: list[str] = field(default_factory=list)
     startup: Once = field(default_factory=Once)
 

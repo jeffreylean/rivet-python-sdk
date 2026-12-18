@@ -5,9 +5,10 @@ import logging
 
 import cbor2
 import pytest
-from fakes import FakeActionEvent, FakeCleanupEvent, FakeStart, running, serve
+from fakes import FakeActionEvent, FakeCleanupEvent, FakeStart, on_context, running, serve
 
-from rivetkit import Actor, ActorOptions, RivetError, UserError, action
+from rivetkit import Actor, ActorOptions, Fork, ForkLink, RivetError, UserError, action
+from rivetkit import _runtime
 from rivetkit._runtime import run_actor
 from rivetkit.actor import define_actor
 
@@ -147,6 +148,9 @@ def recorder(order):
         async def on_create(self, input):
             order.append(("on_create", input))
 
+        async def on_fork(self, fork):
+            order.append(("on_fork", fork))
+
         async def on_wake(self):
             order.append("on_wake")
 
@@ -155,6 +159,10 @@ def recorder(order):
             order.append("ping")
 
     return Room
+
+
+FORK = (("source-1", ("doc", 2.0), 1_700_000_000_250), cbor2.dumps({"title": "Copy"}))
+"""A native fork start: the source's ID and key, when it was forked and the CBOR input."""
 
 
 @pytest.mark.parametrize(
@@ -182,7 +190,68 @@ def test_an_existing_actor_skips_on_create():
     assert order == ["init", "on_migrate", "on_wake", "ready", "ping"]
 
 
-@pytest.mark.parametrize("hook", ["on_create", "on_wake"])
+@pytest.mark.parametrize("is_new", [True, False])
+@pytest.mark.parametrize(
+    "raw_input, decoded", [(cbor2.dumps({"title": "Copy"}), {"title": "Copy"}), (None, None)]
+)
+def test_a_fork_runs_on_fork_after_on_create_if_new_and_before_on_wake(is_new, raw_input, decoded):
+    order = []
+
+    async def main():
+        start = FakeStart(input=None, is_new=is_new, fork=(FORK[0], raw_input), log=order)
+        await serve(recorder(order), FakeActionEvent("ping"), start=start)
+
+    asyncio.run(main())
+    fork = Fork(actor_id="source-1", key=("doc", 2.0), forked_at=1_700_000_000.25, input=decoded)
+    created = [("on_create", None)] if is_new else []
+    assert order == ["init", "on_migrate", *created, ("on_fork", fork), "on_wake", "ready", "ping"]
+
+
+def test_an_actor_without_on_fork_starts_as_usual_on_a_fork():
+    async def main():
+        start = FakeStart(fork=FORK)
+        event = FakeActionEvent("add", 2)
+        await serve(Counter, event, start=start)
+        return start.log, await event.result()
+
+    assert asyncio.run(main()) == (["ready"], 2)
+
+
+def test_on_fork_past_its_limit_fails_the_start_with_callback_timed_out(monkeypatch):
+    # `docs/actors/limits.mdx` gives `onFork` 5 seconds.
+    assert _runtime.ON_FORK_TIMEOUT == 5.0
+    monkeypatch.setattr(_runtime, "ON_FORK_TIMEOUT", 0.01)
+
+    class Hangs(Actor):
+        async def on_fork(self, fork):
+            await asyncio.Event().wait()
+
+    async def main():
+        start = FakeStart(fork=FORK)
+        with pytest.raises(RivetError):
+            await asyncio.wait_for(run_actor(define_actor("hangs", Hangs), start), 5)
+        return start
+
+    start = asyncio.run(main())
+    assert start.log == ["fail"]
+    exc = start.startup.outcome[1]
+    assert (exc.group, exc.code) == ("actor", "callback_timed_out")
+    assert exc.metadata == {"callback_name": "on_fork", "duration_ms": 10}
+
+
+def test_fork_chain_is_the_forks_behind_the_actor_oldest_first():
+    async def body(ctx, native):
+        never_forked = ctx.fork_chain
+        native.fork_chain = [("first", ("doc", 1.0), 1_000), ("second", (), 2_500)]
+        return never_forked, ctx.fork_chain
+
+    assert on_context(body) == (
+        (),
+        (ForkLink("first", ("doc", 1.0), 1.0), ForkLink("second", (), 2.5)),
+    )
+
+
+@pytest.mark.parametrize("hook", ["on_create", "on_fork", "on_wake"])
 def test_a_failing_start_hook_fails_the_start_with_its_cause_and_is_logged(hook, caplog):
     async def broken(self, *args):
         raise RuntimeError(f"{hook} broke")
@@ -190,7 +259,7 @@ def test_a_failing_start_hook_fails_the_start_with_its_cause_and_is_logged(hook,
     cls = type("Broken", (Actor,), {hook: broken})
 
     async def main():
-        start = FakeStart()
+        start = FakeStart(fork=FORK)
         with pytest.raises(RuntimeError):
             await run_actor(define_actor("broken", cls), start)
         return start

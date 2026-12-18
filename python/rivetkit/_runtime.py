@@ -17,6 +17,7 @@ from .actor import Actor, ActorDefinition
 from .conn import Conn
 from .context import ActorContext, Invocation, invocation
 from .errors import RivetError, UserError, not_configured
+from .fork import fork_start
 from .http import Request, Response
 from .schedule import fire_info
 from .websocket import WebSocket
@@ -29,13 +30,16 @@ _T = TypeVar("_T")
 MIGRATION_TRANSACTION = "rivetkit-migration"
 MIGRATION_TRANSACTION_TIMEOUT = 300.0
 
+# `docs/actors/limits.mdx` in the Rivet checkout gives `onFork` 5 seconds on the native runtime.
+ON_FORK_TIMEOUT = 5.0
+
 
 async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) -> None:
     """Starts one actor and serves its events until core closes the channel.
 
-    `on_create` and `on_wake` have no time limit, as in the Rust SDK. `on_sleep` and
-    `on_destroy` run until core's shutdown deadline. `on_migrate`, actions and the connection
-    hooks have the limits of the definition's options.
+    `on_create` and `on_wake` have no time limit, as in the Rust SDK, and `on_fork` has
+    `ON_FORK_TIMEOUT`. `on_sleep` and `on_destroy` run until core's shutdown deadline.
+    `on_migrate`, actions and the connection hooks have the limits of the definition's options.
     """
     ctx = ActorContext(start.ctx)
     try:
@@ -51,6 +55,12 @@ async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) ->
                     )
             if start.is_new and _overrides(definition, "on_create"):
                 await _call(actor.on_create, _codec.decode_optional(start.input))
+            if start.fork is not None and _overrides(definition, "on_fork"):
+                await _within(
+                    ON_FORK_TIMEOUT,
+                    _call(actor.on_fork, fork_start(start.fork)),
+                    _callback_timed_out("on_fork", ON_FORK_TIMEOUT),
+                )
             if _overrides(definition, "on_wake"):
                 await _call(actor.on_wake)
         except Exception as exc:

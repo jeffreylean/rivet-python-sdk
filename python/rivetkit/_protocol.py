@@ -168,6 +168,14 @@ class Abortable(Protocol):
         ...
 
 
+ForkLink = tuple[str, tuple[Union[str, float], ...], int]
+"""`(actor_id, key, forked_at)` of one fork: the source actor and when the fork was made, in Unix
+milliseconds."""
+
+ForkStart = tuple[ForkLink, Union[bytes, None]]
+"""`(link, input)` of the fork whose hook runs in a start, with the CBOR-encoded fork input."""
+
+
 class WorkRegion(Protocol):
     def release(self) -> None:
         """Ends the work. Later calls do nothing."""
@@ -183,6 +191,10 @@ class ActorContext(Protocol):
     def key(self) -> tuple[str | float, ...]: ...
     @property
     def region(self) -> str: ...
+    @property
+    def fork_chain(self) -> list[ForkLink]:
+        """The forks behind the actor, oldest first; empty when it was never forked."""
+        ...
     @property
     def sql(self) -> Database: ...
     @property
@@ -456,6 +468,11 @@ class ActorStart(Protocol):
     @property
     def hibernated(self) -> list[str]:
         """The ids of the connections whose WebSockets stayed open while the actor slept."""
+        ...
+    @property
+    def fork(self) -> ForkStart | None:
+        """The fork whose hook runs in this start: at the first start of a fork that has not run
+        the hook. None otherwise."""
         ...
     def ready(self) -> None: ...
     def fail(self, exc: BaseException) -> None: ...

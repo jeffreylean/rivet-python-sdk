@@ -4,6 +4,7 @@ metadata lookup, against the in-memory engine of `fake_engine`."""
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from fake_engine import FakeEngine
@@ -486,6 +487,57 @@ def test_resolve_finds_an_actor_whose_key_another_datacenter_holds(engine):
         return await client.get_or_create("counter", "k").resolve()
 
     assert run(engine, body) == next(iter(engine.actors))
+
+
+# Forks
+
+
+def test_fork_sends_the_key_and_input_and_returns_a_handle_to_the_copy(engine):
+    async def body(client):
+        source = await client.create("counter", "doc-1")
+        await source.increment(5)
+        source_id = await source.resolve()
+        copy = await client.fork(
+            "counter", source_id, key=["doc", "2/b"], input={"title": "Copy"}, params={"u": 1}
+        )
+        return source_id, await copy.resolve(), await copy.whoami(), await copy.increment(1)
+
+    source_id, copy_id, whoami, count = run(engine, body)
+    [sent] = engine.sent(f"/actors/{source_id}/fork")
+    assert (sent.method, sent.query) == ("POST", {"namespace": "default"})
+    assert json.loads(sent.body) == {"key": "doc/2\\/b", "input": "oWV0aXRsZWRDb3B5"}
+    assert copy_id != source_id
+    assert (whoami["id"], whoami["key"], whoami["params"]) == (copy_id, ["doc", "2/b"], {"u": 1})
+    assert whoami["input"] == {"title": "Copy"}
+    # The copy starts from the source's count and counts on its own.
+    assert count == 6
+    assert engine.actors[source_id].data["count"] == 5
+
+
+def test_fork_without_a_key_or_input_sends_an_empty_body(engine):
+    async def body(client):
+        source_id = await (await client.create("counter", "doc-1")).resolve()
+        copy = await client.fork("counter", source_id)
+        return source_id, await copy.whoami()
+
+    source_id, whoami = run(engine, body)
+    [sent] = engine.sent(f"/actors/{source_id}/fork")
+    assert json.loads(sent.body) == {}
+    assert (whoami["key"], whoami["input"]) == ([], None)
+
+
+@pytest.mark.parametrize(
+    "source, key, code", [("taken", "doc-1", "duplicate_key"), ("missing", "doc-2", "not_found")]
+)
+def test_a_refused_fork_raises_the_error_it_carries(engine, source, key, code):
+    async def body(client):
+        source_id = await (await client.create("counter", "doc-1")).resolve()
+        with pytest.raises(RivetError) as caught:
+            await client.fork("counter", source_id if source == "taken" else "nobody", key=key)
+        return caught.value
+
+    error = run(engine, body)
+    assert (error.group, error.code) == ("actor", code)
 
 
 # Closing

@@ -1,6 +1,6 @@
 """A Rivet engine in memory, as the client's `Transport`: the metadata lookup, the control
-plane's `/actors`, the gateway's action route and its connect WebSocket, with actors whose
-actions are functions.
+plane's `/actors` and its fork route, the gateway's action route and its connect WebSocket, with
+actors whose actions are functions.
 
 It reads each request the way the engine does (`rvt-*` routing, both key forms, both input
 encodings, both wire encodings, the connection subprotocols), so a client test fails when the
@@ -116,6 +116,9 @@ class FakeEngine:
             return _json(200, self.metadata)
         if path == "/actors":
             return self._actors(request)
+        route = re.fullmatch(r"/actors/([^/]+)/fork", path)
+        if route and method == "POST":
+            return self._fork(request, unquote(route[1]))
         route = re.fullmatch(r"/gateway/([^/]+)/action/([^/]+)", path)
         if route and method == "POST":
             return self._action(request, unquote(route[1]), unquote(route[2]))
@@ -232,6 +235,31 @@ class FakeEngine:
             region=body.get("datacenter"),
         )
         return _json(200, {"actor": _actor_json(actor), "created": True})
+
+    def _fork(self, request: Request, source_id: str) -> Response:
+        """Copies the source's data into a new actor with the source's name, the body's key, or
+        none, and the fork input as its input, as the engine's fork route does."""
+        source = self.actors.get(source_id)
+        if source is None:
+            return _not_found()
+        assert request.body is not None
+        assert request.headers["content-type"] == "application/json"
+        body = json.loads(request.body)
+        namespace = request.query["namespace"]
+        key = _split_key(body["key"], "/") if "key" in body else ()
+        if "key" in body and self._find(namespace, source.name, key):
+            return _error(400, "actor", "duplicate_key", "Actor already exists with this key.")
+        raw = body.get("input")
+        fork = self._create(
+            namespace,
+            source.name,
+            key,
+            input=cbor2.loads(base64.b64decode(raw, validate=True)) if raw is not None else None,
+            pool=source.pool,
+            region=source.region,
+            data=dict(source.data),
+        )
+        return _json(200, {"actor": {**_actor_json(fork), "forked_from": source.actor_id}})
 
     def _action(self, request: Request, target: str, action: str) -> Response:
         encoding = request.headers.get("x-rivet-encoding", "json")

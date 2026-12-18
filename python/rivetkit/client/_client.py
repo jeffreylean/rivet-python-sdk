@@ -128,6 +128,26 @@ class Client:
         actor_id = await self._put_actor("POST", name, actor_key(key), input, region, pool_name)
         return ActorHandle(self, GetForId(name, actor_id), params)
 
+    async def fork(
+        self,
+        name: str,
+        actor_id: str,
+        *,
+        key: str | Sequence[str] | None = None,
+        input: Any = None,
+        params: Any = None,
+    ) -> ActorHandle:
+        """Forks actor `name` with ID `actor_id` into a new actor and returns a handle to it by
+        ID. The new actor starts with the source's SQLite database and runs `on_fork` with
+        `input`. `key` is its key, or None for a keyless actor. Each call makes a new actor; a
+        key that is taken raises `RivetError` with code `duplicate_key`."""
+        request = {} if key is None else {"key": control_plane_key(actor_key(key))}
+        settings = await self._settings()
+        forked = await self._write_actor(
+            "POST", settings, f"/actors/{quote(actor_id, safe='')}/fork", request, input
+        )
+        return ActorHandle(self, GetForId(name, forked), params)
+
     async def _settings(self) -> Settings:
         if self._resolved is None:
             async with self._lookup:
@@ -204,18 +224,33 @@ class Client:
     ) -> str:
         """Creates the actor through the control plane, or with `PUT` gets it if it exists, and
         returns its ID."""
-        request: dict[str, Any] = {"name": name, "key": control_plane_key(key)}
-        if input is not None:
-            # The control plane decodes standard base64, unlike the gateway's `rvt-input`.
-            request["input"] = base64.b64encode(_codec.encode(input)).decode()
         settings = await self._settings()
-        request["pool"] = pool_name or settings.pool_name
+        request = {
+            "name": name,
+            "key": control_plane_key(key),
+            "pool": pool_name or settings.pool_name,
+        }
         if region is not None:
             request["datacenter"] = region
+        return await self._write_actor(method, settings, "/actors", request, input)
+
+    async def _write_actor(
+        self,
+        method: Literal["PUT", "POST"],
+        settings: Settings,
+        path: str,
+        request: dict[str, Any],
+        input: Any,
+    ) -> str:
+        """Sends `request`, with `input` unless None, to the control plane's `path` as JSON and
+        returns the ID of the actor the answer names."""
+        if input is not None:
+            # The control plane decodes standard base64, unlike the gateway's `rvt-input`.
+            request = {**request, "input": base64.b64encode(_codec.encode(input)).decode()}
         response = await self._request(
             method,
             settings,
-            "/actors",
+            path,
             JSON,
             params=[("namespace", settings.namespace)],
             body=JSON.dumps(request),

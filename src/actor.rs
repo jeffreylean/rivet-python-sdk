@@ -5,7 +5,8 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyFloat, PyString, PyTuple};
 use rivet_error::RivetError;
 use rivetkit_core::{
-	ActorContext as CoreActorContext, ActorKeySegment, ActorWorkKind, ActorWorkRegion,
+	ActorContext as CoreActorContext, ActorForkStart, ActorKey, ActorKeySegment, ActorWorkKind,
+	ActorWorkRegion, ForkLink,
 };
 
 use crate::conn::Conn;
@@ -29,12 +30,13 @@ pub(crate) struct ActorStart {
 	/// The ids of the connections whose WebSockets stayed open while the actor slept.
 	#[pyo3(get)]
 	hibernated: Vec<String>,
+	fork: Option<ActorForkStart>,
 	startup: Arc<OnceReply<()>>,
 }
 
 impl ActorStart {
-	/// Takes the parts of a core start that Python uses. The deprecated state snapshot and fork
-	/// are not part of this SDK, nor is the deprecated state of a hibernated connection.
+	/// Takes the parts of a core start that Python uses. The deprecated state snapshot is not
+	/// part of this SDK, nor is the deprecated state of a hibernated connection.
 	pub(crate) fn new(
 		py: Python<'_>,
 		start: rivetkit_core::ActorStart,
@@ -51,6 +53,7 @@ impl ActorStart {
 				.iter()
 				.map(|(conn, _state)| conn.id().to_owned())
 				.collect(),
+			fork: start.fork,
 			startup,
 		})
 	}
@@ -62,6 +65,22 @@ impl ActorStart {
 	#[getter]
 	fn input<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyBytes>> {
 		self.input.as_deref().map(|input| PyBytes::new(py, input))
+	}
+
+	/// The fork whose hook runs in this start, as `(link, input)` with the CBOR-encoded fork
+	/// input, or None. Core names a fork only at its first start that has not run the hook.
+	#[getter]
+	fn fork<'py>(
+		&self,
+		py: Python<'py>,
+	) -> PyResult<Option<(Link<'py>, Option<Bound<'py, PyBytes>>)>> {
+		self.fork
+			.as_ref()
+			.map(|fork| {
+				let input = fork.input.as_deref().map(|input| PyBytes::new(py, input));
+				Ok((link(py, &fork.link)?, input))
+			})
+			.transpose()
 	}
 
 	fn ready(&self) -> PyResult<()> {
@@ -98,16 +117,17 @@ impl ActorContext {
 	/// The key segment values: `str` or `float`.
 	#[getter]
 	fn key<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
-		let segments = self
-			.inner
-			.key()
+		key(py, self.inner.key())
+	}
+
+	/// The forks behind the actor, oldest first; empty when it was never forked.
+	#[getter]
+	fn fork_chain<'py>(&self, py: Python<'py>) -> PyResult<Vec<Link<'py>>> {
+		self.inner
+			.fork_chain()
 			.iter()
-			.map(|segment| match segment {
-				ActorKeySegment::String(value) => PyString::new(py, value).into_any(),
-				ActorKeySegment::Number(value) => PyFloat::new(py, *value).into_any(),
-			})
-			.collect::<Vec<_>>();
-		PyTuple::new(py, segments)
+			.map(|fork| link(py, fork))
+			.collect()
 	}
 
 	#[getter]
@@ -222,6 +242,23 @@ impl ActorContext {
 		};
 		Ok(WorkRegion::begin(&self.inner, kind))
 	}
+}
+
+/// One fork as `(actor_id, key, forked_at)`: the source actor and when the fork was made, in Unix
+/// milliseconds.
+type Link<'py> = (String, Bound<'py, PyTuple>, i64);
+
+fn link<'py>(py: Python<'py>, fork: &ForkLink) -> PyResult<Link<'py>> {
+	Ok((fork.actor_id.clone(), key(py, &fork.key)?, fork.forked_at))
+}
+
+/// A key as a tuple of its segment values: `str` or `float`.
+fn key<'py>(py: Python<'py>, key: &ActorKey) -> PyResult<Bound<'py, PyTuple>> {
+	let segments = key.iter().map(|segment| match segment {
+		ActorKeySegment::String(value) => PyString::new(py, value).into_any(),
+		ActorKeySegment::Number(value) => PyFloat::new(py, *value).into_any(),
+	});
+	PyTuple::new(py, segments)
 }
 
 /// Work core counts as running until `release()`, or until Python drops the region: shutdown

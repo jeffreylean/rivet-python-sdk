@@ -14,6 +14,7 @@ from .abort import AbortSignal
 from .client import Client
 from .conn import Conn
 from .errors import not_configured
+from .fork import ForkLink, fork_link
 from .schedule import Cron, Schedule, ScheduledFireInfo
 from .sql import Sql
 
@@ -65,6 +66,13 @@ class ActorContext:
     @property
     def region(self) -> str:
         return self._native.region
+
+    @property
+    def fork_chain(self) -> tuple[ForkLink, ...]:
+        """The forks behind the actor, oldest first: the last is the actor this one was forked
+        from. Empty for an actor that was never forked. In `on_fork` it already ends with the
+        fork that runs it."""
+        return tuple(fork_link(link) for link in self._native.fork_chain)
 
     @property
     def aborted(self) -> bool:

@@ -14,6 +14,7 @@ from typing import Any, Callable, TypeVar, overload
 from . import _protocol
 from .conn import Conn
 from .context import ActorContext
+from .fork import Fork
 from .http import Request, Response
 from .websocket import WebSocket
 
@@ -39,6 +40,12 @@ class Actor:
     async def on_create(self, input: Any) -> None:
         """Runs on the first start only, after `on_migrate`. `input` is the decoded input the
         actor was created with, or None. Store what later starts need in SQL."""
+
+    async def on_fork(self, fork: Fork) -> None:
+        """Runs once, at the first start of a fork, after `on_migrate` and before `on_wake`.
+        `on_create` does not run for a fork. `fork` names the source actor and carries the fork
+        input. It has 5 seconds; a raise or a timeout fails the start, and it runs again on the
+        next start."""
 
     async def on_wake(self) -> None:
         """Runs on every start, last. Requests wait until it finishes."""

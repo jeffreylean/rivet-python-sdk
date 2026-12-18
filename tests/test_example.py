@@ -10,6 +10,7 @@ from pathlib import Path
 import cbor2
 import pytest
 from fakes import (
+    NOW_MS,
     FakeActionEvent,
     FakeBeforeConnectEvent,
     FakeConn,
@@ -52,6 +53,11 @@ def reminders():
 @pytest.fixture(scope="module")
 def echo():
     return example("echo.py", "Echo")
+
+
+@pytest.fixture(scope="module")
+def document():
+    return example("document.py", "Document")
 
 
 def test_the_counter_starts_from_its_create_input_and_counts_up(counter):
@@ -251,3 +257,33 @@ def test_echo_sends_each_websocket_message_back(echo):
         return event.socket.sent
 
     assert asyncio.run(main()) == ["hi", b"\x01"]
+
+
+@pytest.mark.parametrize(
+    "input, title", [({"title": "Copy of doc-1"}, "Copy of doc-1"), ({"title": 7}, "Untitled")]
+)
+def test_a_fork_of_the_document_keeps_its_body_and_takes_the_title_of_the_fork_input(
+    document, input, title
+):
+    async def main():
+        original = FakeStart()
+        written = FakeActionEvent("write", "First draft")
+        await serve(document, written, start=original)
+        await written.result()
+        # The fork starts on a copy of the original's database.
+        fork = FakeStart(is_new=False, fork=(("doc-1-id", ("doc-1",), NOW_MS), cbor2.dumps(input)))
+        fork.ctx.sql = original.ctx.sql
+        read = FakeActionEvent("read")
+        await serve(document, read, start=fork)
+        return await read.result()
+
+    assert asyncio.run(main()) == {"title": title, "body": "First draft", "forked_from": "doc-1-id"}
+
+
+def test_a_document_that_was_never_forked_reads_back_what_was_written(document):
+    async def main():
+        async with running(document) as start:
+            await start.events.push(FakeActionEvent("write", "First draft")).result()
+            return await start.events.push(FakeActionEvent("read")).result()
+
+    assert asyncio.run(main()) == {"title": "Untitled", "body": "First draft", "forked_from": None}

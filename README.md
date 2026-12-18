@@ -240,6 +240,50 @@ async def main():
 asyncio.run(main())
 ```
 
+### Document
+
+[`examples/document.py`](examples/document.py) defines a `Document` actor:
+
+- `on_migrate` creates the `document` table, with one row titled `Untitled`, on every start.
+- `write(body)` replaces the body. `read()` returns the title, the body and `forked_from`.
+- `on_fork` gives a fork the `title` of the fork input, and records in `forked_from` the ID of the document it was forked from.
+
+Start the host the same way as the counter:
+
+```sh
+RIVETKIT_ENGINE_AUTO_DOWNLOAD=1 RIVETKIT_STORAGE_PATH=/tmp/rivet-demo \
+	.venv/bin/python examples/document.py
+```
+
+This client writes a draft, forks the document and writes another draft to the fork:
+
+```python
+import asyncio
+
+from rivetkit.client import Client
+
+
+async def main():
+    async with Client("http://127.0.0.1:6420") as client:
+        original = client.get_or_create("document", ["doc-1"])
+        await original.write("First draft")
+        source_id = await original.resolve()
+        copy = await client.fork("document", source_id, input={"title": "Copy of doc-1"})
+        await copy.write("Second draft")
+        print(await original.read())
+        print(await copy.read())
+
+
+asyncio.run(main())
+```
+
+The fork starts with the original's body and its own title, and each document keeps its own writes:
+
+```text
+{'title': 'Untitled', 'body': 'First draft', 'forked_from': None}
+{'title': 'Copy of doc-1', 'body': 'Second draft', 'forked_from': '<ID of doc-1>'}
+```
+
 ## API reference
 
 ### Actors and actions
@@ -274,11 +318,12 @@ Hooks are async methods with empty defaults. You can override one with a sync or
 | --- | --- | --- |
 | `on_migrate(self)` | Every start, first, inside one SQL transaction. | `on_migrate_timeout` |
 | `on_create(self, input)` | The first start only, after `on_migrate`. `input` is the decoded create input, or `None`. | None |
+| `on_fork(self, fork)` | The first start of a fork, after `on_migrate`, in place of `on_create`. See [Forking](#forking). | 5 seconds |
 | `on_wake(self)` | Every start, last. Requests wait until it finishes. | None |
 | `on_sleep(self)` | When the actor starts to sleep. | The shutdown grace period |
 | `on_destroy(self)` | When an awake actor is destroyed. | The shutdown grace period |
 
-A hook that raises during a start fails the start, and the runtime logs the traceback. Callers then get HTTP 503. When `on_migrate` runs past its limit, it is cancelled and the start fails with group `actor`, code `callback_timed_out`. When the shutdown grace period ends, a running `on_sleep` or `on_destroy` is cancelled.
+A hook that raises during a start fails the start, and the runtime logs the traceback. Callers then get HTTP 503. When `on_migrate` or `on_fork` runs past its limit, it is cancelled and the start fails with group `actor`, code `callback_timed_out`. When the shutdown grace period ends, a running `on_sleep` or `on_destroy` is cancelled.
 
 The actor keeps serving while `on_sleep` or `on_destroy` runs. Actions on connections that are still open, `on_disconnect` for each connection that closes, and `ctx.sql` all work until the actor stops.
 
@@ -427,6 +472,7 @@ class Room(Actor):
 | `name` | The name the actor class is registered under. |
 | `key` | The key segments, as a tuple of `str` and `float`. |
 | `region` | The region the actor runs in. |
+| `fork_chain` | The forks behind the actor, oldest first. See [Forking](#forking). |
 | `sql` | The actor's SQLite database. |
 | `schedule` | Runs an action of the actor once, later. See [Schedules](#schedules). |
 | `cron` | Runs an action of the actor again and again. See [Cron jobs](#cron-jobs). |
@@ -620,6 +666,7 @@ A handle names one actor. Getting a handle sends no request; each call on it is 
 | `client.get_or_create(name, key, *, params=None, create_with_input=None, create_in_region=None, pool_name=None)` | The actor, created on the first call when there is none. `on_create` then gets `create_with_input`. |
 | `client.get_for_id(name, actor_id, *, params=None)` | The actor with this ID. |
 | `await client.create(name, key, *, params=None, input=None, region=None, pool_name=None)` | Creates the actor now and returns a handle by ID. Fails when the key is taken. |
+| `await client.fork(name, actor_id, *, key=None, input=None, params=None)` | Forks the actor with this ID into a new actor and returns a handle to it by ID. See [Forking](#forking). |
 | `await handle.action(name, *args)` | Calls an action and returns its output. `await handle.increment(5)` is the same as `await handle.action("increment", 5)`. |
 | `await handle.resolve()` | The actor ID. A `get_or_create` handle creates the actor when there is none. |
 | `handle.connect()` | Opens a connection. Call it inside a running event loop. |
@@ -684,6 +731,54 @@ class Teller(Actor):
 
 An error the other actor raises arrives as a `RivetError` or `UserError`. When the action does not catch a `UserError`, the original caller gets the same code, message and metadata.
 
+### Forking
+
+A fork is a new actor that starts with everything another actor had saved: its SQLite database, and with it the schedules and cron jobs that Rivet keeps there. The fork gets its own ID and key, starts at once, and then runs on its own. Writes to one actor never reach the other. Both actors run the copied schedules and cron jobs, unless the fork's `on_fork` cancels them.
+
+```python
+from rivetkit import Actor
+
+
+class Document(Actor):
+    async def on_fork(self, fork):
+        for event in await self.ctx.schedule.list():
+            await self.ctx.schedule.cancel(event.id)
+        await self.ctx.sql.execute("UPDATE document SET title = ?", fork.input["title"])
+```
+
+Fork an actor by its ID from a client:
+
+```python
+copy = await client.fork("document", source_id, key=["doc-2"], input={"title": "Copy"})
+```
+
+`await client.fork(name, actor_id, *, key=None, input=None, params=None)` returns a handle by ID to the new actor, which has the source's name. `key` takes what `create` takes. Leave it out for a keyless actor. `input` reaches `on_fork` as `fork.input`, and `params` are the connection params of the returned handle. An error from Rivet raises a `RivetError`. When the copy takes longer than 30 seconds, the call fails with code `fork_pending` and the new actor's ID in `metadata["actor_id"]`, and the copy goes on.
+
+An actor forks itself, or another actor, through its own client. To fork itself, pass its own name and ID:
+
+```python
+class Agent(Actor):
+    @action
+    async def branch(self, label):
+        copy = await self.ctx.client().fork(self.ctx.name, self.ctx.actor_id, input=label)
+        return await copy.resolve()
+```
+
+`on_fork(self, fork)` runs once, at the first start of a fork, after `on_migrate` and before `on_wake`. `on_create` does not run for a fork. `on_fork` has 5 seconds, Rivet's limit on the native runtime. When it raises or runs past its limit, the start fails, and `on_fork` runs again at the next start. Rivet keeps the SQL writes of `on_fork` only when the start succeeds. A class without `on_fork` starts as usual on a fork.
+
+A `Fork` has:
+
+| Field | Description |
+| --- | --- |
+| `actor_id` | The source actor's ID. |
+| `key` | The source actor's key, a tuple like `ctx.key`. |
+| `forked_at` | When the fork was made, in Unix seconds. |
+| `input` | The decoded `input` of the fork call, or `None`. It comes from the caller, so check it like any client input. |
+
+`self.ctx.fork_chain` lists the forks behind an actor, oldest first, as `ForkLink` objects with `actor_id`, `key` and `forked_at`. It is empty for an actor that was never forked, and its last link names the actor this one was forked from. In `on_fork` it already ends with the fork that runs the hook.
+
+A fork is not idempotent: each call makes a new actor. Give the fork a key when a retry must not make a second copy, because a key that is taken raises a `RivetError` with code `duplicate_key`. Rivet's `docs/actors/fork.mdx` describes the permissions a token needs and the limits, such as at most 16 forks behind one actor.
+
 ### Testing
 
 `rivetkit.testing.serve(registry)` serves a registry inside a test. It starts serving on the running event loop, waits until the registry joined the engine, and yields a `Client`. When the block ends, it closes the client, shuts the registry down and waits until it stopped.
@@ -710,6 +805,8 @@ A registry serves once, so each `serve` block needs a registry of its own. Like 
 
 ## Not yet supported
 
+- Namespace forks, which copy a whole namespace.
+- Retries of a refused fork. While an engine upgrade rolls out, or while Rivet moves the source actor, Rivet refuses forks with a hint to retry later. The TypeScript client retries them. `client.fork` raises the `RivetError`.
 - WebSockets that stay open while the actor sleeps, with Rivet engine 3.1.4. The option exists, but the engine closes every WebSocket when its actor sleeps. See [Hibernating WebSockets](#hibernating-websockets).
 - Streamed request bodies. Rivet buffers the body before `on_request` sees it.
 - In the client: the BARE encoding, reading the body of a `fetch` response as a stream, queues, the SSE transport, and typed clients.
