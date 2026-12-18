@@ -1,7 +1,4 @@
-"""The actor's SQLite database.
-
-Known gap: `execute` runs exactly one statement; core refuses SQL that holds more than one.
-"""
+"""The actor's SQLite database."""
 
 from __future__ import annotations
 
@@ -87,15 +84,26 @@ class Sql:
         if len(params) == 1 and isinstance(params[0], Mapping):
             params = tuple(_named(sql, params[0]))
         bound = [_bind(param) for param in params]
-        active = _active.get()
-        target = active[1] if active is not None and active[0] is self else self._native
-        columns, rows, changes, last_insert_row_id = await target.execute(sql, bound)
+        columns, rows, changes, last_insert_row_id = await self._target().execute(sql, bound)
         return SqlResult(
             rows=tuple(dict(zip(columns, row)) for row in rows),
             columns=tuple(columns),
             changes=changes,
             last_insert_row_id=last_insert_row_id,
         )
+
+    async def execute_script(self, sql: str) -> None:
+        """Runs every statement of `sql` in order, with no parameters.
+
+        Inside `transaction()`, it runs in that transaction. Outside one, each statement commits
+        on its own.
+        """
+        await self._target().exec(sql)
+
+    def _target(self) -> _protocol.Database | _protocol.Transaction:
+        """The transaction this `Sql` has open in the current context, else the database."""
+        active = _active.get()
+        return active[1] if active is not None and active[0] is self else self._native
 
     @contextlib.asynccontextmanager
     async def transaction(

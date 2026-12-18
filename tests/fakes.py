@@ -371,6 +371,10 @@ class FakeDatabase:
         self.log.append(("db", sql))
         return self.run(sql, params)
 
+    async def exec(self, sql: str) -> None:
+        self.log.append(("db", sql))
+        self.run_script(sql)
+
     async def begin(self, name: str | None, timeout_ms: int | None) -> FakeTransaction:
         self.log.append(("begin", name, timeout_ms))
         self.conn.execute("BEGIN")
@@ -383,6 +387,15 @@ class FakeDatabase:
         changes = max(cursor.rowcount, 0)
         return columns, rows, changes, cursor.lastrowid if changes else None
 
+    def run_script(self, sql: str) -> None:
+        # `executescript` commits an open transaction first, so this runs one statement at a time.
+        statement = ""
+        for piece in sql.split(";"):
+            statement += piece + ";"
+            if sqlite3.complete_statement(statement):
+                self.conn.execute(statement)
+                statement = ""
+
     def rows(self, sql: str) -> list[tuple[Any, ...]]:
         return self.conn.execute(sql).fetchall()
 
@@ -394,6 +407,10 @@ class FakeTransaction:
     async def execute(self, sql: str, params: list[Any]) -> Any:
         self.db.log.append(("tx", sql))
         return self.db.run(sql, params)
+
+    async def exec(self, sql: str) -> None:
+        self.db.log.append(("tx", sql))
+        self.db.run_script(sql)
 
     async def commit(self) -> None:
         if self.db.fail_next_commit:

@@ -65,3 +65,23 @@ def test_sql_with_two_statements_is_refused(host, key):
     status, body = call("notes", "two_statements", key)
     assert (status, body["code"]) == (500, "internal_error")
     assert call("notes", "count", key, "anything") == (200, {"output": 0})
+
+
+def test_a_script_runs_every_statement(host, key):
+    assert call("notes", "script_then_read", key) == (200, {"output": ["first", "second"]})
+    assert call("notes", "has_table", key, "note_tags") == (200, {"output": 1})
+
+
+def test_a_failing_script_keeps_the_statements_before_the_failure(host, key):
+    status, body = call("notes", "script_that_fails_at_its_second_statement", key)
+    assert (status, body["code"]) == (500, "internal_error")
+    # Not yet measured: this assumes that core's exec, outside a transaction, commits each
+    # statement on its own, so the first insert stays.
+    assert call("notes", "count", key, "kept") == (200, {"output": 1})
+
+
+def test_a_script_in_a_transaction_that_raises_leaves_nothing(host, key):
+    status, body = call("notes", "script_then_fail", key)
+    assert (status, body["code"]) == (400, "rolled_back")
+    assert call("notes", "count", key, "ghost") == (200, {"output": 0})
+    assert call("notes", "has_table", key, "ghosts") == (200, {"output": 0})

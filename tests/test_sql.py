@@ -152,6 +152,41 @@ def test_an_unsupported_value_in_a_mapping_is_rejected(bad):
         sent("SELECT :a", {"a": bad})
 
 
+SCRIPT = """
+    CREATE TABLE u (id INTEGER PRIMARY KEY, name TEXT);
+    INSERT INTO u (name) VALUES ('a;b');
+    INSERT INTO t (name) VALUES ('c');
+"""
+
+
+def test_execute_script_runs_every_statement_on_the_database_and_returns_none():
+    async def scenario(sql, db):
+        return await sql.execute_script(SCRIPT), db
+
+    result, db = with_table(scenario)
+    assert result is None
+    assert db.log == [("db", SCRIPT)]
+    assert db.rows("SELECT name FROM u") == [("a;b",)]
+    assert db.rows("SELECT name FROM t") == [("c",)]
+
+
+def test_execute_script_inside_a_transaction_runs_in_it_and_rolls_back_with_it():
+    class Boom(Exception):
+        pass
+
+    async def scenario(sql, db):
+        with pytest.raises(Boom):
+            async with sql.transaction():
+                await sql.execute_script(SCRIPT)
+                raise Boom
+        return db
+
+    db = with_table(scenario)
+    assert db.log[1:] == [("tx", SCRIPT), ("rollback",)]
+    assert db.rows("SELECT name FROM sqlite_master WHERE name = 'u'") == []
+    assert db.rows("SELECT * FROM t") == []
+
+
 def test_calls_inside_a_transaction_run_in_it_and_commit_on_exit():
     async def scenario(sql, db):
         await sql.execute("INSERT INTO t (name) VALUES ('before')")

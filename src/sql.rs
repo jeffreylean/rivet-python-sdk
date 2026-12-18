@@ -37,6 +37,14 @@ impl Database {
 		)
 	}
 
+	/// Runs every statement of `sql`, with no parameters. Resolves to None.
+	fn exec<'py>(&self, py: Python<'py>, sql: String) -> PyResult<Bound<'py, PyAny>> {
+		let db = self.inner.clone();
+		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+			db.exec(sql).await.map(drop).map_err(to_py_err)
+		})
+	}
+
 	/// Opens a transaction. `timeout_ms` defaults to core's 60 s.
 	#[pyo3(signature = (name=None, timeout_ms=None))]
 	fn begin<'py>(
@@ -75,6 +83,14 @@ impl Transaction {
 			params,
 			|params| async move { tx.execute(sql, params).await },
 		)
+	}
+
+	/// Runs every statement of `sql` inside the transaction, as `Database.exec` does.
+	fn exec<'py>(&self, py: Python<'py>, sql: String) -> PyResult<Bound<'py, PyAny>> {
+		let tx = self.inner.clone();
+		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+			tx.exec(sql).await.map(drop).map_err(to_py_err)
+		})
 	}
 
 	fn commit<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {

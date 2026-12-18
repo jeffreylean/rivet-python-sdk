@@ -93,6 +93,40 @@ class Notes(Actor):
         )
         return result.one()
 
+    @action
+    async def has_table(self, name):
+        result = await self.ctx.sql.execute(
+            "SELECT COUNT(*) AS n FROM sqlite_master WHERE name = ?", name
+        )
+        return result.one()["n"]
+
+    @action
+    async def script_then_read(self):
+        await self.ctx.sql.execute_script(
+            """
+            CREATE TABLE IF NOT EXISTS tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS note_tags (note INTEGER NOT NULL, tag INTEGER NOT NULL);
+            INSERT INTO tags (name) VALUES ('first'), ('second');
+            """
+        )
+        result = await self.ctx.sql.execute("SELECT name FROM tags ORDER BY id")
+        return [row["name"] for row in result]
+
+    @action
+    async def script_that_fails_at_its_second_statement(self):
+        await self.ctx.sql.execute_script(
+            "INSERT INTO notes (text) VALUES ('kept'); INSERT INTO table_7f3b VALUES (1);"
+        )
+
+    @action
+    async def script_then_fail(self):
+        async with self.ctx.sql.transaction():
+            await self.ctx.sql.execute_script(
+                "CREATE TABLE ghosts (id INTEGER PRIMARY KEY);"
+                "INSERT INTO notes (text) VALUES ('ghost');"
+            )
+            raise UserError("rolled back", code="rolled_back")
+
 
 class BrokenMigration(Actor):
     async def on_migrate(self):
