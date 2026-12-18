@@ -322,8 +322,17 @@ Hooks are async methods with empty defaults. You can override one with a sync or
 | `on_wake(self)` | Every start, last. Requests wait until it finishes. | None |
 | `on_sleep(self)` | When the actor starts to sleep. | The shutdown grace period |
 | `on_destroy(self)` | When an awake actor is destroyed. | The shutdown grace period |
+| `on_before_action_response(self, name, args, output)` | After each action returned, before its output is sent. Returns the output to send. | `action_timeout`, of its own |
 
 A hook that raises during a start fails the start, and the runtime logs the traceback. Callers then get HTTP 503. When `on_migrate` or `on_fork` runs past its limit, it is cancelled and the start fails with group `actor`, code `callback_timed_out`. When the shutdown grace period ends, a running `on_sleep` or `on_destroy` is cancelled.
+
+`on_before_action_response` runs for every run of an action: a client's call, and the runs of schedules and cron jobs. `args` is a tuple of the decoded arguments. What it returns is the output the client receives. `self.ctx.conn` and `self.ctx.scheduled_fire` are those of the action. An error it raises fails the action as an error from the action does, so a cron run records it as its error. Past its limit it fails with code `action_timed_out`. It does not run when the action raised.
+
+```python
+class Api(Actor):
+    def on_before_action_response(self, name, args, output):
+        return {"action": name, "data": output}
+```
 
 The actor keeps serving while `on_sleep` or `on_destroy` runs. Actions on connections that are still open, `on_disconnect` for each connection that closes, and `ctx.sql` all work until the actor stops.
 

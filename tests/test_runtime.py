@@ -5,7 +5,16 @@ import logging
 
 import cbor2
 import pytest
-from fakes import FakeActionEvent, FakeCleanupEvent, FakeStart, on_context, running, serve
+from fakes import (
+    FakeActionEvent,
+    FakeCleanupEvent,
+    FakeConn,
+    FakeFireInfo,
+    FakeStart,
+    on_context,
+    running,
+    serve,
+)
 
 from rivetkit import Actor, ActorOptions, Fork, ForkLink, RivetError, UserError, action
 from rivetkit import _runtime
@@ -618,3 +627,64 @@ def test_actions_read_aborted_and_ask_for_sleep_destroy_or_a_stop_with_an_error(
         return start.ctx.requests, await event.result()
 
     assert asyncio.run(main()) == (["sleep", "destroy", ("stop_with_error", "boom")], True)
+
+
+class Wrapped(Counter):
+    """A counter whose responses carry the action's name and arguments. `seen` records what
+    the hook saw: the name, the args, the output, `ctx.conn` and `ctx.scheduled_fire`."""
+
+    seen: list = []
+
+    async def on_before_action_response(self, name, args, output):
+        await asyncio.sleep(0)
+        conn, fire = self.ctx.conn, self.ctx.scheduled_fire
+        self.seen.append((name, args, output, conn and conn.id, fire and fire.id))
+        if name == "add" and args == (13,):
+            raise UserError("unlucky", code="unlucky")
+        return {"name": name, "args": list(args), "output": output}
+
+
+def test_on_before_action_response_replaces_the_output_and_sees_the_actions_invocation():
+    fire = FakeFireInfo("at", "s-1", None, 1_700_000_000_000, 1_700_000_000_002)
+    Wrapped.seen = []
+
+    async def main():
+        by_client = FakeActionEvent("add", 2, conn=FakeConn("c1"))
+        scheduled = FakeActionEvent("add", 3, scheduled_fire=fire)
+        async with running(Wrapped) as start:
+            first = await start.events.push(by_client).result()
+            second = await start.events.push(scheduled).result()
+        return first, second
+
+    first, second = asyncio.run(main())
+    assert first == {"name": "add", "args": [2], "output": 2}
+    assert second == {"name": "add", "args": [3], "output": 5}
+    assert Wrapped.seen == [("add", (2,), 2, "c1", None), ("add", (3,), 5, None, "s-1")]
+
+
+def test_an_error_from_on_before_action_response_fails_the_action():
+    with pytest.raises(UserError) as raised:
+        call(Wrapped, "add", 13)
+    assert raised.value.code == "unlucky"
+
+
+def test_on_before_action_response_does_not_run_after_an_action_that_raised():
+    Wrapped.seen = []
+    with pytest.raises(UserError):
+        call(Wrapped, "refuse", -1)
+    assert Wrapped.seen == []
+
+
+def test_on_before_action_response_past_action_timeout_fails_with_action_timed_out():
+    class Stuck(Counter):
+        async def on_before_action_response(self, name, args, output):
+            await asyncio.Event().wait()
+
+    async def main():
+        event = FakeActionEvent("add", 1)
+        await serve(Stuck, event, options=ActorOptions(action_timeout=0.01))
+        return event.outcome
+
+    kind, exc = asyncio.run(main())
+    assert kind == "fail"
+    assert (exc.group, exc.code) == ("actor", "action_timed_out")

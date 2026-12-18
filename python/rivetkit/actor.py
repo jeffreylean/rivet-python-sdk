@@ -75,6 +75,15 @@ class Actor:
         was called, or the actor is going to sleep or being destroyed. An error it raises is
         logged."""
 
+    async def on_before_action_response(
+        self, name: str, args: tuple[Any, ...], output: Any
+    ) -> Any:
+        """Runs after action `name` returned `output` for `args`, for every run of an action,
+        those of schedules and cron jobs included. What it returns is the output sent. It has
+        its own `action_timeout` limit, and an error it raises fails the action. `ctx.conn` and
+        `ctx.scheduled_fire` are those of the action. It does not run when the action raised."""
+        return output
+
     async def on_request(self, request: Request) -> Response:
         """Answers a plain HTTP request sent to `/gateway/{actor}/request/{path}`; `request.path`
         is `/{path}`. It must return a `Response`. The request is a connection of its own, so

@@ -136,16 +136,26 @@ class _Server:
             )
         )
         try:
-            output = await _within(
-                self.definition.options.action_timeout,
-                _call(getattr(self.actor, attr), *_codec.decode_args(event.args)),
-                RivetError("actor", "action_timed_out", "Action timed out"),
-            )
+            args = _codec.decode_args(event.args)
+            output = await self._within_action_timeout(_call(getattr(self.actor, attr), *args))
+            if _overrides(self.definition, "on_before_action_response"):
+                output = await self._within_action_timeout(
+                    _call(self.actor.on_before_action_response, event.name, tuple(args), output)
+                )
             encoded = _codec.encode(output)
         except Exception as exc:
             self._reject(event, exc, f"action {event.name!r}")
         else:
             event.reply(encoded)
+
+    async def _within_action_timeout(self, work: Awaitable[_T]) -> _T:
+        """Awaits `work` within `action_timeout`, as the Node adapter runs an action, then
+        `onBeforeActionResponse` on its own, and `onRequest`."""
+        return await _within(
+            self.definition.options.action_timeout,
+            work,
+            RivetError("actor", "action_timed_out", "Action timed out"),
+        )
 
     async def cleanup(self, event: _protocol.CleanupEvent) -> None:
         """Runs `on_sleep` or `on_destroy` and answers `event` with its outcome, as the Rust
@@ -257,12 +267,7 @@ class _Server:
         )
         invocation.set(Invocation(conn=conn))
         try:
-            # The Node adapter gives `onRequest` the action time limit and its error.
-            response = await _within(
-                self.definition.options.action_timeout,
-                _call(self.actor.on_request, request),
-                RivetError("actor", "action_timed_out", "Action timed out"),
-            )
+            response = await self._within_action_timeout(_call(self.actor.on_request, request))
             if not isinstance(response, Response):
                 raise TypeError(
                     f"{hook} must return a rivetkit.Response, not {type(response).__name__}"
