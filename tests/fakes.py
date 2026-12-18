@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import sqlite3
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
@@ -37,19 +38,24 @@ class Once:
 
 class FakeConn:
     """One connection. `sent` records each event sent to it as `(name, decoded args)`, and
-    `disconnects` the reason of each `disconnect` call."""
+    `disconnects` the reason of each `disconnect` call. With `start`, `disconnect` also removes
+    the connection from core's list and sends its disconnect event, as core does, unless it was
+    removed already."""
 
-    def __init__(self, id: str = "conn-1", params: Any = None) -> None:
+    def __init__(self, id: str = "conn-1", params: Any = None, *, start: Any = None) -> None:
         self.id = id
         self.params = _codec.encode(params)
         self.sent: list[tuple[str, Any]] = []
         self.disconnects: list[str | None] = []
+        self.start = start
 
     def send(self, name: str, args: bytes) -> None:
         self.sent.append((name, _codec.decode(args)))
 
     async def disconnect(self, reason: str | None) -> None:
         self.disconnects.append(reason)
+        if self.start is not None and self.start.ctx.connections.pop(self.id, None) is not None:
+            self.start.events.push(FakeDisconnectEvent(self))
 
 
 @dataclass(frozen=True)
@@ -149,6 +155,101 @@ class FakeDisconnectEvent(Once):
 
     def done(self) -> None:
         self.settle("done")
+
+
+class FakeWriter:
+    """The body of a streamed response. `chunks` records what was written and `ending` how it
+    ended: `("end",)` or `("error", message)`. Setting `left` is the client leaving."""
+
+    def __init__(self) -> None:
+        self.chunks: list[bytes] = []
+        self.ending: tuple[str, ...] | None = None
+        self.ended = asyncio.Event()
+        self.left = asyncio.Event()
+
+    async def write(self, chunk: bytes) -> bool:
+        if self.left.is_set():
+            return False
+        self.chunks.append(chunk)
+        return True
+
+    async def end(self) -> None:
+        self._finish("end")
+
+    async def error(self, message: str) -> None:
+        self._finish("error", message)
+
+    async def wait_closed(self) -> None:
+        await self.left.wait()
+
+    def _finish(self, *ending: str) -> None:
+        if self.ending is None and not self.left.is_set():
+            self.ending = ending
+            self.ended.set()
+
+
+class FakeRequestEvent(Once):
+    """A plain HTTP request to the actor that `start` runs. `connect` opens its connection as
+    core does: a preflight event, the connection in core's list, then an open event. The
+    outcome is `("reply", (status, headers, body))`, `("stream", (status, headers))` with the
+    body in `writer`, or `("fail", exc)`. Setting `abort` aborts the request."""
+
+    kind = "request"
+    _ids = itertools.count(1)
+
+    def __init__(
+        self,
+        start: FakeStart,
+        method: str = "GET",
+        url: str = "/",
+        headers: dict[str, str] | None = None,
+        body: bytes = b"",
+    ) -> None:
+        super().__init__()
+        self.start = start
+        self.method = method
+        self.url = url
+        self.headers = headers or {}
+        self.body = body
+        self.abort = asyncio.Event()
+        self.conn: FakeConn | None = None
+        self.writer: FakeWriter | None = None
+
+    @property
+    def aborted(self) -> bool:
+        return self.abort.is_set()
+
+    async def wait_aborted(self) -> None:
+        await self.abort.wait()
+
+    async def connect(self, params: bytes) -> FakeConn:
+        events, connections = self.start.events, self.start.ctx.connections
+        preflight = events.push(FakeBeforeConnectEvent(raw_params=params))
+        await preflight.answered()
+        if preflight.outcome[0] == "fail":
+            raise preflight.outcome[1]
+        conn = FakeConn(f"request-{next(self._ids)}", _codec.decode(params), start=self.start)
+        connections[conn.id] = conn
+        opened = events.push(FakeConnectEvent(conn))
+        await opened.answered()
+        if opened.outcome[0] == "fail":
+            del connections[conn.id]
+            raise opened.outcome[1]
+        self.conn = conn
+        return conn
+
+    def reply(self, status: int, headers: dict[str, str], body: bytes) -> None:
+        self.settle("reply", (status, headers, body))
+
+    def reply_stream(self, status: int, headers: dict[str, str]) -> FakeWriter:
+        self.settle("stream", (status, headers))
+        self.writer = FakeWriter()
+        return self.writer
+
+    def fail(self, exc: BaseException) -> None:
+        # The native event ignores a failure once it was answered.
+        if self.outcome is None:
+            self.settle("fail", exc)
 
 
 class FakeEvents:

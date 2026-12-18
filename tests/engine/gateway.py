@@ -102,6 +102,47 @@ def call(
         return error.code, json.loads(error.read())
 
 
+def request_url(actor: str, key: str, path: str = "/") -> str:
+    """The gateway URL of a plain request to the `on_request` of the actor with `key`. A query
+    in `path` goes beside the `rvt-*` query."""
+    separator = "&" if "?" in path else "?"
+    return f"{BASE_URL}/gateway/{actor}/request{path}{separator}{query(key)}"
+
+
+def open_request(
+    actor: str,
+    key: str,
+    path: str = "/",
+    *,
+    method: str = "GET",
+    headers: dict[str, str] | None = None,
+    body: bytes | None = None,
+    params: Any = None,
+) -> Any:
+    """Sends a plain request and returns the response unread, for a streamed body: a
+    `http.client.HTTPResponse` to close, or use in a `with` block. An error status raises
+    `urllib.error.HTTPError`, which is a response too."""
+    sent = {"x-rivet-token": TOKEN, **(headers or {})}
+    if params is not None:
+        sent["x-rivet-conn-params"] = json.dumps(params)
+    request = urllib.request.Request(
+        request_url(actor, key, path), data=body, headers=sent, method=method
+    )
+    return urllib.request.urlopen(request, timeout=60)
+
+
+def fetch(actor: str, key: str, path: str = "/", **kwargs: Any) -> tuple[int, dict[str, str], bytes]:
+    """Sends a plain request to the actor's `on_request`, with the options of `open_request`.
+    Returns the status, the headers with lowercase names, and the body."""
+    try:
+        response = open_request(actor, key, path, **kwargs)
+    except urllib.error.HTTPError as error:
+        response = error
+    with response:
+        headers = {name.lower(): value for name, value in response.headers.items()}
+        return response.status, headers, response.read()
+
+
 def eventually(check: Callable[[], Any], timeout: float = 30) -> Any:
     """Calls `check` until it returns a truthy value and returns that value. Fails after
     `timeout` seconds, for engine work that settles in the background."""

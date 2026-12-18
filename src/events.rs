@@ -1,18 +1,18 @@
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use rivetkit_core::error::ActorRuntime;
 use rivetkit_core::{
-	ActorContext as CoreActorContext, ActorEvent, ActorEvents as CoreActorEvents,
-	ActorHttpResponse, ActorWorkKind, ConnHandle, Reply, Response, ShutdownKind,
+	ActorContext as CoreActorContext, ActorEvent, ActorEvents as CoreActorEvents, ActorWorkKind,
+	ConnHandle, Reply, ShutdownKind,
 };
 use tokio::sync::Mutex;
 
 use crate::actor::WorkRegion;
 use crate::conn::Conn;
 use crate::error::to_core_error;
+use crate::http::RequestEvent;
 use crate::reply::OnceReply;
 use crate::schedule::ScheduledFireInfo;
 
@@ -58,6 +58,7 @@ enum PythonEvent {
 	Connect(ConnectEvent),
 	Disconnect(DisconnectEvent),
 	Subscribe(SubscribeEvent),
+	Request(RequestEvent),
 }
 
 /// The single place that decides which core events reach Python. Every other kind gets the
@@ -137,9 +138,9 @@ async fn route(ctx: &CoreActorContext, event: ActorEvent) -> Option<PythonEvent>
 			}));
 		}
 		ActorEvent::RunWake { reply, .. } => reply.send(Ok(())),
-		ActorEvent::HttpRequest { reply, .. } => reply.send(
-			Response::from_parts(404, HashMap::new(), Vec::new()).map(ActorHttpResponse::Buffered),
-		),
+		ActorEvent::HttpRequest { request, reply, .. } => {
+			return Some(PythonEvent::Request(RequestEvent::new(ctx, request, reply)));
+		}
 		ActorEvent::QueueSend { name, reply, .. } => reply.send(Err(ActorRuntime::NotFound {
 			resource: "queue handler".to_owned(),
 			id: name,

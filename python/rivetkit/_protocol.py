@@ -156,6 +156,16 @@ class Cron(Protocol):
     def list(self) -> Awaitable[list[CronJobInfo]]: ...
 
 
+class Abortable(Protocol):
+    """Work that can be told to stop: the actor, or one HTTP request."""
+
+    @property
+    def aborted(self) -> bool: ...
+    def wait_aborted(self) -> Awaitable[None]:
+        """Resolves once `aborted` becomes true, at once if it already is."""
+        ...
+
+
 class WorkRegion(Protocol):
     def release(self) -> None:
         """Ends the work. Later calls do nothing."""
@@ -306,6 +316,58 @@ class DisconnectEvent(Protocol):
     def done(self) -> None: ...
 
 
+class ResponseWriter(Protocol):
+    """The body of a streamed response."""
+
+    def write(self, chunk: bytes) -> Awaitable[bool]:
+        """Sends `chunk`, waiting while the client is behind. Resolves to False once the client
+        left, and then sends nothing."""
+        ...
+    def end(self) -> Awaitable[None]:
+        """Ends the body. Does nothing once the client left."""
+        ...
+    def error(self, message: str) -> Awaitable[None]:
+        """Fails the body with `message`. Does nothing once the client left."""
+        ...
+    def wait_closed(self) -> Awaitable[None]:
+        """Resolves once the client left."""
+        ...
+
+
+class RequestEvent(Protocol):
+    """A plain HTTP request. `aborted` becomes true when the client went away, when the actor
+    starts to shut down, and when the request is finished. Answer with `reply` or
+    `reply_stream` once; `fail` fails it unless it was answered."""
+
+    @property
+    def kind(self) -> Literal["request"]: ...
+    @property
+    def method(self) -> str: ...
+    @property
+    def url(self) -> str:
+        """The path after `/request` and the query, as core passes them."""
+        ...
+    @property
+    def headers(self) -> dict[str, str]:
+        """Lowercase names, one value each."""
+        ...
+    @property
+    def body(self) -> bytes: ...
+    @property
+    def aborted(self) -> bool: ...
+    def wait_aborted(self) -> Awaitable[None]: ...
+    def connect(self, params: bytes) -> Awaitable[Conn]:
+        """Opens a connection for the request with CBOR `params`: `on_before_connect` and then
+        `on_connect` run on their own events before it resolves. Raises the error a hook
+        refused with."""
+        ...
+    def reply(self, status: int, headers: dict[str, str], body: bytes) -> None: ...
+    def reply_stream(self, status: int, headers: dict[str, str]) -> ResponseWriter:
+        """Answers with the status and headers now; the body follows through the writer."""
+        ...
+    def fail(self, exc: BaseException) -> None: ...
+
+
 class SubscribeEvent(Protocol):
     """A connection asks for event `event_name`; `fail` refuses. Use `done` or `fail` once."""
 
@@ -320,7 +382,13 @@ class SubscribeEvent(Protocol):
 
 
 Event = Union[
-    ActionEvent, CleanupEvent, BeforeConnectEvent, ConnectEvent, DisconnectEvent, SubscribeEvent
+    ActionEvent,
+    CleanupEvent,
+    BeforeConnectEvent,
+    ConnectEvent,
+    DisconnectEvent,
+    SubscribeEvent,
+    RequestEvent,
 ]
 
 

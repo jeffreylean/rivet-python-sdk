@@ -1,9 +1,11 @@
 """Host Rivet actors in Python."""
 
+from .abort import AbortSignal
 from .actor import Actor, ActorOptions, action
 from .conn import Conn
-from .context import AbortSignal, ActorContext
+from .context import ActorContext
 from .errors import RivetError, UserError
+from .http import Request, Response
 from .registry import Registry
 from .schedule import CronFire, CronJobInfo, ScheduledEventInfo, ScheduledFireInfo
 from .sql import Sql, SqlResult
@@ -17,6 +19,8 @@ __all__ = [
     "CronFire",
     "CronJobInfo",
     "Registry",
+    "Request",
+    "Response",
     "RivetError",
     "ScheduledEventInfo",
     "ScheduledFireInfo",

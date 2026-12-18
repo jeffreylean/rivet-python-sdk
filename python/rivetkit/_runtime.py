@@ -5,16 +5,19 @@ from __future__ import annotations
 import asyncio
 import functools
 import inspect
+import json
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterable, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, TypeVar, Union
 
 from . import _codec, _protocol
+from .abort import AbortSignal
 from .actor import Actor, ActorDefinition
 from .conn import Conn
 from .context import ActorContext, Invocation, invocation
 from .errors import RivetError, UserError
+from .http import Request, Response
 from .schedule import fire_info
 
 log = logging.getLogger("rivetkit")
@@ -193,6 +196,103 @@ class _Server:
                 self._log_failure(hook, exc)
         event.done()
 
+    async def request(self, event: _protocol.RequestEvent) -> None:
+        """Runs `on_request` for a plain HTTP request, as the TypeScript runtime runs
+        `onRequest`: the request gets a connection, with params from the `x-rivet-conn-params`
+        header, which is disconnected once the response is complete. Without the hook, the
+        answer is 404 with an empty body."""
+        if not _overrides(self.definition, "on_request"):
+            event.reply(404, {}, b"")
+            return
+        try:
+            params = _codec.encode(_conn_params(event.headers))
+        except Exception as exc:
+            self._reject(event, exc, "reading x-rivet-conn-params")
+            return
+        try:
+            native_conn = await event.connect(params)
+        except Exception as exc:
+            # A refusing hook was logged where it ran.
+            event.fail(exc)
+            return
+        try:
+            await self._respond(event, Conn(native_conn))
+        finally:
+            try:
+                await native_conn.disconnect(None)
+            except Exception as exc:
+                self._log_failure("disconnecting a request", exc)
+
+    async def _respond(self, event: _protocol.RequestEvent, conn: Conn) -> None:
+        """Answers `event` with what `on_request` returns, and then streams the body if it is
+        not bytes."""
+        hook = "on_request"
+        request = Request(
+            event.method, event.url, event.headers, event.body, signal=AbortSignal(event)
+        )
+        invocation.set(Invocation(conn=conn))
+        try:
+            # The Node adapter gives `onRequest` the action time limit and its error.
+            response = await _within(
+                self.definition.options.action_timeout,
+                _call(self.actor.on_request, request),
+                RivetError("actor", "action_timed_out", "Action timed out"),
+            )
+            if not isinstance(response, Response):
+                raise TypeError(
+                    f"{hook} must return a rivetkit.Response, not {type(response).__name__}"
+                )
+            headers = dict(response.headers)
+            if isinstance(response.body, bytes):
+                event.reply(response.status, headers, response.body)
+                return
+            writer = event.reply_stream(response.status, headers)
+        except Exception as exc:
+            self._reject(event, exc, hook)
+            return
+        await self._stream(writer, response.body)
+
+    async def _stream(
+        self, writer: _protocol.ResponseWriter, body: AsyncIterable[bytes | str]
+    ) -> None:
+        """Pumps `body` into `writer` until it ends or the client leaves, which stops it at
+        once, even while it waits for its next chunk."""
+        pump = asyncio.ensure_future(self._pump(writer, body))
+        left = asyncio.ensure_future(writer.wait_closed())
+        try:
+            await asyncio.wait((pump, left), return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            left.cancel()
+            if not pump.done():
+                pump.cancel()
+                await asyncio.wait((pump,))
+
+    async def _pump(
+        self, writer: _protocol.ResponseWriter, body: AsyncIterable[bytes | str]
+    ) -> None:
+        """Writes each chunk of `body`, then ends the stream. Closes `body` however it stops,
+        so a generator's `finally` runs. A failing body fails the stream and is logged."""
+        chunks = aiter(body)
+        try:
+            try:
+                async for chunk in chunks:
+                    if isinstance(chunk, str):
+                        chunk = chunk.encode()
+                    elif not isinstance(chunk, (bytes, bytearray, memoryview)):
+                        raise TypeError(
+                            f"a streamed body yields bytes or str, not {type(chunk).__name__}"
+                        )
+                    if not await writer.write(bytes(chunk)):
+                        return
+            finally:
+                close = getattr(chunks, "aclose", None)
+                if close is not None:
+                    await close()
+            await writer.end()
+        except Exception as exc:
+            self._log_failure("the streamed body of on_request", exc)
+            await writer.error("the actor's response body failed")
+
     async def _guard(self, event: _Guarded, hook: str, limit: float, *args: Any) -> None:
         """Runs `hook` with `args` within `limit`: the event is done when the hook returns, and
         fails with what it raises."""
@@ -206,7 +306,7 @@ class _Server:
                 return
         event.done()
 
-    def _reject(self, event: _Guarded | _protocol.ActionEvent, exc: Exception, what: str) -> None:
+    def _reject(self, event: _Rejectable, exc: Exception, what: str) -> None:
         """Fails `event` with `exc`. A `UserError` is meant for the client. Core may hide
         anything else behind `internal_error`, so its traceback has to be in this process's
         log."""
@@ -225,6 +325,7 @@ class _Server:
 
 
 _Guarded = Union[_protocol.BeforeConnectEvent, _protocol.ConnectEvent, _protocol.SubscribeEvent]
+_Rejectable = Union[_Guarded, _protocol.ActionEvent, _protocol.RequestEvent]
 
 
 @dataclass(frozen=True)
@@ -257,6 +358,7 @@ _HANDLERS: dict[str, _Handler] = {
     "connect": _Handler(_Server.connect, _stopping),
     "disconnect": _Handler(_Server.disconnect, _done),
     "subscribe": _Handler(_Server.subscribe, _stopping),
+    "request": _Handler(_Server.request, _stopping),
 }
 
 
@@ -276,6 +378,14 @@ def _on_done(
 def _cancel_all(tasks: set[asyncio.Task[None]]) -> None:
     for task in list(tasks):
         task.cancel()
+
+
+def _conn_params(headers: dict[str, str]) -> Any:
+    """The connection params a plain request carries as JSON in `x-rivet-conn-params`, or None.
+    Raises `ValueError` for a header that is not JSON, which fails the request as it does in
+    core's action route and the TypeScript runtime."""
+    raw = headers.get("x-rivet-conn-params")
+    return None if raw is None else json.loads(raw)
 
 
 def _overrides(definition: ActorDefinition, hook: str) -> bool:

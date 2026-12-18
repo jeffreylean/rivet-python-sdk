@@ -10,6 +10,7 @@ from types import MappingProxyType
 from typing import Any, Literal, TypeVar
 
 from . import _codec, _protocol
+from .abort import AbortSignal
 from .client import Client
 from .conn import Conn
 from .errors import RivetError
@@ -31,23 +32,6 @@ class Invocation:
 
 invocation: ContextVar[Invocation] = ContextVar("rivetkit_invocation", default=Invocation())
 """The runtime sets it inside each action task, so actions running at once each see their own."""
-
-
-class AbortSignal:
-    """Fires when the actor starts to shut down, before `on_sleep` or `on_destroy` runs.
-    Available as `self.ctx.abort_signal`."""
-
-    def __init__(self, native: _protocol.ActorContext) -> None:
-        self._native = native
-
-    @property
-    def aborted(self) -> bool:
-        """True once the actor started to shut down."""
-        return self._native.aborted
-
-    async def wait(self) -> None:
-        """Returns once the actor started to shut down, at once if it already has."""
-        await self._native.wait_aborted()
 
 
 class ActorContext:

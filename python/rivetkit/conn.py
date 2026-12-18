@@ -9,7 +9,8 @@ from . import _codec, _protocol
 
 
 class Conn:
-    """A client connected to the actor, over a WebSocket or for one HTTP action call.
+    """A client connected to the actor: over a WebSocket, or for one HTTP action call or plain
+    request.
 
     Two `Conn` objects for the same connection are equal. To keep data per connection, use a
     dict keyed by `id`: Rivet 3 has no connection state.

@@ -14,6 +14,7 @@ from typing import Any, Callable, TypeVar, overload
 from . import _protocol
 from .conn import Conn
 from .context import ActorContext
+from .http import Request, Response
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 _ACTION_MARK = "__rivetkit_action__"
@@ -50,8 +51,8 @@ class Actor:
         runs out."""
 
     async def on_before_connect(self, params: Any) -> None:
-        """Runs when a client connects, over a WebSocket or for one HTTP action call. `params`
-        is the decoded params the client sent, or None. Raise to reject the connection. The
+        """Runs when a client connects: over a WebSocket, or for one HTTP action call or plain
+        request. `params` is the decoded params the client sent, or None. Raise to reject the connection. The
         connection is not in `ctx.conns` yet."""
 
     async def on_connect(self, conn: Conn) -> None:
@@ -65,6 +66,13 @@ class Actor:
         """Runs when a connection closes for any reason: the client left, `conn.disconnect()`
         was called, or the actor is going to sleep or being destroyed. An error it raises is
         logged."""
+
+    async def on_request(self, request: Request) -> Response:
+        """Answers a plain HTTP request sent to `/gateway/{actor}/request/{path}`; `request.path`
+        is `/{path}`. It must return a `Response`. The request is a connection of its own, so
+        the connection hooks run around it and `ctx.conn` is set inside. It has the
+        `action_timeout` limit; a streamed body has none. Without this hook, requests get 404."""
+        raise NotImplementedError
 
 
 @overload
