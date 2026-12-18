@@ -52,7 +52,8 @@ impl Registry {
 	}
 
 	/// Registers `entry`, an async callable that receives each `ActorStart` of actor `name`.
-	/// The options are in milliseconds; an option left out keeps core's default.
+	/// The time options are in milliseconds; an option left out keeps core's default.
+	/// `can_hibernate_websocket` lets a WebSocket stay open while the actor sleeps.
 	// Python passes each option as a keyword argument, so each is a parameter here.
 	#[allow(clippy::too_many_arguments)]
 	#[pyo3(signature = (
@@ -65,6 +66,7 @@ impl Registry {
 		action_timeout_ms=None,
 		on_before_connect_timeout_ms=None,
 		on_connect_timeout_ms=None,
+		can_hibernate_websocket=false,
 	))]
 	fn register(
 		&mut self,
@@ -76,6 +78,7 @@ impl Registry {
 		action_timeout_ms: Option<u32>,
 		on_before_connect_timeout_ms: Option<u32>,
 		on_connect_timeout_ms: Option<u32>,
+		can_hibernate_websocket: bool,
 	) -> PyResult<()> {
 		let registry = self.inner.as_mut().ok_or_else(already_serving)?;
 		let locals = self.locals.clone();
@@ -89,6 +92,7 @@ impl Registry {
 			action_timeout_ms,
 			on_before_connect_timeout_ms,
 			on_connect_timeout_ms,
+			can_hibernate_websocket: Some(can_hibernate_websocket),
 			..ActorConfigInput::default()
 		});
 		let factory = ActorFactory::new_with_manual_startup_ready(config, move |mut start| {

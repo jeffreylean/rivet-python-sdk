@@ -118,6 +118,13 @@ def test_options_must_be_finite_numbers_greater_than_zero(option, value, error):
         ActorOptions(**{option: value})
 
 
+@pytest.mark.parametrize("value", [None, 1, "yes"])
+def test_can_hibernate_websocket_must_be_a_bool(value):
+    assert ActorOptions().can_hibernate_websocket is False
+    with pytest.raises(TypeError, match="can_hibernate_websocket"):
+        ActorOptions(can_hibernate_websocket=value)
+
+
 @pytest.mark.parametrize("option", LIMITS)
 def test_options_with_a_limit_of_their_own_cannot_be_none(option):
     with pytest.raises(TypeError, match=option):
@@ -150,6 +157,7 @@ def test_register_hands_core_the_options_in_milliseconds(monkeypatch):
             action_timeout=90,
             on_before_connect_timeout=0.25,
             on_connect_timeout=7,
+            can_hibernate_websocket=True,
         ),
     )
     assert registered == {
@@ -161,6 +169,7 @@ def test_register_hands_core_the_options_in_milliseconds(monkeypatch):
             "action_timeout_ms": 60_000,
             "on_before_connect_timeout_ms": 5_000,
             "on_connect_timeout_ms": 5_000,
+            "can_hibernate_websocket": False,
         },
         "tuned": {
             "sleep_timeout_ms": 1_000,
@@ -169,6 +178,7 @@ def test_register_hands_core_the_options_in_milliseconds(monkeypatch):
             "action_timeout_ms": 90_000,
             "on_before_connect_timeout_ms": 250,
             "on_connect_timeout_ms": 7_000,
+            "can_hibernate_websocket": True,
         },
     }
 
@@ -181,6 +191,7 @@ def test_the_native_registry_accepts_every_option():
         action_timeout=4,
         on_before_connect_timeout=5,
         on_connect_timeout=4_294_967.295,
+        can_hibernate_websocket=True,
     )
     Registry().register("actor", Fine, options=options)
 

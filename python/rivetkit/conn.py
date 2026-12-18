@@ -23,6 +23,12 @@ class Conn:
     def id(self) -> str:
         return self._native.id
 
+    @property
+    def hibernatable(self) -> bool:
+        """True when the connection's WebSocket stays open while the actor sleeps. See
+        `ActorOptions.can_hibernate_websocket`."""
+        return self._native.hibernatable
+
     @functools.cached_property
     def params(self) -> Any:
         """The decoded params the client connected with, or None when it sent none."""

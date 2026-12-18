@@ -58,7 +58,9 @@ async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) ->
             start.fail(exc)
             raise
         start.ready()
-        await _Server(definition, actor, start.ctx).serve(start.events)
+        await _Server(definition, actor, start.ctx, frozenset(start.hibernated)).serve(
+            start.events
+        )
     finally:
         await ctx._close()
 
@@ -67,11 +69,17 @@ class _Server:
     """The receive loop of one actor start, and the handler of each event kind."""
 
     def __init__(
-        self, definition: ActorDefinition, actor: Actor, native: _protocol.ActorContext
+        self,
+        definition: ActorDefinition,
+        actor: Actor,
+        native: _protocol.ActorContext,
+        restored: frozenset[str],
     ) -> None:
         self.definition = definition
         self.actor = actor
         self.native = native
+        self.restored = restored
+        """The ids of the connections whose WebSockets stayed open while the actor slept."""
         self.sockets: dict[str, WebSocket] = {}
         """The open plain WebSocket of each connection that has one, by connection id."""
 
@@ -312,7 +320,7 @@ class _Server:
         socket = WebSocket(
             event.socket,
             Request(event.method, _websocket_path(event.url), event.headers),
-            restored=False,
+            restored=conn.id in self.restored,
             busy=functools.partial(self.native.begin_work, "websocket"),
         )
         try:
@@ -331,7 +339,7 @@ class _Server:
                 await socket.close()
         finally:
             # A handler cancelled at shutdown leaves the socket as it is: core closes it, or
-            # keeps it open across sleep.
+            # keeps it open across sleep and reopens it at the next start.
             self.sockets.pop(conn.id, None)
             socket._release()
 

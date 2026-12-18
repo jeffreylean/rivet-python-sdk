@@ -42,9 +42,12 @@ class FakeConn:
     the connection from core's list and sends its disconnect event, as core does, unless it was
     removed already."""
 
-    def __init__(self, id: str = "conn-1", params: Any = None, *, start: Any = None) -> None:
+    def __init__(
+        self, id: str = "conn-1", params: Any = None, *, start: Any = None, hibernatable=False
+    ) -> None:
         self.id = id
         self.params = _codec.encode(params)
+        self.hibernatable = hibernatable
         self.sent: list[tuple[str, Any]] = []
         self.disconnects: list[str | None] = []
         self.start = start
@@ -304,17 +307,23 @@ class FakeNativeWebSocket:
 
 class FakeWebSocketEvent(Once):
     """A plain WebSocket to the actor that `start` runs, once core opened its connection, which
-    is in core's list. `client_close` closes the socket from the client's side, and core then
-    disconnects the connection. The outcome is `("done", None)` or `("fail", exc)`."""
+    is in core's list. With `conn`, the socket of that connection, which core restored after
+    sleep. `client_close` closes the socket from the client's side, and core then disconnects
+    the connection. The outcome is `("done", None)` or `("fail", exc)`."""
 
     kind = "websocket"
     _ids = itertools.count(1)
 
     def __init__(
-        self, start: FakeStart, url: str = "/websocket", headers: dict[str, str] | None = None
+        self,
+        start: FakeStart,
+        url: str = "/websocket",
+        headers: dict[str, str] | None = None,
+        *,
+        conn: FakeConn | None = None,
     ) -> None:
         super().__init__()
-        self.conn = FakeConn(f"websocket-{next(self._ids)}", start=start)
+        self.conn = conn or FakeConn(f"websocket-{next(self._ids)}", start=start)
         start.ctx.connections[self.conn.id] = self.conn
         self.method = "GET"
         self.url = url
@@ -579,6 +588,8 @@ class FakeStart:
     events: FakeEvents = field(default_factory=FakeEvents)
     input: bytes | None = None
     is_new: bool = True
+    hibernated: list[str] = field(default_factory=list)
+    """The ids of the connections whose WebSockets stayed open while the actor slept."""
     log: list[str] = field(default_factory=list)
     startup: Once = field(default_factory=Once)
 

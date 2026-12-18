@@ -7,14 +7,22 @@ import asyncio
 import logging
 
 import pytest
-from fakes import FakeDisconnectEvent, FakeStart, FakeWebSocketEvent, running, until
+from fakes import (
+    FakeConn,
+    FakeDisconnectEvent,
+    FakeStart,
+    FakeWebSocketEvent,
+    running,
+    until,
+)
 
 from rivetkit import Actor, RivetError, UserError, WebSocketClosed
 
 
-async def open_socket(start, url="/websocket", headers=None):
-    """Opens a plain WebSocket to the actor `start` runs, and waits until it is answered."""
-    event = start.events.push(FakeWebSocketEvent(start, url, headers))
+async def open_socket(start, url="/websocket", headers=None, *, conn=None):
+    """Opens a plain WebSocket to the actor `start` runs, or reopens the socket of `conn`, and
+    waits until it is answered."""
+    event = start.events.push(FakeWebSocketEvent(start, url, headers, conn=conn))
     await event.answered()
     return event
 
@@ -282,7 +290,27 @@ def test_the_handler_holds_the_actor_awake_except_while_it_waits():
     assert {region.kind for region in start.ctx.regions} == {"websocket"}
 
 
-def test_a_handler_still_running_at_the_end_is_cancelled_and_leaves_the_socket_open():
+def test_a_socket_of_a_connection_that_slept_is_restored():
+    seen = []
+
+    class Looker(Actor):
+        def on_websocket(self, websocket):
+            seen.append((self.ctx.conn.id, websocket.restored, self.ctx.conn.hibernatable))
+
+    async def main():
+        start = FakeStart(hibernated=["kept"])
+        kept = FakeConn("kept", start=start, hibernatable=True)
+        async with running(Looker, start=start):
+            for conn in (kept, None):
+                event = await open_socket(start, conn=conn)
+                await until(lambda: event.socket.closes)
+        return event.conn.id
+
+    fresh = asyncio.run(main())
+    assert seen == [("kept", True, True), (fresh, False, False)]
+
+
+def test_a_handler_still_running_at_the_end_is_cancelled_and_leaves_the_socket_open(caplog):
     stopped = []
 
     class Waiter(Actor):
@@ -300,7 +328,10 @@ def test_a_handler_still_running_at_the_end_is_cancelled_and_leaves_the_socket_o
             await asyncio.sleep(0.01)
         return event, start
 
-    event, start = asyncio.run(main())
+    with caplog.at_level(logging.INFO, logger="rivetkit"):
+        event, start = asyncio.run(main())
     assert stopped == [True]
     assert event.socket.closes == []
     assert all(region.releases for region in start.ctx.regions)
+    # A socket kept open across sleep leaves its handler waiting, so nothing is logged.
+    assert caplog.records == []

@@ -26,12 +26,15 @@ pub(crate) struct ActorStart {
 	is_new: bool,
 	#[pyo3(get)]
 	events: Py<ActorEvents>,
+	/// The ids of the connections whose WebSockets stayed open while the actor slept.
+	#[pyo3(get)]
+	hibernated: Vec<String>,
 	startup: Arc<OnceReply<()>>,
 }
 
 impl ActorStart {
-	/// Takes the parts of a core start that Python uses. The deprecated state snapshot,
-	/// hibernated connections and fork are not part of this SDK.
+	/// Takes the parts of a core start that Python uses. The deprecated state snapshot and fork
+	/// are not part of this SDK, nor is the deprecated state of a hibernated connection.
 	pub(crate) fn new(
 		py: Python<'_>,
 		start: rivetkit_core::ActorStart,
@@ -43,6 +46,11 @@ impl ActorStart {
 			input: start.input,
 			is_new: start.is_new,
 			events: Py::new(py, events)?,
+			hibernated: start
+				.hibernated
+				.iter()
+				.map(|(conn, _state)| conn.id().to_owned())
+				.collect(),
 			startup,
 		})
 	}

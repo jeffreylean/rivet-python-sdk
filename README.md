@@ -303,6 +303,7 @@ Inside an action, `self.ctx.conn` is the `Conn` that called it. `self.ctx.conns`
 | --- | --- |
 | `id` | The connection ID. A WebSocket client gets it as `connectionId` in `Init`. |
 | `params` | The decoded params the client connected with, or `None`. |
+| `hibernatable` | `True` when the connection's WebSocket stays open while the actor sleeps. See [Hibernating WebSockets](#hibernating-websockets). |
 | `send(event, *args)` | Sends `event` to this connection only. |
 | `await disconnect(reason=None)` | Closes the connection. A WebSocket client gets `reason` as the close reason, and `on_disconnect` runs. A plain WebSocket closes with code 1000 and an empty reason. |
 
@@ -373,7 +374,7 @@ A `WebSocket` has:
 | Member | Description |
 | --- | --- |
 | `request` | The `Request` that opened the socket. `path` is the path after `/websocket`, and `signal` is `None`. |
-| `restored` | `True` when the socket outlived the actor's sleep and `on_websocket` runs again. |
+| `restored` | `True` when the socket outlived the actor's sleep and `on_websocket` runs again. See [Hibernating WebSockets](#hibernating-websockets). |
 | `await send(data)` | Sends a text message for a `str` and a binary one for `bytes`. Does nothing once the socket closed. |
 | `await recv()` | The next message, `str` or `bytes`. Raises `WebSocketClosed`, with `code` and `reason`, once the socket closed. |
 | `async for message in websocket` | Reads messages until the socket closes, then ends. |
@@ -385,6 +386,27 @@ When `on_websocket` returns, the runtime closes the socket with code 1000 if it 
 Each socket is a connection of its own. The params come from the subprotocol `rivet_conn_params.{url-encoded JSON}`. The connection hooks run before `on_websocket`, and `self.ctx.conn` is set inside it. When the connection closes, the socket closes with code 1000: when the actor goes to sleep or is destroyed, or when `conn.disconnect()` is called. `conn.send` and `ctx.broadcast` do not reach a plain WebSocket. Send to it with `websocket.send`.
 
 The handler keeps the actor awake while it works, but not while it waits in `recv`. Messages wait for `recv`, so none is lost while the handler is busy.
+
+### Hibernating WebSockets
+
+With `ActorOptions(can_hibernate_websocket=True)`, WebSockets stay open while the actor sleeps. Rivet calls this feature beta.
+
+- Both kinds stay open: the connections of `handle.connect()` and plain WebSockets. A message from the client wakes the sleeping actor.
+- The actor goes to sleep when `ctx.sleep()` asks it to, or when its host shuts down. It does not sleep from idleness while a connection is open. Rivet's docs say that a hibernatable WebSocket does not count, but rivetkit-core counts every open connection.
+- At sleep, `on_disconnect` does not run for these connections. A plain WebSocket's handler that waits in `recv` is cancelled, and nothing is logged.
+- When the actor wakes, `ctx.conns` holds the same connections with the same IDs, and `conn.hibernatable` is `True`. `on_before_connect` and `on_connect` do not run again.
+- `on_websocket` runs again for each plain WebSocket, with `websocket.restored` set to `True`. `websocket.request` is the request that first opened the socket.
+
+The actor instance does not survive sleep, so keep per-connection data in SQLite, keyed by `conn.id`, not in a dict. A connection that closes while the actor sleeps gets no `on_disconnect`. As Rivet's docs advise, delete its rows in `on_wake`:
+
+```python
+class Room(Actor):
+    async def on_wake(self):
+        rows = await self.ctx.sql.execute("SELECT conn_id FROM members")
+        for row in rows:
+            if row["conn_id"] not in self.ctx.conns:
+                await self.ctx.sql.execute("DELETE FROM members WHERE conn_id = ?", row["conn_id"])
+```
 
 ### Context
 
@@ -533,7 +555,7 @@ class Ticker(Actor):
 
 ### Options
 
-Pass `ActorOptions` when you register an actor. Every value is in seconds and must be a finite number greater than zero.
+Pass `ActorOptions` when you register an actor. Every duration is in seconds and must be a finite number greater than zero.
 
 ```python
 from rivetkit import ActorOptions
@@ -549,6 +571,7 @@ registry.register("room", Room, options=ActorOptions(sleep_timeout=300, action_t
 | `action_timeout` | 60 | Time limit for one action. |
 | `on_before_connect_timeout` | 5 | Time limit for `on_before_connect` and for `on_subscribe`. |
 | `on_connect_timeout` | 5 | Time limit for `on_connect` and for `on_disconnect`, except an `on_disconnect` at sleep or destroy. Rivet also gives a WebSocket this long to connect, both connection hooks included. |
+| `can_hibernate_websocket` | `False` | Keeps WebSockets open while the actor sleeps. See [Hibernating WebSockets](#hibernating-websockets). |
 
 ### Registry
 
@@ -678,7 +701,6 @@ A registry serves once, so each `serve` block needs a registry of its own. Like 
 
 ## Not yet supported
 
-- Hibernating WebSockets. When an actor sleeps, it closes its connections, and clients reconnect to wake it.
 - Streamed request bodies. Rivet buffers the body before `on_request` sees it.
 - In the client: the BARE encoding, reading the body of a `fetch` response as a stream, queues, the SSE transport, and typed clients.
 - Named SQL bindings, such as `:name` and `$name`.

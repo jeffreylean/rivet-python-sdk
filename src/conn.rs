@@ -23,6 +23,12 @@ impl Conn {
 		self.inner.id()
 	}
 
+	/// Whether the connection's WebSocket stays open while the actor sleeps.
+	#[getter]
+	fn hibernatable(&self) -> bool {
+		self.inner.is_hibernatable()
+	}
+
 	/// The CBOR-encoded params the client connected with; CBOR null when it sent none.
 	#[getter]
 	fn params<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {

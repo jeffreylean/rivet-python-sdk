@@ -107,7 +107,8 @@ def action(fn: Any = None, /, *, name: str | None = None) -> Any:
 
 @dataclass(frozen=True, kw_only=True)
 class ActorOptions:
-    """Per-actor options, in seconds. Each one must be a finite number greater than zero."""
+    """Per-actor options. Each duration is in seconds and must be a finite number greater than
+    zero."""
 
     sleep_timeout: float | None = None
     """Idle time before the actor starts to sleep. None keeps Rivet's default, 30 s."""
@@ -124,9 +125,19 @@ class ActorOptions:
     """Time limit for `on_connect` and `on_disconnect`. An `on_disconnect` for a connection
     closed by sleep or destroy has no limit and runs until the actor stops. Rivet also gives a
     WebSocket this long to connect, both hooks included."""
+    can_hibernate_websocket: bool = False
+    """Keeps WebSockets open while the actor sleeps: a message wakes the actor, and a plain
+    WebSocket's `on_websocket` runs again with `restored` set. Rivet calls this beta."""
 
     def __post_init__(self) -> None:
+        if not isinstance(self.can_hibernate_websocket, bool):
+            raise TypeError(
+                "can_hibernate_websocket must be a bool, not "
+                f"{type(self.can_hibernate_websocket).__name__}"
+            )
         for option in dataclasses.fields(self):
+            if option.name == "can_hibernate_websocket":
+                continue
             value = getattr(self, option.name)
             if value is None and option.default is None:
                 continue
