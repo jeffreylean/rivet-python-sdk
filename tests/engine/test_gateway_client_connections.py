@@ -124,7 +124,8 @@ def test_after_the_actor_sleeps_the_connection_comes_back_and_still_delivers(hos
             )
             second_id = await conn.whoami()
             await room.say("after sleep")
-            return first_id, second_id, statuses, await received(events)
+            # A copy, because leaving the block disconnects and adds one more status.
+            return first_id, second_id, list(statuses), await received(events)
 
     first_id, second_id, statuses, event = run(body)
     assert second_id != first_id
