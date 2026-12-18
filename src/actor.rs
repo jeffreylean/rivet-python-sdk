@@ -1,0 +1,103 @@
+use std::sync::Arc;
+
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyFloat, PyString, PyTuple};
+use rivet_error::RivetError;
+use rivetkit_core::{ActorContext as CoreActorContext, ActorKeySegment};
+
+use crate::error::to_core_error;
+use crate::events::ActorEvents;
+use crate::reply::OnceReply;
+
+/// One actor start, handed to the Python entry. Python signals `ready()` after its startup
+/// preamble, or `fail(exc)` with the cause.
+#[pyclass(frozen, name = "ActorStart", module = "rivetkit._native")]
+pub(crate) struct ActorStart {
+	#[pyo3(get)]
+	ctx: Py<ActorContext>,
+	input: Option<Vec<u8>>,
+	#[pyo3(get)]
+	is_new: bool,
+	#[pyo3(get)]
+	events: Py<ActorEvents>,
+	startup: Arc<OnceReply<()>>,
+}
+
+impl ActorStart {
+	/// Takes the parts of a core start that Python uses. The deprecated state snapshot,
+	/// hibernated connections and fork are not part of this SDK.
+	pub(crate) fn new(
+		py: Python<'_>,
+		start: rivetkit_core::ActorStart,
+		startup: Arc<OnceReply<()>>,
+	) -> PyResult<Self> {
+		let events = ActorEvents::new(start.ctx.clone(), start.events);
+		Ok(Self {
+			ctx: Py::new(py, ActorContext { inner: start.ctx })?,
+			input: start.input,
+			is_new: start.is_new,
+			events: Py::new(py, events)?,
+			startup,
+		})
+	}
+}
+
+#[pymethods]
+impl ActorStart {
+	/// The CBOR-encoded input the actor was created with, if any.
+	#[getter]
+	fn input<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyBytes>> {
+		self.input.as_deref().map(|input| PyBytes::new(py, input))
+	}
+
+	fn ready(&self) -> PyResult<()> {
+		self.startup.send(Ok(()))
+	}
+
+	fn fail(&self, exc: &Bound<'_, PyAny>) -> PyResult<()> {
+		self.startup.send(Err(start_error(&to_core_error(exc))))
+	}
+}
+
+/// The start error core receives: the structured cause, as `run_actor` sends it.
+pub(crate) fn start_error(error: &anyhow::Error) -> anyhow::Error {
+	anyhow::Error::new(RivetError::extract(error))
+}
+
+#[pyclass(frozen, name = "ActorContext", module = "rivetkit._native")]
+pub(crate) struct ActorContext {
+	inner: CoreActorContext,
+}
+
+#[pymethods]
+impl ActorContext {
+	#[getter]
+	fn actor_id(&self) -> &str {
+		self.inner.actor_id()
+	}
+
+	#[getter]
+	fn name(&self) -> &str {
+		self.inner.name()
+	}
+
+	/// The key segment values: `str` or `float`.
+	#[getter]
+	fn key<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
+		let segments = self
+			.inner
+			.key()
+			.iter()
+			.map(|segment| match segment {
+				ActorKeySegment::String(value) => PyString::new(py, value).into_any(),
+				ActorKeySegment::Number(value) => PyFloat::new(py, *value).into_any(),
+			})
+			.collect::<Vec<_>>();
+		PyTuple::new(py, segments)
+	}
+
+	#[getter]
+	fn region(&self) -> &str {
+		self.inner.region()
+	}
+}

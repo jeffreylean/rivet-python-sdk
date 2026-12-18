@@ -1,13 +1,25 @@
 //! Native half of the Python SDK. It converts types and forwards calls to
 //! `rivetkit-core`; the receive loop and every SDK behavior live in Python.
 
+mod actor;
+mod error;
+mod events;
+mod registry;
+mod reply;
+
 use pyo3::prelude::*;
 
 #[pymodule]
-fn _native(_m: &Bound<'_, PyModule>) -> PyResult<()> {
+fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	let _ = tracing_subscriber::fmt()
 		.with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
 		.with_writer(std::io::stderr)
 		.try_init();
+	m.add_class::<registry::Registry>()?;
+	m.add_class::<actor::ActorStart>()?;
+	m.add_class::<actor::ActorContext>()?;
+	m.add_class::<events::ActorEvents>()?;
+	m.add_class::<events::ActionEvent>()?;
+	m.add_class::<events::CleanupEvent>()?;
 	Ok(())
 }
