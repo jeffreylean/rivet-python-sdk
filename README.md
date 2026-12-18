@@ -497,7 +497,7 @@ class Room(Actor):
 | `broadcast(event, *args)` | Sends `event` to every connection subscribed to it. |
 | `sleep()` | Asks Rivet to put the actor to sleep. `on_sleep` runs, and the next request wakes the actor. |
 | `destroy()` | Asks Rivet to destroy the actor. `on_destroy` runs, then Rivet deletes the actor and its database. A later `getOrCreate` call creates a new, empty actor. |
-| `stop_with_error(message)` | Stops the actor with an error. Rivet records `message` as a crash, `on_sleep` runs, and the actor goes to sleep. The next request wakes it. The call comes from Rivet's Rust SDK; the TypeScript SDK has none. |
+| `stop_with_error(message)` | Stops the actor with an error. Rivet gets `message` as the error of the stop, `on_sleep` runs, and the actor goes to sleep. The next request wakes it. The action that makes the call still answers its caller. The actor record that Rivet engine 3.1.4 serves shows that the actor sleeps and does not show `message`. The call comes from Rivet's Rust SDK; the TypeScript SDK has none. |
 | `client()` | A `Client` of the engine the actor runs on. See [Calling other actors](#calling-other-actors). |
 
 ### SQL
@@ -642,7 +642,7 @@ registry.register("room", Room, options=ActorOptions(sleep_timeout=300, action_t
 | `name` | `None` | The name Rivet's dashboard shows for the actor. Without it, the dashboard shows the name the actor is registered under. |
 | `icon` | `None` | The icon Rivet's dashboard shows for the actor: an emoji, such as `"💬"`, or a [FontAwesome](https://fontawesome.com/search) icon name without the `fa` prefix, such as `"comments"`. |
 
-`name` and `icon` must be strings that are not empty. Rivet's inspector, which the dashboard opens for an actor, lists its actions by the names clients call.
+`name` and `icon` must be strings that are not empty. The host sends both to Rivet when it connects. Rivet engine 3.1.4 keeps the name the actor is registered under and drops `name` and `icon`: its `GET /actors/names` lists each actor name with empty metadata. Rivet's inspector, which the dashboard opens for an actor, lists its actions by the names clients call.
 
 ### Registry
 
@@ -770,6 +770,8 @@ copy = await client.fork("document", source_id, key=["doc-2"], input={"title": "
 
 `await client.fork(name, actor_id, *, key=None, input=None, params=None)` returns a handle by ID to the new actor, which has the source's name. `key` takes what `create` takes. Leave it out for a keyless actor. `input` reaches `on_fork` as `fork.input`, and `params` are the connection params of the returned handle. An error from Rivet raises a `RivetError`. When the copy takes longer than 30 seconds, the call fails with code `fork_pending` and the new actor's ID in `metadata["actor_id"]`, and the copy goes on.
 
+The source must have started at least once. `create`, and `resolve()` on a `get_or_create` handle, make an actor without starting it. Rivet refuses to fork such an actor with code `fork_failed` and makes nothing. Call an action on the source first.
+
 An actor forks itself, or another actor, through its own client. To fork itself, pass its own name and ID:
 
 ```python
@@ -780,7 +782,7 @@ class Agent(Actor):
         return await copy.resolve()
 ```
 
-`on_fork(self, fork)` runs once, at the first start of a fork, after `on_migrate` and before `on_wake`. `on_create` does not run for a fork. `on_fork` has 5 seconds, Rivet's limit on the native runtime. When it raises or runs past its limit, the start fails, and `on_fork` runs again at the next start. Rivet keeps the SQL writes of `on_fork` only when the start succeeds. A class without `on_fork` starts as usual on a fork.
+`on_fork(self, fork)` runs once, at the first start of a fork, after `on_migrate` and before `on_wake`. `on_create` does not run for a fork. `on_fork` has 5 seconds, Rivet's limit on the native runtime. When it raises or runs past its limit, the start fails, and `on_fork` runs again at the next start. `client.fork` does not wait for that first start, so it returns a handle all the same. A call that waits on the failing start fails with group `guard`, code `actor_stopped_while_waiting`, and the next call starts the fork again. Rivet keeps the SQL writes of `on_fork` only when the start succeeds. A class without `on_fork` starts as usual on a fork.
 
 A `Fork` has:
 
@@ -823,6 +825,7 @@ A registry serves once, so each `serve` block needs a registry of its own. Like 
 
 - Namespace forks, which copy a whole namespace.
 - Retries of a refused fork. While an engine upgrade rolls out, or while Rivet moves the source actor, Rivet refuses forks with a hint to retry later. The TypeScript client retries them. `client.fork` raises the `RivetError`.
+- A display name and an icon in Rivet engine 3.1.4. `ActorOptions` takes `name` and `icon`, but that engine drops them. See [Options](#options).
 - WebSockets that stay open while the actor sleeps, with Rivet engine 3.1.4. The option exists, but the engine closes every WebSocket when its actor sleeps. See [Hibernating WebSockets](#hibernating-websockets).
 - Streamed request bodies. Rivet buffers the body before `on_request` sees it.
 - In the client: the BARE encoding, reading the body of a `fetch` response as a stream, queues, the SSE transport, and typed clients.

@@ -35,6 +35,14 @@ def served(actor_id, action, *args):
         return None
 
 
+async def started(client, key):
+    """The ID of a document that has started. `resolve()` alone creates the actor without
+    starting it, and the engine refuses to fork an actor that never started."""
+    source = client.get_or_create("document", [key])
+    await source.notes()
+    return await source.resolve()
+
+
 def test_a_fork_starts_with_the_sources_rows_runs_on_fork_and_then_diverges(host, key):
     async def body(client):
         source = client.get_or_create("document", [key])
@@ -61,7 +69,7 @@ def test_a_fork_starts_with_the_sources_rows_runs_on_fork_and_then_diverges(host
 
 def test_on_fork_runs_once_even_after_the_fork_sleeps_and_wakes(host, key):
     async def body(client):
-        source_id = await client.get_or_create("document", [key]).resolve()
+        source_id = await started(client, key)
         return await (await client.fork("document", source_id, key=[key, "copy"])).resolve()
 
     copy_id = run(body)
@@ -89,7 +97,7 @@ def test_a_fork_without_a_key_is_reached_through_its_handle(host, key):
 
 def test_a_fork_to_a_key_that_is_taken_raises_duplicate_key(host, key):
     async def body(client):
-        source_id = await client.get_or_create("document", [key]).resolve()
+        source_id = await started(client, key)
         with pytest.raises(RivetError) as caught:
             await client.fork("document", source_id, key=[key])
         return caught.value
@@ -97,9 +105,28 @@ def test_a_fork_to_a_key_that_is_taken_raises_duplicate_key(host, key):
     assert run(body).code == "duplicate_key"
 
 
+@pytest.mark.parametrize("made_by", ["create", "get_or_create"])
+def test_a_fork_of_an_actor_that_never_started_raises_fork_failed(host, key, made_by):
+    async def body(client):
+        if made_by == "create":
+            source = await client.create("document", [key])
+        else:
+            source = client.get_or_create("document", [key])
+        source_id = await source.resolve()
+        with pytest.raises(RivetError) as caught:
+            await client.fork("document", source_id, key=[key, "copy"])
+        with pytest.raises(RivetError) as missing:
+            await client.get("document", [key, "copy"]).resolve()
+        return caught.value, missing.value
+
+    refused, missing = run(body)
+    assert (refused.group, refused.code) == ("actor", "fork_failed")
+    assert (missing.group, missing.code) == ("actor", "not_found")
+
+
 def test_fork_chain_lists_each_fork_behind_the_actor_oldest_first(host, key):
     async def body(client):
-        source_id = await client.get_or_create("document", [key]).resolve()
+        source_id = await started(client, key)
         copy = await client.fork("document", source_id, key=[key, "1"])
         copy_id = await copy.resolve()
         again = await client.fork("document", copy_id, key=[key, "2"])
@@ -149,7 +176,7 @@ def test_an_actor_forks_itself_through_ctx_client(host, key):
 
 def test_an_on_fork_that_raises_runs_again_at_the_next_start(host, key):
     async def body(client):
-        source_id = await client.get_or_create("document", [key]).resolve()
+        source_id = await started(client, key)
         copy = await client.fork(
             "document", source_id, key=[key, "retry"], input={"fail_once": True}
         )

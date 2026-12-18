@@ -113,8 +113,8 @@ class ActorContext:
         self._native.destroy()
 
     def stop_with_error(self, message: str) -> None:
-        """Stops the actor with an error: Rivet records `message` as a crash, `on_sleep` runs
-        and the actor goes to sleep. The next request wakes it."""
+        """Stops the actor with an error: Rivet gets `message` as the error of the stop,
+        `on_sleep` runs and the actor goes to sleep. The next request wakes it."""
         self._native.stop_with_error(message)
 
     def keep_awake(self, awaitable: Awaitable[_T]) -> asyncio.Future[_T]:

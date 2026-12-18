@@ -186,7 +186,8 @@ class ActorOptions:
     a plain WebSocket's `on_websocket` runs again with `restored` set. Rivet calls this beta,
     and Rivet engine 3.1.4 closes the sockets all the same; see README.md."""
     name: str | None = _option(None, _text)
-    """The actor's name in Rivet's dashboard. None shows the name it is registered under."""
+    """The actor's name in Rivet's dashboard. None shows the name it is registered under.
+    Rivet engine 3.1.4 drops `name` and `icon`; see README.md."""
     icon: str | None = _option(None, _text)
     """The actor's icon in Rivet's dashboard: an emoji, or a FontAwesome icon name without the
     `fa` prefix, such as `"comments"`. None shows the default actor icon."""

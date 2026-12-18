@@ -140,7 +140,8 @@ class Client:
         """Forks actor `name` with ID `actor_id` into a new actor and returns a handle to it by
         ID. The new actor starts with the source's SQLite database and runs `on_fork` with
         `input`. `key` is its key, or None for a keyless actor. Each call makes a new actor; a
-        key that is taken raises `RivetError` with code `duplicate_key`."""
+        key that is taken raises `RivetError` with code `duplicate_key`, and a source that never
+        started raises one with code `fork_failed`."""
         request = {} if key is None else {"key": control_plane_key(actor_key(key))}
         settings = await self._settings()
         forked = await self._write_actor(
