@@ -5,8 +5,9 @@ import functools
 import signal
 
 from . import _native
+from ._protocol import milliseconds
 from ._runtime import run_actor
-from .actor import Actor, ActorDefinition, define_actor
+from .actor import Actor, ActorDefinition, ActorOptions, define_actor
 
 
 class Registry:
@@ -16,12 +17,22 @@ class Registry:
         self._native = _native.Registry()
         self._definitions: dict[str, ActorDefinition] = {}
 
-    def register(self, name: str, cls: type[Actor]) -> None:
-        """Hosts actor class `cls` under `name`. Fails at once if the class is invalid."""
+    def register(
+        self, name: str, cls: type[Actor], options: ActorOptions = ActorOptions()
+    ) -> None:
+        """Hosts actor class `cls` under `name` with `options`. Fails at once if the class or
+        the options are invalid."""
         if name in self._definitions:
             raise ValueError(f"actor {name!r} is already registered")
-        definition = define_actor(name, cls)
-        self._native.register(name, functools.partial(run_actor, definition))
+        definition = define_actor(name, cls, options)
+        self._native.register(
+            name,
+            functools.partial(run_actor, definition),
+            sleep_timeout_ms=milliseconds(options.sleep_timeout),
+            sleep_grace_period_ms=milliseconds(options.sleep_grace_period),
+            on_migrate_timeout_ms=milliseconds(options.on_migrate_timeout),
+            action_timeout_ms=milliseconds(options.action_timeout),
+        )
         self._definitions[name] = definition
 
     async def serve(self) -> None:

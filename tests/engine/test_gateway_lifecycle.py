@@ -1,3 +1,5 @@
+import time
+
 from gateway import call, eventually
 
 HOST_SCRIPT = "lifecycle_host.py"
@@ -52,3 +54,17 @@ def test_ctx_destroy_runs_on_destroy_then_get_or_create_makes_a_new_empty_actor(
     # destroy.mdx: a `getOrCreate` request after the destroy creates a new, empty actor.
     recreated = eventually(lambda: hooks_once_served(key, input={"generation": 2}))
     assert recreated == {"counts": {"on_create": 1, "on_wake": 1}, "input": {"generation": 2}}
+
+
+def test_an_action_past_action_timeout_is_408_and_the_actor_keeps_serving(host, key):
+    status, body = call("impatient", "wait", key, 5)
+    assert (status, body["code"]) == (408, "action_timed_out")
+    assert call("impatient", "wait", key, 0) == (200, {"output": "waited"})
+
+
+def test_an_actor_with_a_one_second_sleep_timeout_sleeps_by_itself(host, key):
+    assert output(call("sleepy", "hooks", key))["counts"] == {"on_create": 1, "on_wake": 1}
+    # A call is activity that restarts the idle timer, so wait without calling.
+    time.sleep(5)
+    counts = output(call("sleepy", "hooks", key))["counts"]
+    assert (counts["on_sleep"], counts["on_wake"]) == (1, 2)

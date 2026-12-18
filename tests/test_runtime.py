@@ -5,10 +5,9 @@ import logging
 
 import cbor2
 import pytest
-from fakes import FakeActionEvent, FakeCleanupEvent, FakeStart
+from fakes import FakeActionEvent, FakeCleanupEvent, FakeStart, serve
 
-import rivetkit._runtime as runtime
-from rivetkit import Actor, RivetError, UserError, action
+from rivetkit import Actor, ActorOptions, RivetError, UserError, action
 from rivetkit._runtime import run_actor
 from rivetkit.actor import define_actor
 
@@ -47,20 +46,6 @@ class Counter(Actor):
     @action
     def unencodable(self):
         return {1, 2}
-
-
-async def serve(cls, *events, start=None):
-    """Runs one actor start over `events`. Once every event is answered, closes the channel, as
-    core does after the actor stops, and waits for the receive loop to end."""
-    start = start or FakeStart()
-    for event in events:
-        start.events.push(event)
-    loop = asyncio.create_task(run_actor(define_actor("counter", cls), start))
-    for event in events:
-        await event.answered()
-    start.events.close()
-    await loop
-    return start
 
 
 def call(cls, name, *args):
@@ -365,9 +350,7 @@ def test_on_migrate_failure_rolls_back_and_fails_the_start(caplog):
     assert record.exc_info is not None
 
 
-def test_on_migrate_that_overruns_its_timeout_fails_the_start(monkeypatch):
-    monkeypatch.setattr(runtime, "MIGRATION_HOOK_TIMEOUT", 0.01)
-
+def test_on_migrate_past_on_migrate_timeout_fails_the_start_with_callback_timed_out():
     class Hangs(Actor):
         async def on_migrate(self):
             await asyncio.Event().wait()
@@ -375,7 +358,9 @@ def test_on_migrate_that_overruns_its_timeout_fails_the_start(monkeypatch):
     async def main():
         start = FakeStart()
         with pytest.raises(RivetError):
-            await run_actor(define_actor("hangs", Hangs), start)
+            options = ActorOptions(on_migrate_timeout=0.01)
+            # Bounded, so a runtime that ignored the option fails here instead of passing late.
+            await asyncio.wait_for(run_actor(define_actor("hangs", Hangs, options), start), 5)
         return start
 
     start = asyncio.run(main())
@@ -401,10 +386,7 @@ def test_on_migrate_that_raises_timeout_error_itself_keeps_its_own_error():
     assert asyncio.run(main()).log == ["fail"]
 
 
-def test_an_action_past_its_time_limit_is_cancelled_and_fails_with_action_timed_out(
-    monkeypatch, caplog
-):
-    monkeypatch.setattr(runtime, "ACTION_TIMEOUT", 0.01)
+def test_an_action_past_action_timeout_is_cancelled_and_fails_with_action_timed_out(caplog):
     cancelled = []
 
     class Slow(Actor):
@@ -423,7 +405,8 @@ def test_an_action_past_its_time_limit_is_cancelled_and_fails_with_action_timed_
     async def main():
         start = FakeStart()
         slow = start.events.push(FakeActionEvent("hang"))
-        loop = asyncio.create_task(run_actor(define_actor("slow", Slow), start))
+        options = ActorOptions(action_timeout=0.01)
+        loop = asyncio.create_task(run_actor(define_actor("slow", Slow, options), start))
         await slow.answered()
         after = start.events.push(FakeActionEvent("ping"))
         await after.answered()

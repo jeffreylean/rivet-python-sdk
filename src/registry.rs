@@ -3,7 +3,9 @@ use std::sync::{Arc, OnceLock};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::TaskLocals;
-use rivetkit_core::{ActorConfig, ActorFactory, CoreRegistry, Reply, ServeConfig};
+use rivetkit_core::{
+	ActorConfig, ActorConfigInput, ActorFactory, CoreRegistry, Reply, ServeConfig,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::actor::{ActorStart, start_error};
@@ -30,15 +32,37 @@ impl Registry {
 	}
 
 	/// Registers `entry`, an async callable that receives each `ActorStart` of actor `name`.
-	fn register(&mut self, name: &str, entry: Py<PyAny>) -> PyResult<()> {
+	/// The options are in milliseconds; an option left out keeps core's default.
+	#[pyo3(signature = (
+		name,
+		entry,
+		*,
+		sleep_timeout_ms=None,
+		sleep_grace_period_ms=None,
+		on_migrate_timeout_ms=None,
+		action_timeout_ms=None,
+	))]
+	fn register(
+		&mut self,
+		name: &str,
+		entry: Py<PyAny>,
+		sleep_timeout_ms: Option<u32>,
+		sleep_grace_period_ms: Option<u32>,
+		on_migrate_timeout_ms: Option<u32>,
+		action_timeout_ms: Option<u32>,
+	) -> PyResult<()> {
 		let registry = self.inner.as_mut().ok_or_else(already_serving)?;
 		let locals = self.locals.clone();
 		let entry = Arc::new(entry);
-		// Every actor gets a database; `ctx.sql` is the only durable storage API.
-		let config = ActorConfig {
-			has_database: true,
-			..ActorConfig::default()
-		};
+		let config = ActorConfig::from_input(ActorConfigInput {
+			// Every actor gets a database; `ctx.sql` is the only durable storage API.
+			has_database: Some(true),
+			sleep_timeout_ms,
+			sleep_grace_period_ms,
+			on_migrate_timeout_ms,
+			action_timeout_ms,
+			..ActorConfigInput::default()
+		});
 		let factory = ActorFactory::new_with_manual_startup_ready(config, move |mut start| {
 			let locals = locals.clone();
 			let entry = entry.clone();

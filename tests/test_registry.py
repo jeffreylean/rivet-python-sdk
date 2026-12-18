@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import types
+
 import pytest
 
-from rivetkit import Actor, Registry, action
+from rivetkit import Actor, ActorOptions, Registry, action
 from rivetkit.actor import define_actor
 
 
@@ -85,3 +87,88 @@ def test_inherited_actions_count_and_overrides_without_the_marker_drop_them():
             return 3
 
     assert dict(define_actor("child", Child).actions) == {"ping": "ping"}
+
+
+def test_options_default_to_core_defaults_and_the_node_adapter_limits():
+    options = ActorOptions()
+    assert (options.sleep_timeout, options.sleep_grace_period) == (None, None)
+    assert (options.on_migrate_timeout, options.action_timeout) == (30.0, 60.0)
+
+
+@pytest.mark.parametrize(
+    "option", ["sleep_timeout", "sleep_grace_period", "on_migrate_timeout", "action_timeout"]
+)
+@pytest.mark.parametrize(
+    "value, error",
+    [
+        (0, ValueError),
+        (-1, ValueError),
+        (float("inf"), ValueError),
+        (float("nan"), ValueError),
+        # Core takes each option as a u32 count of milliseconds.
+        (4_294_967.296, ValueError),
+        ("5", TypeError),
+        (True, TypeError),
+    ],
+)
+def test_options_must_be_finite_numbers_greater_than_zero(option, value, error):
+    with pytest.raises(error, match=option):
+        ActorOptions(**{option: value})
+
+
+@pytest.mark.parametrize("option", ["on_migrate_timeout", "action_timeout"])
+def test_options_with_a_limit_of_their_own_cannot_be_none(option):
+    with pytest.raises(TypeError, match=option):
+        ActorOptions(**{option: None})
+
+
+class Fine(Actor):
+    @action
+    def ping(self):
+        return "pong"
+
+
+def test_register_hands_core_the_options_in_milliseconds(monkeypatch):
+    registered = {}
+
+    class NativeRegistry:
+        def register(self, name, entry, **options):
+            registered[name] = options
+
+    monkeypatch.setattr("rivetkit.registry._native", types.SimpleNamespace(Registry=NativeRegistry))
+    registry = Registry()
+    registry.register("defaults", Fine)
+    registry.register(
+        "tuned",
+        Fine,
+        options=ActorOptions(
+            sleep_timeout=1, sleep_grace_period=2.5, on_migrate_timeout=0.0001, action_timeout=90
+        ),
+    )
+    assert registered == {
+        # Unset options stay unset, so core keeps its own defaults.
+        "defaults": {
+            "sleep_timeout_ms": None,
+            "sleep_grace_period_ms": None,
+            "on_migrate_timeout_ms": 30_000,
+            "action_timeout_ms": 60_000,
+        },
+        "tuned": {
+            "sleep_timeout_ms": 1_000,
+            "sleep_grace_period_ms": 2_500,
+            "on_migrate_timeout_ms": 1,
+            "action_timeout_ms": 90_000,
+        },
+    }
+
+
+def test_the_native_registry_accepts_every_option():
+    options = ActorOptions(
+        sleep_timeout=1, sleep_grace_period=2, on_migrate_timeout=3, action_timeout=4_294_967.295
+    )
+    Registry().register("actor", Fine, options=options)
+
+
+def test_register_rejects_options_that_are_not_actor_options():
+    with pytest.raises(TypeError, match="ActorOptions"):
+        Registry().register("actor", Fine, options={"action_timeout": 5})

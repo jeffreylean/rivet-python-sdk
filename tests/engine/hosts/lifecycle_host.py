@@ -1,8 +1,10 @@
-"""Host for test_gateway_lifecycle.py: an actor that records its lifecycle hooks."""
+"""Host for test_gateway_lifecycle.py: an actor that records its lifecycle hooks, registered
+under one name per set of options."""
 
+import asyncio
 import json
 
-from rivetkit import Actor, Registry, action
+from rivetkit import Actor, ActorOptions, Registry, action
 
 # Cleanup hooks seen by this process, as `[key, hook, ctx.aborted]`. Every actor of this host
 # runs in this process, so one actor can report what another recorded, even a destroyed one.
@@ -53,6 +55,11 @@ class Lifecycle(Actor):
         return self.ctx.aborted
 
     @action
+    async def wait(self, seconds):
+        await asyncio.sleep(seconds)
+        return "waited"
+
+    @action
     def request_sleep(self):
         self.ctx.sleep()
 
@@ -68,4 +75,6 @@ class Lifecycle(Actor):
 
 registry = Registry()
 registry.register("lifecycle", Lifecycle)
+registry.register("sleepy", Lifecycle, options=ActorOptions(sleep_timeout=1))
+registry.register("impatient", Lifecycle, options=ActorOptions(action_timeout=0.5))
 registry.start()

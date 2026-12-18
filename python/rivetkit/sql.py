@@ -85,8 +85,7 @@ class Sql:
             raise RuntimeError("a transaction is already open in this context")
         if timeout is not None and not timeout > 0:
             raise ValueError("transaction timeout must be greater than zero")
-        timeout_ms = None if timeout is None else _protocol.milliseconds(timeout)
-        tx = await self._native.begin(name, timeout_ms)
+        tx = await self._native.begin(name, _protocol.milliseconds(timeout))
         token = _active.set((self, tx))
         try:
             yield

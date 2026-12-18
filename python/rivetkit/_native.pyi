@@ -6,6 +6,15 @@ from ._protocol import ActorStart
 
 class Registry:
     def __init__(self) -> None: ...
-    def register(self, name: str, entry: Callable[[ActorStart], Awaitable[None]]) -> None: ...
+    def register(
+        self,
+        name: str,
+        entry: Callable[[ActorStart], Awaitable[None]],
+        *,
+        sleep_timeout_ms: int | None = None,
+        sleep_grace_period_ms: int | None = None,
+        on_migrate_timeout_ms: int | None = None,
+        action_timeout_ms: int | None = None,
+    ) -> None: ...
     def serve(self) -> Awaitable[None]: ...
     def shutdown(self) -> None: ...

@@ -1,17 +1,23 @@
-"""Actor classes, the `@action` marker, and the definition `Registry.register` builds."""
+"""Actor classes, the `@action` marker, actor options, and the definition `Registry.register`
+builds."""
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Callable, TypeVar, overload
 
+from . import _protocol
 from .context import ActorContext
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 _ACTION_MARK = "__rivetkit_action__"
+# Core takes each option as a u32 count of milliseconds.
+_MAX_MILLISECONDS = 2**32 - 1
 
 
 class Actor:
@@ -64,19 +70,58 @@ def action(fn: Any = None, /, *, name: str | None = None) -> Any:
     return mark if fn is None else mark(fn)
 
 
+@dataclass(frozen=True, kw_only=True)
+class ActorOptions:
+    """Per-actor options, in seconds. Each one must be a finite number greater than zero."""
+
+    sleep_timeout: float | None = None
+    """Idle time before the actor starts to sleep. None keeps Rivet's default, 30 s."""
+    sleep_grace_period: float | None = None
+    """The whole shutdown window for sleep and destroy, cleanup hooks included. None keeps
+    Rivet's default, 15 s."""
+    on_migrate_timeout: float = 30.0
+    """Time limit for `on_migrate`."""
+    action_timeout: float = 60.0
+    """Time limit for one action."""
+
+    def __post_init__(self) -> None:
+        for option in dataclasses.fields(self):
+            value = getattr(self, option.name)
+            if value is None and option.default is None:
+                continue
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError(
+                    f"{option.name} must be a number of seconds, not {type(value).__name__}"
+                )
+            if not (
+                math.isfinite(value)
+                and value > 0
+                and _protocol.milliseconds(value) <= _MAX_MILLISECONDS
+            ):
+                raise ValueError(
+                    f"{option.name} must be finite, greater than zero and at most "
+                    f"{_MAX_MILLISECONDS} ms, got {value!r}"
+                )
+
+
 @dataclass(frozen=True)
 class ActorDefinition:
-    """A validated actor class. The runtime trusts it."""
+    """A validated actor class with its options. The runtime trusts it."""
 
     name: str
     cls: type[Actor]
     actions: Mapping[str, str]
     """Wire name to attribute name."""
+    options: ActorOptions
 
 
-def define_actor(name: str, cls: type[Actor]) -> ActorDefinition:
+def define_actor(
+    name: str, cls: type[Actor], options: ActorOptions = ActorOptions()
+) -> ActorDefinition:
     if not (isinstance(cls, type) and issubclass(cls, Actor)):
         raise TypeError(f"actor {name!r} must be a subclass of rivetkit.Actor")
+    if not isinstance(options, ActorOptions):
+        raise TypeError(f"options of actor {name!r} must be rivetkit.ActorOptions")
     actions: dict[str, str] = {}
     for attr in dir(cls):
         wire_name = getattr(inspect.getattr_static(cls, attr), _ACTION_MARK, None)
@@ -93,4 +138,6 @@ def define_actor(name: str, cls: type[Actor]) -> ActorDefinition:
                 f"share the action name {wire_name!r}"
             )
         actions[wire_name] = attr
-    return ActorDefinition(name=name, cls=cls, actions=MappingProxyType(actions))
+    return ActorDefinition(
+        name=name, cls=cls, actions=MappingProxyType(actions), options=options
+    )

@@ -1,4 +1,5 @@
-"""Fakes of the native half, built on the Protocols in `rivetkit._protocol`."""
+"""Fakes of the native half, built on the Protocols in `rivetkit._protocol`, and `serve`, which
+runs one actor start over them."""
 
 from __future__ import annotations
 
@@ -7,7 +8,9 @@ import sqlite3
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from rivetkit import RivetError, _codec
+from rivetkit import ActorOptions, RivetError, _codec
+from rivetkit._runtime import run_actor
+from rivetkit.actor import define_actor
 
 
 class Once:
@@ -174,3 +177,17 @@ class FakeStart:
     def fail(self, exc: BaseException) -> None:
         self.log.append("fail")
         self.startup.settle("fail", exc)
+
+
+async def serve(cls, *events, start=None, options=ActorOptions()):
+    """Runs one actor start over `events`. Once every event is answered, closes the channel, as
+    core does after the actor stops, and waits for the receive loop to end."""
+    start = start or FakeStart()
+    for event in events:
+        start.events.push(event)
+    loop = asyncio.create_task(run_actor(define_actor("counter", cls, options), start))
+    for event in events:
+        await event.answered()
+    start.events.close()
+    await loop
+    return start

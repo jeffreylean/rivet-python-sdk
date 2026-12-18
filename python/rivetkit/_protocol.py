@@ -7,7 +7,7 @@ it with fakes and no engine.
 from __future__ import annotations
 
 import math
-from typing import Any, Awaitable, Literal, Protocol, Union, runtime_checkable
+from typing import Any, Awaitable, Literal, Protocol, Union, overload, runtime_checkable
 
 
 ExecuteOutput = tuple[list[str], list[list[Any]], int, Union[int, None]]
@@ -48,10 +48,16 @@ class ActorContext(Protocol):
         ...
 
 
-def milliseconds(seconds: float) -> int:
-    """A duration in whole milliseconds, as the native half takes it. Rounds up, so a duration
-    greater than zero stays greater than zero."""
-    return math.ceil(seconds * 1000)
+@overload
+def milliseconds(seconds: float) -> int: ...
+@overload
+def milliseconds(seconds: None) -> None: ...
+@overload
+def milliseconds(seconds: float | None) -> int | None: ...
+def milliseconds(seconds: float | None) -> int | None:
+    """A duration in whole milliseconds, as the native half takes it; None stays None, which
+    keeps core's default. Rounds up, so a duration greater than zero stays greater than zero."""
+    return None if seconds is None else math.ceil(seconds * 1000)
 
 
 @runtime_checkable

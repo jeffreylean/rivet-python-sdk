@@ -21,25 +21,24 @@ _T = TypeVar("_T")
 # `on_migrate` runs as the TypeScript runtime runs `onMigrate`.
 MIGRATION_TRANSACTION = "rivetkit-migration"
 MIGRATION_TRANSACTION_TIMEOUT = 300.0
-# Time limits in seconds, the Node adapter's defaults. The other hooks have none, as in the
-# Rust SDK.
-MIGRATION_HOOK_TIMEOUT = 30.0
-ACTION_TIMEOUT = 60.0
 
 
 async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) -> None:
-    """Starts one actor and serves its events until core closes the channel."""
+    """Starts one actor and serves its events until core closes the channel.
+
+    Only `on_migrate` and actions have time limits, from the definition's options; the other
+    hooks have none, as in the Rust SDK.
+    """
     try:
         ctx = ActorContext(start.ctx)
         actor = definition.cls(ctx)
         if _overrides(definition, "on_migrate"):
+            limit = definition.options.on_migrate_timeout
             async with ctx.sql.transaction(
                 name=MIGRATION_TRANSACTION, timeout=MIGRATION_TRANSACTION_TIMEOUT
             ):
                 await _within(
-                    MIGRATION_HOOK_TIMEOUT,
-                    _call(actor.on_migrate),
-                    _callback_timed_out("on_migrate", MIGRATION_HOOK_TIMEOUT),
+                    limit, _call(actor.on_migrate), _callback_timed_out("on_migrate", limit)
                 )
         if start.is_new and _overrides(definition, "on_create"):
             await _call(actor.on_create, _codec.decode(start.input) if start.input else None)
@@ -87,7 +86,7 @@ async def _run_action(
         return
     try:
         output = await _within(
-            ACTION_TIMEOUT,
+            definition.options.action_timeout,
             _call(getattr(actor, attr), *_codec.decode_args(event.args)),
             RivetError("actor", "action_timed_out", "Action timed out"),
         )
