@@ -1,0 +1,23 @@
+[package]
+name = "rivetkit-python"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Python bindings for rivetkit-core"
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+# The Rivet checkout is expected next to this repository, at ../opensources/rivet.
+rivetkit-core = { path = "../opensources/rivet/rivetkit-rust/packages/rivetkit-core", features = ["sqlite"] }
+rivet-error = { path = "../opensources/rivet/engine/packages/error" }
+pyo3 = "0.30"
+pyo3-async-runtimes = { version = "0.30", features = ["tokio-runtime"] }
+tokio = { version = "1.44", features = ["rt-multi-thread", "sync"] }
+tokio-util = "0.7"
+anyhow = "1"
+serde_json = { version = "1", features = ["raw_value"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
