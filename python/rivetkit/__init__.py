@@ -5,7 +5,7 @@ from .conn import Conn
 from .context import ActorContext
 from .errors import RivetError, UserError
 from .registry import Registry
-from .schedule import ScheduledEventInfo, ScheduledFireInfo
+from .schedule import CronFire, CronJobInfo, ScheduledEventInfo, ScheduledFireInfo
 from .sql import Sql, SqlResult
 
 __all__ = [
@@ -13,6 +13,8 @@ __all__ = [
     "ActorContext",
     "ActorOptions",
     "Conn",
+    "CronFire",
+    "CronJobInfo",
     "Registry",
     "RivetError",
     "ScheduledEventInfo",

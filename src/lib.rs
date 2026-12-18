@@ -34,5 +34,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	m.add_class::<schedule::Schedule>()?;
 	m.add_class::<schedule::ScheduledEventInfo>()?;
 	m.add_class::<schedule::ScheduledFireInfo>()?;
+	m.add_class::<schedule::Cron>()?;
+	m.add_class::<schedule::CronJobInfo>()?;
+	m.add_class::<schedule::CronFire>()?;
 	Ok(())
 }

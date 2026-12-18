@@ -9,7 +9,7 @@ use crate::conn::Conn;
 use crate::error::{to_core_error, to_py_err};
 use crate::events::ActorEvents;
 use crate::reply::OnceReply;
-use crate::schedule::Schedule;
+use crate::schedule::{Cron, Schedule};
 use crate::sql::Database;
 
 /// One actor start, handed to the Python entry. Python signals `ready()` after its startup
@@ -133,6 +133,11 @@ impl ActorContext {
 	#[getter]
 	fn schedule(&self) -> Schedule {
 		Schedule::new(self.inner.clone())
+	}
+
+	#[getter]
+	fn cron(&self) -> Cron {
+		Cron::new(self.inner.clone())
 	}
 
 	/// True once the actor started to shut down.

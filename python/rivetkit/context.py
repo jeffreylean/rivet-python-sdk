@@ -10,7 +10,7 @@ from . import _codec, _protocol
 from .client import Client
 from .conn import Conn
 from .errors import RivetError
-from .schedule import Schedule, ScheduledFireInfo
+from .schedule import Cron, Schedule, ScheduledFireInfo
 from .sql import Sql
 
 
@@ -35,6 +35,8 @@ class ActorContext:
         """The actor's SQLite database, its only durable storage."""
         self.schedule = Schedule(native.schedule)
         """One-shot schedules: an action of this actor that runs once, later."""
+        self.cron = Cron(native.cron)
+        """Recurring jobs: an action of this actor that runs again and again."""
         self._client: Client | None = None
 
     @property

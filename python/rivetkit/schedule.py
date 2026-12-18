@@ -1,16 +1,19 @@
-"""Schedules: an action of the actor that runs later. Rivet keeps them in the actor's SQLite
-database and wakes the actor when one is due.
+"""Schedules and cron jobs: an action of the actor that runs later, once or again and again.
+Rivet keeps them in the actor's SQLite database and wakes the actor when one is due.
 
 Every duration is in seconds and every point in time is Unix seconds, as `time.time()` gives.
 """
 
 from __future__ import annotations
 
+import json
 import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from . import _codec, _protocol
+from .errors import RivetError, received_error
 
 
 @dataclass(frozen=True)
@@ -21,6 +24,36 @@ class ScheduledEventInfo:
     action: str
     args: list[Any]
     run_at: float
+
+
+@dataclass(frozen=True)
+class CronJobInfo:
+    """A recurring job. `expression` and `timezone` belong to kind `cron`, `interval` to kind
+    `every`; the others are None."""
+
+    name: str
+    kind: Literal["cron", "every"]
+    action: str
+    args: list[Any]
+    next_run_at: float
+    last_run_at: float | None
+    expression: str | None
+    timezone: str | None
+    interval: float | None
+    max_history: int
+
+
+@dataclass(frozen=True)
+class CronFire:
+    """One run of a recurring job, from `ctx.cron.history`."""
+
+    action: str
+    scheduled_at: float
+    fired_at: float
+    finished_at: float | None
+    result: Literal["running", "ok", "error", "skipped"]
+    error: RivetError | None
+    """What a run with result `error` failed with. Group `user` is a `UserError`."""
 
 
 @dataclass(frozen=True)
@@ -71,6 +104,67 @@ class Schedule:
         return await self._native.cancel(id)
 
 
+class Cron:
+    """Recurring jobs, available as `self.ctx.cron`. Each job has a name, unique per actor, and
+    runs an action of this actor again and again. Setting a job with a name that exists updates
+    it; a new cadence gives it a new next run. A run that fails is not retried, and a job whose
+    action no longer exists is deleted at its next run."""
+
+    def __init__(self, native: _protocol.Cron) -> None:
+        self._native = native
+
+    async def set(
+        self,
+        name: str,
+        expression: str,
+        action: str,
+        *,
+        args: Sequence[Any] = (),
+        timezone: str | None = None,
+        max_history: int | None = None,
+    ) -> None:
+        """Runs `action` with `args` on a five-field cron `expression`, in `timezone` (UTC by
+        default). `max_history` runs are kept, 100 by default."""
+        await self._native.set(
+            name, expression, timezone, action, _codec.encode_args(args), max_history
+        )
+
+    async def every(
+        self,
+        name: str,
+        interval: float,
+        action: str,
+        *,
+        args: Sequence[Any] = (),
+        max_history: int | None = None,
+    ) -> None:
+        """Runs `action` with `args` every `interval` seconds, at least 5. Each run is due one
+        interval after the previous one was due."""
+        if not (math.isfinite(interval) and interval > 0):
+            raise ValueError(
+                f"interval must be a finite number of seconds greater than zero: {interval}"
+            )
+        await self._native.every(
+            name, _protocol.milliseconds(interval), action, _codec.encode_args(args), max_history
+        )
+
+    async def get(self, name: str) -> CronJobInfo | None:
+        job = await self._native.get(name)
+        return None if job is None else _job_info(job)
+
+    async def delete(self, name: str) -> bool:
+        """Deletes the job and its history. False when there was no such job."""
+        return await self._native.delete(name)
+
+    async def history(self, name: str, limit: int | None = None) -> list[CronFire]:
+        """The job's last `limit` runs, 20 by default, newest first."""
+        return [_cron_fire(fire) for fire in await self._native.history(name, limit)]
+
+    async def list(self) -> list[CronJobInfo]:
+        """Every recurring job."""
+        return [_job_info(job) for job in await self._native.list()]
+
+
 def fire_info(native: _protocol.ScheduledFireInfo) -> ScheduledFireInfo:
     return ScheduledFireInfo(
         kind=native.kind,
@@ -87,4 +181,36 @@ def _event_info(native: _protocol.ScheduledEventInfo) -> ScheduledEventInfo:
         action=native.action,
         args=_codec.decode_args(native.args),
         run_at=_protocol.seconds(native.run_at),
+    )
+
+
+def _job_info(native: _protocol.CronJobInfo) -> CronJobInfo:
+    return CronJobInfo(
+        name=native.name,
+        kind=native.kind,
+        action=native.action,
+        args=_codec.decode_args(native.args),
+        next_run_at=_protocol.seconds(native.next_run_at),
+        last_run_at=_protocol.seconds(native.last_run_at),
+        expression=native.expression,
+        timezone=native.timezone,
+        interval=_protocol.seconds(native.interval_ms),
+        max_history=native.max_history,
+    )
+
+
+def _cron_fire(native: _protocol.CronFire) -> CronFire:
+    error = None
+    if native.error is not None:
+        group, code, message, metadata = native.error
+        error = received_error(
+            group, code, message, None if metadata is None else json.loads(metadata)
+        )
+    return CronFire(
+        action=native.action,
+        scheduled_at=_protocol.seconds(native.scheduled_at),
+        fired_at=_protocol.seconds(native.fired_at),
+        finished_at=_protocol.seconds(native.finished_at),
+        result=native.result,
+        error=error,
     )

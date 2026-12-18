@@ -1,4 +1,5 @@
-"""Schedules: `ctx.schedule` and `ctx.scheduled_fire`, driven through the fakes."""
+"""Schedules and cron jobs: `ctx.schedule`, `ctx.cron` and `ctx.scheduled_fire`, driven through
+the fakes."""
 
 from __future__ import annotations
 
@@ -7,9 +8,25 @@ import math
 
 import cbor2
 import pytest
-from fakes import FakeActionEvent, FakeConn, FakeContext, FakeFireInfo, serve
+from fakes import (
+    FakeActionEvent,
+    FakeConn,
+    FakeContext,
+    FakeCronFire,
+    FakeCronJob,
+    FakeFireInfo,
+    serve,
+)
 
-from rivetkit import Actor, ScheduledEventInfo, ScheduledFireInfo, action
+from rivetkit import (
+    Actor,
+    CronJobInfo,
+    RivetError,
+    ScheduledEventInfo,
+    ScheduledFireInfo,
+    UserError,
+    action,
+)
 from rivetkit.context import ActorContext
 
 
@@ -91,6 +108,148 @@ def test_after_zero_seconds_is_allowed():
         return native.schedule.events[id].run_at
 
     assert run(body) == 1_700_000_000_000
+
+
+def test_every_sets_a_job_with_its_interval_in_seconds():
+    async def body(ctx, native):
+        await ctx.cron.every("tick", 7.5, "tick", args=["fast", 1])
+        return await ctx.cron.get("tick"), native.cron.jobs["tick"]
+
+    job, stored = run(body)
+    assert (stored.interval_ms, cbor2.loads(stored.args)) == (7_500, ["fast", 1])
+    assert job == CronJobInfo(
+        name="tick",
+        kind="every",
+        action="tick",
+        args=["fast", 1],
+        next_run_at=1_700_000_007.5,
+        last_run_at=None,
+        expression=None,
+        timezone=None,
+        interval=7.5,
+        max_history=100,
+    )
+
+
+def test_set_passes_the_expression_timezone_and_history_limit():
+    async def body(ctx, native):
+        await ctx.cron.set(
+            "daily", "0 9 * * *", "report", args=("sales",), timezone="Asia/Tokyo", max_history=5
+        )
+        await ctx.cron.set("weekly", "0 9 * * 1", "report")
+        return await ctx.cron.get("daily"), native.cron.jobs["weekly"]
+
+    job, weekly = run(body)
+    assert job == CronJobInfo(
+        name="daily",
+        kind="cron",
+        action="report",
+        args=["sales"],
+        next_run_at=1_700_000_060.0,
+        last_run_at=None,
+        expression="0 9 * * *",
+        timezone="Asia/Tokyo",
+        interval=None,
+        max_history=5,
+    )
+    # None reaches core, which picks UTC, 100 and no arguments.
+    assert (weekly.timezone, weekly.max_history, cbor2.loads(weekly.args)) == ("UTC", 100, [])
+
+
+def test_a_job_that_ran_gives_its_last_run_in_seconds():
+    async def body(ctx, native):
+        native.cron.jobs["tick"] = FakeCronJob(
+            "tick",
+            "every",
+            "tick",
+            b"\x80",
+            next_run_at=1_700_000_010_000,
+            max_history=100,
+            last_run_at=1_700_000_005_250,
+            interval_ms=5_000,
+        )
+        return await ctx.cron.get("tick")
+
+    job = run(body)
+    assert (job.next_run_at, job.last_run_at, job.interval) == (
+        1_700_000_010.0,
+        1_700_000_005.25,
+        5.0,
+    )
+
+
+def test_list_gives_every_job_and_delete_removes_one():
+    async def body(ctx, native):
+        await ctx.cron.every("tick", 5, "tick")
+        await ctx.cron.set("daily", "0 9 * * *", "report")
+        listed = await ctx.cron.list()
+        deleted, again = await ctx.cron.delete("tick"), await ctx.cron.delete("tick")
+        return listed, deleted, again, await ctx.cron.get("tick"), await ctx.cron.list()
+
+    listed, deleted, again, gone, left = run(body)
+    assert [(job.name, job.kind) for job in listed] == [("tick", "every"), ("daily", "cron")]
+    assert (deleted, again, gone) == (True, False, None)
+    assert [job.name for job in left] == ["daily"]
+
+
+@pytest.mark.parametrize("interval", [0, -5, math.nan, math.inf])
+def test_an_interval_that_is_not_positive_and_finite_raises_value_error_and_sets_nothing(
+    interval,
+):
+    async def body(ctx, native):
+        with pytest.raises(ValueError):
+            await ctx.cron.every("tick", interval, "tick")
+        return await ctx.cron.list()
+
+    assert run(body) == []
+
+
+def test_history_gives_each_run_in_seconds_and_rebuilds_the_error_it_failed_with():
+    async def body(ctx, native):
+        native.cron.runs["daily"] = [
+            FakeCronFire(
+                "report",
+                1_700_000_060_000,
+                1_700_000_060_005,
+                1_700_000_060_500,
+                "error",
+                ("user", "no_sales", "no sales today", '{"day": "monday"}'),
+            ),
+            FakeCronFire(
+                "report",
+                1_700_000_000_000,
+                1_700_000_000_005,
+                None,
+                "error",
+                ("actor", "internal_error", "An internal error occurred", None),
+            ),
+            FakeCronFire("report", 1_699_999_940_000, 1_699_999_940_001, 1_699_999_940_100, "ok"),
+        ]
+        return await ctx.cron.history("daily"), await ctx.cron.history("daily", limit=1)
+
+    fires, limited = run(body)
+    assert len(fires) == 3 and len(limited) == 1
+    user, internal, ok = fires
+    assert (user.action, user.scheduled_at, user.fired_at, user.finished_at, user.result) == (
+        "report",
+        1_700_000_060.0,
+        1_700_000_060.005,
+        1_700_000_060.5,
+        "error",
+    )
+    assert isinstance(user.error, UserError)
+    assert (user.error.code, user.error.message, user.error.metadata) == (
+        "no_sales",
+        "no sales today",
+        {"day": "monday"},
+    )
+    assert isinstance(internal.error, RivetError) and not isinstance(internal.error, UserError)
+    assert (internal.error.group, internal.error.code, internal.error.metadata) == (
+        "actor",
+        "internal_error",
+        None,
+    )
+    assert (internal.finished_at, ok.result, ok.error) == (None, "ok", None)
 
 
 def reporter(seen):

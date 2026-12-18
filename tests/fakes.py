@@ -253,6 +253,76 @@ class FakeSchedule:
         return list(self.events.values())
 
 
+@dataclass(frozen=True)
+class FakeCronJob:
+    name: str
+    kind: Literal["cron", "every"]
+    action: str
+    args: bytes
+    next_run_at: int
+    max_history: int
+    last_run_at: int | None = None
+    expression: str | None = None
+    timezone: str | None = None
+    interval_ms: int | None = None
+
+
+@dataclass(frozen=True)
+class FakeCronFire:
+    action: str
+    scheduled_at: int
+    fired_at: int
+    finished_at: int | None
+    result: str
+    error: tuple[str, str, str, str | None] | None = None
+
+
+class FakeCron:
+    """Core's recurring jobs, by name, with core's defaults. A cron job is next due a minute
+    from `NOW_MS`. Nothing ever fires them, so tests fill `runs`: the history of each job,
+    newest first."""
+
+    def __init__(self) -> None:
+        self.jobs: dict[str, FakeCronJob] = {}
+        self.runs: dict[str, list[FakeCronFire]] = {}
+
+    async def set(self, name, expression, timezone, action, args, max_history) -> None:
+        self.jobs[name] = FakeCronJob(
+            name,
+            "cron",
+            action,
+            args,
+            next_run_at=NOW_MS + 60_000,
+            max_history=100 if max_history is None else max_history,
+            expression=expression,
+            timezone=timezone or "UTC",
+        )
+
+    async def every(self, name, interval_ms, action, args, max_history) -> None:
+        self.jobs[name] = FakeCronJob(
+            name,
+            "every",
+            action,
+            args,
+            next_run_at=NOW_MS + interval_ms,
+            max_history=100 if max_history is None else max_history,
+            interval_ms=interval_ms,
+        )
+
+    async def get(self, name: str) -> FakeCronJob | None:
+        return self.jobs.get(name)
+
+    async def delete(self, name: str) -> bool:
+        self.runs.pop(name, None)
+        return self.jobs.pop(name, None) is not None
+
+    async def history(self, name: str, limit: int | None) -> list[FakeCronFire]:
+        return self.runs.get(name, [])[: 20 if limit is None else limit]
+
+    async def list(self) -> list[FakeCronJob]:
+        return list(self.jobs.values())
+
+
 @dataclass
 class FakeContext:
     """`requests` records `sleep()` and `destroy()` calls. Setting `deadline` or `revoked` is
@@ -265,6 +335,7 @@ class FakeContext:
     region: str = "local"
     sql: FakeDatabase = field(default_factory=FakeDatabase)
     schedule: FakeSchedule = field(default_factory=FakeSchedule)
+    cron: FakeCron = field(default_factory=FakeCron)
     aborted: bool = False
     requests: list[str] = field(default_factory=list)
     deadline: asyncio.Event = field(default_factory=asyncio.Event)
