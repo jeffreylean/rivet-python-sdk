@@ -237,3 +237,83 @@ def test_constructor_failure_reaches_fail_with_its_cause_and_is_logged(caplog):
     assert kind == "fail" and str(exc) == "bad config"
     [record] = caplog.records
     assert record.exc_info is not None
+
+
+class Migrated(Actor):
+    async def on_migrate(self):
+        await self.ctx.sql.execute("CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, count INTEGER)")
+        await self.ctx.sql.execute("INSERT OR IGNORE INTO counter VALUES (1, 0)")
+
+    @action
+    async def increment(self, amount=1):
+        result = await self.ctx.sql.execute(
+            "UPDATE counter SET count = count + ? WHERE id = 1 RETURNING count", amount
+        )
+        return result.one()["count"]
+
+
+def test_on_migrate_runs_in_the_migration_transaction_before_ready():
+    async def main():
+        start = FakeStart()
+        event = FakeActionEvent("increment", 5)
+        await serve(Migrated, event, start=start)
+        return start, await event.result()
+
+    start, output = asyncio.run(main())
+    assert output == 5
+    log = start.ctx.sql.log
+    assert log[0] == ("begin", "rivetkit-migration", 300_000)
+    assert [entry[0] for entry in log[1:4]] == ["tx", "tx", "commit"]
+    assert log[4][0] == "db"
+    assert start.log == ["ready"]
+
+
+def test_on_migrate_is_skipped_when_not_overridden():
+    async def main():
+        start = FakeStart()
+        await serve(Counter, FakeActionEvent("add"), start=start)
+        return start
+
+    assert asyncio.run(main()).ctx.sql.log == []
+
+
+def test_on_migrate_failure_rolls_back_and_fails_the_start(caplog):
+    class BadMigration(Actor):
+        async def on_migrate(self):
+            await self.ctx.sql.execute("CREATE TABLE half (id INTEGER)")
+            raise RuntimeError("migration broke")
+
+    async def main():
+        start = FakeStart()
+        with pytest.raises(RuntimeError, match="migration broke"):
+            await run_actor(define_actor("bad", BadMigration), start)
+        return start
+
+    with caplog.at_level(logging.ERROR, logger="rivetkit"):
+        start = asyncio.run(main())
+    assert start.log == ["fail"]
+    assert str(start.startup.outcome[1]) == "migration broke"
+    assert start.ctx.sql.log[-1] == ("rollback",)
+    assert start.ctx.sql.rows("SELECT name FROM sqlite_master WHERE name = 'half'") == []
+    [record] = caplog.records
+    assert record.exc_info is not None
+
+
+def test_on_migrate_that_overruns_its_timeout_fails_the_start(monkeypatch):
+    import rivetkit._runtime as runtime
+
+    monkeypatch.setattr(runtime, "MIGRATION_HOOK_TIMEOUT", 0.01)
+
+    class Hangs(Actor):
+        async def on_migrate(self):
+            await asyncio.Event().wait()
+
+    async def main():
+        start = FakeStart()
+        with pytest.raises(asyncio.TimeoutError):
+            await run_actor(define_actor("hangs", Hangs), start)
+        return start
+
+    start = asyncio.run(main())
+    assert start.log == ["fail"]
+    assert start.ctx.sql.log[-1] == ("rollback",)

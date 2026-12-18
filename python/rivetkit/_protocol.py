@@ -6,7 +6,22 @@ it with fakes and no engine.
 
 from __future__ import annotations
 
-from typing import Awaitable, Literal, Protocol, Union, runtime_checkable
+from typing import Any, Awaitable, Literal, Protocol, Union, runtime_checkable
+
+
+ExecuteOutput = tuple[list[str], list[list[Any]], int, Union[int, None]]
+"""`(columns, rows, changes, last_insert_row_id)` of one statement."""
+
+
+class Transaction(Protocol):
+    def execute(self, sql: str, params: list[Any]) -> Awaitable[ExecuteOutput]: ...
+    def commit(self) -> Awaitable[None]: ...
+    def rollback(self) -> Awaitable[None]: ...
+
+
+class Database(Protocol):
+    def execute(self, sql: str, params: list[Any]) -> Awaitable[ExecuteOutput]: ...
+    def begin(self, name: str | None, timeout_ms: int | None) -> Awaitable[Transaction]: ...
 
 
 class ActorContext(Protocol):
@@ -18,6 +33,8 @@ class ActorContext(Protocol):
     def key(self) -> tuple[str | float, ...]: ...
     @property
     def region(self) -> str: ...
+    @property
+    def sql(self) -> Database: ...
 
 
 @runtime_checkable

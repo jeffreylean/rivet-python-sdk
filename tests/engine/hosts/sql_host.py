@@ -1,0 +1,82 @@
+"""Host for test_sql.py: actors that keep their data in SQLite."""
+
+from rivetkit import Actor, Registry, UserError, action
+
+
+class Counter(Actor):
+    def __init__(self, ctx):
+        super().__init__(ctx)
+        self.calls = 0
+
+    async def on_migrate(self):
+        await self.ctx.sql.execute(
+            "CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, count INTEGER NOT NULL)"
+        )
+        await self.ctx.sql.execute("INSERT OR IGNORE INTO counter VALUES (1, 0)")
+
+    @action
+    async def increment(self, amount: int = 1) -> int:
+        if amount <= 0:
+            raise UserError("amount must be positive", code="bad_amount", metadata={"amount": amount})
+        self.calls += 1
+        result = await self.ctx.sql.execute(
+            "UPDATE counter SET count = count + ? WHERE id = 1 RETURNING count", amount
+        )
+        return result.one()["count"]
+
+
+class Notes(Actor):
+    async def on_migrate(self):
+        await self.ctx.sql.execute(
+            "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL)"
+        )
+        await self.ctx.sql.execute(
+            "CREATE TABLE IF NOT EXISTS cells (id INTEGER PRIMARY KEY, b BLOB, n TEXT, f REAL, t TEXT)"
+        )
+
+    @action
+    async def add(self, text):
+        result = await self.ctx.sql.execute("INSERT INTO notes (text) VALUES (?)", text)
+        return [result.changes, result.last_insert_row_id]
+
+    @action
+    async def add_then_fail(self, text):
+        async with self.ctx.sql.transaction():
+            await self.ctx.sql.execute("INSERT INTO notes (text) VALUES (?)", text)
+            raise UserError("rolled back", code="rolled_back")
+
+    @action
+    async def count(self, text):
+        result = await self.ctx.sql.execute("SELECT COUNT(*) AS n FROM notes WHERE text = ?", text)
+        return result.one()["n"]
+
+    @action
+    async def round_trip(self, blob_hex, number, text):
+        await self.ctx.sql.execute(
+            "INSERT INTO cells (b, n, f, t) VALUES (?, ?, ?, ?)",
+            bytes.fromhex(blob_hex),
+            None,
+            number,
+            text,
+        )
+        row = (await self.ctx.sql.execute("SELECT b, n, f, t FROM cells")).one()
+        return {
+            "types": [type(row[column]).__name__ for column in ("b", "n", "f", "t")],
+            "values": [row["b"].hex(), row["n"], row["f"], row["t"]],
+        }
+
+
+class BrokenMigration(Actor):
+    async def on_migrate(self):
+        raise RuntimeError("this migration always fails")
+
+    @action
+    def ping(self):
+        return "pong"
+
+
+registry = Registry()
+registry.register("counter", Counter)
+registry.register("notes", Notes)
+registry.register("broken", BrokenMigration)
+registry.start()

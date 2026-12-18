@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from rivetkit import _codec
+from rivetkit import RivetError, _codec
 
 
 class Once:
@@ -74,12 +75,63 @@ class FakeEvents:
         return await self._queue.get()
 
 
+class FakeDatabase:
+    """An in-memory SQLite database. `log` records what each call ran on: `("db", sql)` for the
+    database, `("tx", sql)` inside a transaction, and the transaction's begin and end."""
+
+    def __init__(self) -> None:
+        self.conn = sqlite3.connect(":memory:", isolation_level=None)
+        self.log: list[tuple[Any, ...]] = []
+        self.fail_next_commit = False
+
+    async def execute(self, sql: str, params: list[Any]) -> Any:
+        self.log.append(("db", sql))
+        return self.run(sql, params)
+
+    async def begin(self, name: str | None, timeout_ms: int | None) -> FakeTransaction:
+        self.log.append(("begin", name, timeout_ms))
+        self.conn.execute("BEGIN")
+        return FakeTransaction(self)
+
+    def run(self, sql: str, params: list[Any]) -> Any:
+        cursor = self.conn.execute(sql, params)
+        rows = [list(row) for row in cursor.fetchall()]
+        columns = [column[0] for column in cursor.description or []]
+        changes = max(cursor.rowcount, 0)
+        return columns, rows, changes, cursor.lastrowid if changes else None
+
+    def rows(self, sql: str) -> list[tuple[Any, ...]]:
+        return self.conn.execute(sql).fetchall()
+
+
+class FakeTransaction:
+    def __init__(self, db: FakeDatabase) -> None:
+        self.db = db
+
+    async def execute(self, sql: str, params: list[Any]) -> Any:
+        self.db.log.append(("tx", sql))
+        return self.db.run(sql, params)
+
+    async def commit(self) -> None:
+        if self.db.fail_next_commit:
+            self.db.fail_next_commit = False
+            self.db.log.append(("commit failed",))
+            raise RivetError("sqlite", "commit_failed", "commit failed")
+        self.db.conn.execute("COMMIT")
+        self.db.log.append(("commit",))
+
+    async def rollback(self) -> None:
+        self.db.conn.execute("ROLLBACK")
+        self.db.log.append(("rollback",))
+
+
 @dataclass
 class FakeContext:
     actor_id: str = "actor-1"
     name: str = "counter"
     key: tuple[str | float, ...] = ("key-1",)
     region: str = "local"
+    sql: FakeDatabase = field(default_factory=FakeDatabase)
 
 
 @dataclass

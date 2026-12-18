@@ -14,11 +14,22 @@ from .errors import RivetError
 
 log = logging.getLogger("rivetkit")
 
+# `on_migrate` runs as the TypeScript runtime runs `onMigrate`.
+MIGRATION_TRANSACTION = "rivetkit-migration"
+MIGRATION_TRANSACTION_TIMEOUT = 300.0
+MIGRATION_HOOK_TIMEOUT = 30.0
+
 
 async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) -> None:
     """Starts one actor and serves its events until core closes the channel."""
     try:
-        actor = definition.cls(ActorContext(start.ctx))
+        ctx = ActorContext(start.ctx)
+        actor = definition.cls(ctx)
+        if definition.cls.on_migrate is not Actor.on_migrate:
+            async with ctx.sql.transaction(
+                name=MIGRATION_TRANSACTION, timeout=MIGRATION_TRANSACTION_TIMEOUT
+            ):
+                await asyncio.wait_for(actor.on_migrate(), MIGRATION_HOOK_TIMEOUT)
     except Exception as exc:
         log.exception("actor %r (%s) failed to start", definition.name, start.ctx.actor_id)
         start.fail(exc)

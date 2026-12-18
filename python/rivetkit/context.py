@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from . import _protocol
+from .sql import Sql
 
 
 class ActorContext:
@@ -8,6 +9,8 @@ class ActorContext:
 
     def __init__(self, native: _protocol.ActorContext) -> None:
         self._native = native
+        self.sql = Sql(native.sql)
+        """The actor's SQLite database, its only durable storage."""
 
     @property
     def actor_id(self) -> str:

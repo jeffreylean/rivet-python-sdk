@@ -8,6 +8,7 @@ use rivetkit_core::{ActorContext as CoreActorContext, ActorKeySegment};
 use crate::error::to_core_error;
 use crate::events::ActorEvents;
 use crate::reply::OnceReply;
+use crate::sql::Database;
 
 /// One actor start, handed to the Python entry. Python signals `ready()` after its startup
 /// preamble, or `fail(exc)` with the cause.
@@ -99,5 +100,10 @@ impl ActorContext {
 	#[getter]
 	fn region(&self) -> &str {
 		self.inner.region()
+	}
+
+	#[getter]
+	fn sql(&self) -> Database {
+		Database::new(self.inner.sql().clone())
 	}
 }

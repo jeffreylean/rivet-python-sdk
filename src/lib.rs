@@ -6,6 +6,7 @@ mod error;
 mod events;
 mod registry;
 mod reply;
+mod sql;
 
 use pyo3::prelude::*;
 
@@ -21,5 +22,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	m.add_class::<events::ActorEvents>()?;
 	m.add_class::<events::ActionEvent>()?;
 	m.add_class::<events::CleanupEvent>()?;
+	m.add_class::<sql::Database>()?;
+	m.add_class::<sql::Transaction>()?;
 	Ok(())
 }
