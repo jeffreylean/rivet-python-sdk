@@ -23,7 +23,7 @@ impl Conn {
 		self.inner.id()
 	}
 
-	/// Whether the connection's WebSocket stays open while the actor sleeps.
+	/// Whether core may keep the connection's WebSocket open while the actor sleeps.
 	#[getter]
 	fn hibernatable(&self) -> bool {
 		self.inner.is_hibernatable()

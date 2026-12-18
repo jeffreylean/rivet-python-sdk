@@ -25,8 +25,8 @@ class Conn:
 
     @property
     def hibernatable(self) -> bool:
-        """True when the connection's WebSocket stays open while the actor sleeps. See
-        `ActorOptions.can_hibernate_websocket`."""
+        """True for a WebSocket's connection when the actor has
+        `ActorOptions.can_hibernate_websocket` on."""
         return self._native.hibernatable
 
     @functools.cached_property

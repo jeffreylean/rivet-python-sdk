@@ -1,5 +1,5 @@
-"""Host for test_gateway_hibernation.py: an actor whose WebSockets stay open while it sleeps,
-and which records its wakes, sleeps and connection hooks."""
+"""Host for test_gateway_hibernation.py: an actor with `can_hibernate_websocket` on, which
+records its wakes, sleeps and connection hooks."""
 
 import json
 
@@ -49,6 +49,10 @@ class Sleeper(Actor):
     @action
     def whoami(self):
         return self.ctx.conn.id
+
+    @action
+    def hibernatable(self):
+        return self.ctx.conn.hibernatable
 
     @action
     def request_sleep(self):
