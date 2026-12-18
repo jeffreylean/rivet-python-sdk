@@ -892,7 +892,7 @@ A line has `level`, then `actor`, `key` and `actor_id` when the record has them,
 
 `start()` sets up nothing when the root logger or the `rivetkit` logger already has a handler, for example after `logging.basicConfig()`. Your own setup then decides the format and the level, and the fields are attributes of each record, such as `record.actor_id`. `await registry.serve()` and `rivetkit.testing.serve` never set up logging.
 
-The Rust half writes its own log lines to stderr, such as warnings about the connection to the engine, from the first `Registry()` on. `RIVET_LOG_LEVEL` sets their level too. When it is not set, `LOG_LEVEL` and then `RUST_LOG` do, and `RUST_LOG` also takes `tracing` filter directives such as `warn,rivetkit_core=debug`. These lines have the `tracing` format, with a timestamp, and have colors only when stderr is a terminal.
+The Rust half writes its own log lines to stderr, such as warnings about the connection to the engine, from the first `Registry()` on. `RIVET_LOG_LEVEL` sets their level too. When it is not set, `LOG_LEVEL` and then `RUST_LOG` do, and `RUST_LOG` also takes `tracing` filter directives such as `warn,rivetkit_core=debug`. An unknown word in `RIVET_LOG_LEVEL` or `LOG_LEVEL` logs at `warn` here too, with a warning. These lines have the `tracing` format, with a timestamp, and have colors only when stderr is a terminal.
 
 ### Tracing
 

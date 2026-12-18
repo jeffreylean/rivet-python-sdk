@@ -56,9 +56,24 @@ def test_the_first_registry_logs_one_line_without_colors_to_a_pipe():
     assert "\x1b" not in line
 
 
-@pytest.mark.parametrize("level", [{"RIVET_LOG_LEVEL": "fatal"}, {"LOG_LEVEL": "error", "RUST_LOG": "warn"}])
+@pytest.mark.parametrize(
+    "level",
+    [
+        {"RIVET_LOG_LEVEL": "fatal"},
+        {"LOG_LEVEL": "error", "RUST_LOG": "warn"},
+        # A `RUST_LOG` directive: only the lines of this target.
+        {"RUST_LOG": "no_such_target"},
+    ],
+)
 def test_the_log_level_variables_hide_the_warning(level):
     assert run("rivetkit.Registry()", **EXPORT_FAILS, **level) == ""
+
+
+@pytest.mark.parametrize("name", ["RIVET_LOG_LEVEL", "LOG_LEVEL"])
+def test_a_level_variable_with_an_unknown_word_logs_at_warn_and_names_it(name):
+    naming, warning = run("rivetkit.Registry()", **EXPORT_FAILS, **{name: "warning"}).splitlines()
+    assert " WARN " in naming and f"{name} 'warning' is not a log level" in naming
+    assert WARNING in warning
 
 
 def test_importing_rivetkit_installs_no_subscriber():
