@@ -1,18 +1,21 @@
 """A Rivet engine in memory, as the client's `Transport`: the metadata lookup, the control
-plane's `/actors` and the gateway's action route, with actors whose actions are functions.
+plane's `/actors`, the gateway's action route and its connect WebSocket, with actors whose
+actions are functions.
 
 It reads each request the way the engine does (`rvt-*` routing, both key forms, both input
-encodings, both wire encodings), so a client test fails when the client sends something the
-engine would not read.
+encodings, both wire encodings, the connection subprotocols), so a client test fails when the
+client sends something the engine would not read. It writes connection messages the way core
+does, action IDs in JSON included.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import itertools
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit
@@ -20,11 +23,16 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 import cbor2
 
 from rivetkit import RivetError
-from rivetkit.client._transport import Response
+from rivetkit.client import HttpRequestError
+from rivetkit.client._transport import Closed, Frame, Response
 
 Key = tuple[str, ...]
 Action = Callable[..., Any]
-"""`action(actor, *args)` returns the output or raises `RivetError`."""
+"""`action(actor, *args)` returns the output or raises `RivetError`. Over a connection, an
+output of `NO_REPLY` leaves the action unanswered."""
+BeforeConnect = Callable[[Any, Any], None]
+"""`on_before_connect(actor, params)` raises `RivetError` to refuse a connection."""
+NO_REPLY = object()
 
 
 @dataclass
@@ -69,8 +77,10 @@ class FakeEngine:
         *,
         metadata: Any = None,
         base_path: str = "",
+        on_before_connect: Mapping[str, BeforeConnect] | None = None,
     ) -> None:
         self.actions = actions or {}
+        self.on_before_connect = on_before_connect or {}
         self.base_path = base_path
         """Where the engine's routes start, for an endpoint with a path."""
         self.metadata = {} if metadata is None else metadata
@@ -79,6 +89,10 @@ class FakeEngine:
         self.closed = False
         self.reserved_elsewhere = False
         """Answer every `PUT /actors` with `actor.key_reserved_in_different_datacenter`."""
+        self.unreachable = False
+        """Fail every WebSocket open."""
+        self.dials: list[Dial] = []
+        self.sockets: list[FakeSocket] = []
         self._ids = itertools.count(1)
 
     def sent(self, path: str) -> list[Request]:
@@ -102,8 +116,60 @@ class FakeEngine:
             return self._action(request, unquote(route[1]), unquote(route[2]))
         return _error(404, "guard", "no_route", f"no route for {method} {path}")
 
-    async def connect(self, url: str, subprotocols: Any, headers: Any) -> Any:
-        raise NotImplementedError
+    async def connect(
+        self, url: str, subprotocols: Sequence[str], headers: Mapping[str, str]
+    ) -> FakeSocket:
+        dial = Dial(url, list(subprotocols), dict(headers))
+        self.dials.append(dial)
+        if self.unreachable:
+            raise HttpRequestError("WebSocket failed to open: connection refused")
+        parts = urlsplit(url)
+        assert parts.scheme in ("ws", "wss")
+        route = re.fullmatch(r"/gateway/([^/]+)/connect", parts.path[len(self.base_path) :])
+        assert route, url
+        assert dial.protocols[0] == "rivet"
+        encoding = dial.protocol("rivet_encoding")
+        assert encoding in ("cbor", "json")
+        params = dial.protocol("rivet_conn_params")
+        params = json.loads(unquote(params)) if params is not None else None
+        query = dict(parse_qsl(parts.query, keep_blank_values=True))
+        actor = self._resolve(query, unquote(route[1]))
+        socket = FakeSocket(self, actor, encoding == "cbor", params)
+        self.sockets.append(socket)
+        if isinstance(actor, Response):
+            socket.close_from_server(1011, "actor.not_found#ray")
+            return socket
+        refuse = self.on_before_connect.get(actor.name)
+        try:
+            if refuse is not None:
+                refuse(actor, params)
+        except RivetError as error:
+            socket.push_error(error, None)
+            socket.close_from_server(1011, f"{error.group}.{error.code}#ray")
+            return socket
+        socket.push("Init", {"actorId": actor.actor_id, "connectionId": socket.connection_id})
+        return socket
+
+    def open_sockets(self, actor_id: str | None = None) -> list[FakeSocket]:
+        return [
+            socket
+            for socket in self.sockets
+            if socket.closed is None and (actor_id is None or socket.actor_id == actor_id)
+        ]
+
+    def broadcast(self, actor_id: str, event: str, *args: Any) -> None:
+        for socket in self.open_sockets(actor_id):
+            if event in socket.subscriptions:
+                socket.push("Event", {"name": event, "args": list(args)})
+
+    def drop(self, actor_id: str, code: int = 1000, reason: str = "") -> None:
+        """Closes every socket of the actor, as core does when the actor sleeps."""
+        for socket in self.open_sockets(actor_id):
+            socket.close_from_server(code, reason)
+
+    def destroy(self, actor_id: str) -> None:
+        self.drop(actor_id, 1000, "actor.destroyed#ray")
+        del self.actors[actor_id]
 
     async def close(self) -> None:
         self.closed = True
@@ -151,27 +217,31 @@ class FakeEngine:
 
     def _action(self, request: Request, target: str, action: str) -> Response:
         encoding = request.headers.get("x-rivet-encoding", "json")
-        actor = self._resolve(request, target)
+        actor = self._resolve(request.query, target)
         if isinstance(actor, Response):
             return actor
         assert request.body is not None
         loads = cbor2.loads if encoding == "cbor" else json.loads
         args = loads(request.body)["args"]
-        function = self.actions.get(actor.name, {}).get(action)
-        if function is None:
-            return _error(404, "actor", "action_not_found", f"no action {action}", encoding)
         params = request.headers.get("x-rivet-conn-params")
-        actor.params = json.loads(params) if params is not None else None
         try:
-            output = function(actor, *args)
+            output = self.run(actor, action, args, json.loads(params) if params else None)
         except RivetError as error:
-            status = 400 if error.group == "user" else 500
+            status = (
+                404 if error.code == "action_not_found" else 400 if error.group == "user" else 500
+            )
             metadata = error.metadata if error.group == "user" else None
             return _error(status, error.group, error.code, error.message, encoding, metadata)
         return _encoded(200, {"output": output}, encoding)
 
-    def _resolve(self, request: Request, target: str) -> FakeActor | Response:
-        query = request.query
+    def run(self, actor: FakeActor, action: str, args: list[Any], params: Any) -> Any:
+        function = self.actions.get(actor.name, {}).get(action)
+        if function is None:
+            raise RivetError("actor", "action_not_found", f"no action {action}")
+        actor.params = params
+        return function(actor, *args)
+
+    def _resolve(self, query: dict[str, str], target: str) -> FakeActor | Response:
         if not any(name.startswith("rvt-") for name in query):
             return self.actors.get(target) or _not_found()
         namespace = query["rvt-namespace"]
@@ -192,6 +262,95 @@ class FakeEngine:
             pool=query["rvt-pool"],
             region=query.get("rvt-region"),
         )
+
+
+@dataclass
+class Dial:
+    url: str
+    protocols: list[str]
+    headers: dict[str, str]
+
+    def protocol(self, prefix: str) -> str | None:
+        """The value of the `{prefix}.{value}` subprotocol."""
+        for protocol in self.protocols:
+            if protocol.startswith(prefix + "."):
+                return protocol[len(prefix) + 1 :]
+        return None
+
+
+class FakeSocket:
+    """The client's end of a connection, served by the fake engine as core serves it."""
+
+    _connection_ids = itertools.count(1)
+
+    def __init__(self, engine: FakeEngine, actor: Any, cbor: bool, params: Any) -> None:
+        self.engine = engine
+        self.actor = actor
+        self.actor_id = actor.actor_id if isinstance(actor, FakeActor) else None
+        self.cbor = cbor
+        self.params = params
+        self.connection_id = f"conn{next(self._connection_ids)}"
+        self.subscriptions: set[str] = set()
+        self.received: list[dict[str, Any]] = []
+        """The messages the client sent, decoded."""
+        self.closed: Closed | None = None
+        self.closed_by_client = False
+        self._inbox: asyncio.Queue[Frame | Closed] = asyncio.Queue()
+
+    async def send(self, frame: Frame) -> None:
+        if self.closed is not None:
+            return
+        assert isinstance(frame, bytes) == self.cbor, "CBOR is binary and JSON is text"
+        message = (cbor2.loads if self.cbor else json.loads)(frame)
+        self.received.append(message)
+        body = message["body"]
+        val = body["val"]
+        if body["tag"] == "SubscriptionRequest":
+            update = self.subscriptions.add if val["subscribe"] else self.subscriptions.discard
+            update(val["eventName"])
+            return
+        assert body["tag"] == "ActionRequest"
+        assert isinstance(val["id"], int) and not isinstance(val["id"], bool)
+        try:
+            output = self.engine.run(self.actor, val["name"], val["args"], self.params)
+        except RivetError as error:
+            self.push_error(error, val["id"])
+            return
+        if output is not NO_REPLY:
+            self.push("ActionResponse", {"id": self._id(val["id"]), "output": output})
+
+    async def recv(self) -> Frame | Closed:
+        return await self._inbox.get()
+
+    async def close(self) -> None:
+        if self.closed is None:
+            self.closed = Closed(1000, "")
+            self.closed_by_client = True
+            self._inbox.put_nowait(self.closed)
+
+    def push(self, tag: str, val: dict[str, Any]) -> None:
+        message = {"body": {"tag": tag, "val": val}}
+        self._inbox.put_nowait(cbor2.dumps(message) if self.cbor else json.dumps(message))
+
+    def push_error(self, error: RivetError, action_id: int | None) -> None:
+        val: dict[str, Any] = {"group": error.group, "code": error.code, "message": error.message}
+        if error.metadata is not None and error.group == "user":
+            val["metadata"] = error.metadata
+        val["actionId"] = None if action_id is None else self._id(action_id)
+        self.push("Error", val)
+
+    def close_from_server(self, code: int, reason: str) -> None:
+        self.closed = Closed(code, reason)
+        self._inbox.put_nowait(self.closed)
+
+    def sent_actions(self) -> list[str]:
+        return [
+            m["body"]["val"]["name"] for m in self.received if m["body"]["tag"] == "ActionRequest"
+        ]
+
+    def _id(self, action_id: int) -> Any:
+        # Core writes IDs in JSON as tagged strings, so they survive JavaScript numbers.
+        return action_id if self.cbor else ["$BigInt", str(action_id)]
 
 
 def _split_key(text: str, separator: str) -> Key:

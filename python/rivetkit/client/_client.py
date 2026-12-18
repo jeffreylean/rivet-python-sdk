@@ -11,6 +11,7 @@ from urllib.parse import quote
 from .. import _codec
 from ..errors import ActorClientError, HttpRequestError, RivetError
 from . import _settings
+from ._connection import ActorConnection
 from ._encoding import ENCODINGS, JSON, Encoding
 from ._query import (
     ActorQuery,
@@ -22,6 +23,7 @@ from ._query import (
     gateway_target,
 )
 from ._settings import Settings
+from ._sugar import ActionAttributes
 from ._transport import NetworkTransport, Response, Transport
 
 _T = TypeVar("_T")
@@ -40,7 +42,7 @@ class Client:
     Unless `disable_metadata_lookup` is set, the first request asks the engine's `/metadata`
     for the endpoint, namespace and token clients should use.
 
-    `close()`, or leaving `async with`, releases the network.
+    `close()`, or leaving `async with`, disconnects every connection and releases the network.
     """
 
     def __init__(
@@ -63,6 +65,7 @@ class Client:
         self._lookup = asyncio.Lock()
         self._headers = dict(headers or {})
         self._transport: Transport = _transport or NetworkTransport()
+        self._connections: set[ActorConnection] = set()
         self._closed = False
 
     async def __aenter__(self) -> Client:
@@ -72,10 +75,12 @@ class Client:
         await self.close()
 
     async def close(self) -> None:
-        """Releases the network. Requests after it raise `ActorClientError`."""
+        """Disconnects every connection and releases the network. Requests after it raise
+        `ActorClientError`."""
         if self._closed:
             return
         self._closed = True
+        await asyncio.gather(*(conn.disconnect() for conn in list(self._connections)))
         await self._transport.close()
 
     def get(self, name: str, key: str | Sequence[str], *, params: Any = None) -> ActorHandle:
@@ -158,7 +163,7 @@ class Client:
         answered = JSON if "application/json" in response.content_type else encoding
         try:
             error = answered.error(response.body)
-        except (ValueError, TypeError):
+        except ValueError:
             text = response.body.decode(errors="replace")
             raise HttpRequestError(f"HTTP {response.status}: {text}") from None
         raise error
@@ -211,12 +216,10 @@ class Client:
         return actor_id
 
 
-class ActorHandle:
+class ActorHandle(ActionAttributes):
     """Names one actor. Getting a handle makes no request; each call is a request of its own.
 
-    `handle.increment(5)` is `handle.action("increment", 5)` for any name that does not start
-    with `_`. An action named like a method of the handle, such as `connect`, is called with
-    `action`.
+    `handle.increment(5)` is `handle.action("increment", 5)`.
     """
 
     def __init__(self, client: Client, query: ActorQuery, params: Any) -> None:
@@ -265,10 +268,15 @@ class ActorHandle:
                 raise
             return await self._client._actor_id_for_key(query.name, query.key)
 
-    def __getattr__(self, name: str) -> Any:
-        if name.startswith("_"):
-            raise AttributeError(name)
-        return lambda *args: self.action(name, *args)
+    def connect(self) -> ActorConnection:
+        """Opens a connection to the actor in the background and returns it at once. Must be
+        called inside a running event loop."""
+        client = self._client
+        if client._closed:
+            raise ActorClientError("the client is closed")
+        conn = ActorConnection(client, self._query, self._params)
+        client._connections.add(conn)
+        return conn
 
     def __repr__(self) -> str:
         return f"ActorHandle({self._query!r})"

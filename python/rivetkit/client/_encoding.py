@@ -1,6 +1,7 @@
 """The wire encodings a client speaks. Both carry the same values; only the bytes differ.
 
-The shapes are core's: `registry/http.rs` for HTTP actions and errors in the Rivet checkout.
+The shapes are core's, in the Rivet checkout: `registry/http.rs` for HTTP actions and errors,
+and `registry/actor_connect.rs` for the messages of a connection.
 """
 
 from __future__ import annotations
@@ -12,6 +13,39 @@ from typing import Any
 
 from .. import _codec
 from ..errors import RivetError, received_error
+from ._transport import Frame
+
+
+@dataclass(frozen=True)
+class Init:
+    """The connection is open."""
+
+    actor_id: str
+    connection_id: str
+
+
+@dataclass(frozen=True)
+class ActionResponse:
+    id: int
+    output: Any
+
+
+@dataclass(frozen=True)
+class Event:
+    name: str
+    args: list[Any]
+
+
+@dataclass(frozen=True)
+class ErrorMessage:
+    """The error of the action `action_id`, or of the connection when that is None."""
+
+    error: RivetError
+    action_id: int | None
+
+
+Message = Init | ActionResponse | Event | ErrorMessage
+"""A message the actor sends over a connection."""
 
 
 @dataclass(frozen=True)
@@ -23,6 +57,8 @@ class Encoding:
     """Raises `TypeError` for a value outside the value model of `_codec`."""
     loads: Callable[[bytes], Any]
     """Raises `ValueError` for bytes that are not one value."""
+    text: bool
+    """Whether connection messages travel as text frames."""
 
     def action_request(self, args: Sequence[Any]) -> bytes:
         return self.dumps({"args": list(args)})
@@ -34,6 +70,38 @@ class Encoding:
         """The error an error response carries. Raises `ValueError` when it carries none."""
         return error_from(self.loads(body))
 
+    def action_message(self, action_id: int, name: str, args: Sequence[Any]) -> Frame:
+        val = {"id": action_id, "name": name, "args": list(args)}
+        return self._frame({"body": {"tag": "ActionRequest", "val": val}})
+
+    def subscription_message(self, event: str, subscribe: bool) -> Frame:
+        val = {"eventName": event, "subscribe": subscribe}
+        return self._frame({"body": {"tag": "SubscriptionRequest", "val": val}})
+
+    def message(self, frame: Frame) -> Message:
+        """The message in `frame`. Raises `ValueError` when it holds none."""
+        value = self.loads(frame.encode() if isinstance(frame, str) else frame)
+        (body,) = _fields(value, "body")
+        tag, val = _fields(body, "tag", "val")
+        if tag == "Init":
+            return Init(*_fields(val, "actorId", "connectionId"))
+        if tag == "ActionResponse":
+            action_id, output = _fields(val, "id", "output")
+            return ActionResponse(_action_id(action_id), output)
+        if tag == "Event":
+            name, args = _fields(val, "name", "args")
+            # Core sends the arguments as one array; anything else is a single argument.
+            return Event(name, args if isinstance(args, list) else [args])
+        if tag == "Error":
+            action_id = val.get("actionId")
+            error = error_from(val)
+            return ErrorMessage(error, None if action_id is None else _action_id(action_id))
+        raise ValueError(f"unknown message tag {tag!r}")
+
+    def _frame(self, value: Any) -> Frame:
+        data = self.dumps(value)
+        return data.decode() if self.text else data
+
 
 def error_from(value: Any) -> RivetError:
     """The error in an error body or an `Error` message. Raises `ValueError` when `value` is
@@ -41,7 +109,19 @@ def error_from(value: Any) -> RivetError:
     group, code, message = _fields(value, "group", "code", "message")
     if not all(isinstance(part, str) for part in (group, code, message)):
         raise ValueError(f"not a Rivet error: {value!r}")
-    return received_error(group, code, message, value.get("metadata"))
+    try:
+        return received_error(group, code, message, value.get("metadata"))
+    except TypeError as error:
+        raise ValueError(f"not a Rivet error: {error}") from error
+
+
+def _action_id(value: Any) -> int:
+    """An action ID: a number, or the `["$BigInt", "7"]` core writes in JSON."""
+    if isinstance(value, list) and len(value) == 2 and value[0] == "$BigInt":
+        value = int(value[1]) if isinstance(value[1], str) and value[1].isdigit() else None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(f"not an action ID: {value!r}")
+    return value
 
 
 def _fields(value: Any, *names: str) -> list[Any]:
@@ -55,6 +135,6 @@ def _json_dumps(value: Any) -> bytes:
     return json.dumps(value, separators=(",", ":")).encode()
 
 
-CBOR = Encoding("cbor", "application/octet-stream", _codec.encode, _codec.decode)
-JSON = Encoding("json", "application/json", _json_dumps, json.loads)
+CBOR = Encoding("cbor", "application/octet-stream", _codec.encode, _codec.decode, text=False)
+JSON = Encoding("json", "application/json", _json_dumps, json.loads, text=True)
 ENCODINGS = {encoding.name: encoding for encoding in (CBOR, JSON)}

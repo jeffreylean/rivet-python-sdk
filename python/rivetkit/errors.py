@@ -53,3 +53,10 @@ class ActorClientError(Exception):
 class HttpRequestError(ActorClientError):
     """A request got no answer from Rivet, or an answer the client could not read. The network
     library's exception, if any, is the `__cause__`."""
+
+
+class ActorConnDisposed(ActorClientError):
+    """The connection was disconnected, by `disconnect()` or by closing its client."""
+
+    def __init__(self) -> None:
+        super().__init__("Attempting to interact with a disposed actor connection.")
