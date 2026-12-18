@@ -35,6 +35,9 @@ class Registry:
             on_before_connect_timeout_ms=milliseconds(options.on_before_connect_timeout),
             on_connect_timeout_ms=milliseconds(options.on_connect_timeout),
             can_hibernate_websocket=options.can_hibernate_websocket,
+            display_name=options.name,
+            icon=options.icon,
+            actions=sorted(definition.actions),
         )
         self._definitions[name] = definition
 

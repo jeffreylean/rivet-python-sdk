@@ -4,7 +4,7 @@ use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::TaskLocals;
 use rivetkit_core::{
-	ActorConfig, ActorConfigInput, ActorFactory, CoreRegistry, Reply, ServeConfig,
+	ActionDefinition, ActorConfig, ActorConfigInput, ActorFactory, CoreRegistry, Reply, ServeConfig,
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -54,6 +54,8 @@ impl Registry {
 	/// Registers `entry`, an async callable that receives each `ActorStart` of actor `name`.
 	/// The time options are in milliseconds; an option left out keeps core's default.
 	/// `can_hibernate_websocket` lets a WebSocket stay open while the actor sleeps.
+	/// `display_name` and `icon` show in Rivet's dashboard, and Rivet's inspector lists
+	/// `actions`, the action names.
 	// Python passes each option as a keyword argument, so each is a parameter here.
 	#[allow(clippy::too_many_arguments)]
 	#[pyo3(signature = (
@@ -67,6 +69,9 @@ impl Registry {
 		on_before_connect_timeout_ms=None,
 		on_connect_timeout_ms=None,
 		can_hibernate_websocket=false,
+		display_name=None,
+		icon=None,
+		actions=Vec::new(),
 	))]
 	fn register(
 		&mut self,
@@ -79,11 +84,16 @@ impl Registry {
 		on_before_connect_timeout_ms: Option<u32>,
 		on_connect_timeout_ms: Option<u32>,
 		can_hibernate_websocket: bool,
+		display_name: Option<String>,
+		icon: Option<String>,
+		actions: Vec<String>,
 	) -> PyResult<()> {
 		let registry = self.inner.as_mut().ok_or_else(already_serving)?;
 		let locals = self.locals.clone();
 		let entry = Arc::new(entry);
 		let config = ActorConfig::from_input(ActorConfigInput {
+			name: display_name,
+			icon,
 			// Every actor gets a database; `ctx.sql` is the only durable storage API.
 			has_database: Some(true),
 			sleep_timeout_ms,
@@ -93,6 +103,12 @@ impl Registry {
 			on_before_connect_timeout_ms,
 			on_connect_timeout_ms,
 			can_hibernate_websocket: Some(can_hibernate_websocket),
+			actions: Some(
+				actions
+					.into_iter()
+					.map(|name| ActionDefinition { name })
+					.collect(),
+			),
 			..ActorConfigInput::default()
 		});
 		let factory = ActorFactory::new_with_manual_startup_ready(config, move |mut start| {

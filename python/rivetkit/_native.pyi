@@ -18,6 +18,9 @@ class Registry:
         on_before_connect_timeout_ms: int | None = None,
         on_connect_timeout_ms: int | None = None,
         can_hibernate_websocket: bool = False,
+        display_name: str | None = None,
+        icon: str | None = None,
+        actions: list[str] = ...,
     ) -> None: ...
     def serve(self) -> Awaitable[None]: ...
     def shutdown(self) -> None: ...

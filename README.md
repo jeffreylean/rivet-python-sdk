@@ -407,6 +407,8 @@ Each request is a connection of its own. `on_before_connect` gets the JSON of th
 
 `on_request` has the `action_timeout` limit and fails with code `action_timed_out` past it. A streamed body has no limit. Errors reach the client as they do from an action: a `UserError` as HTTP 400, anything else as HTTP 500 with code `internal_error`. A result that is not a `Response` is a `TypeError`. When the client leaves during a streamed body, the runtime stops the body and closes it, so the `finally` block of an async generator runs. A body that raises ends the stream with an error and is logged.
 
+Rivet's inspector answers each request whose path starts with `/inspector/` itself, so such a request never reaches `on_request`. Most inspector routes answer HTTP 401 without the actor's inspector token.
+
 Rivet keeps one value per header name and buffers the request body before the actor sees it. The gateway answers CORS preflights itself, so only `OPTIONS` requests that are not preflights reach `on_request`. It also adds CORS headers to a response that sets none.
 
 ### Plain WebSockets
@@ -633,10 +635,14 @@ registry.register("room", Room, options=ActorOptions(sleep_timeout=300, action_t
 | `sleep_timeout` | Rivet's default, 30 | Idle time before the actor starts to sleep. |
 | `sleep_grace_period` | Rivet's default, 15 | The whole shutdown window for sleep and destroy. |
 | `on_migrate_timeout` | 30 | Time limit for `on_migrate`. |
-| `action_timeout` | 60 | Time limit for one action. |
+| `action_timeout` | 60 | Time limit for one action, and on its own for `on_before_action_response`. |
 | `on_before_connect_timeout` | 5 | Time limit for `on_before_connect` and for `on_subscribe`. |
 | `on_connect_timeout` | 5 | Time limit for `on_connect` and for `on_disconnect`, except an `on_disconnect` at sleep or destroy. Rivet also gives a WebSocket this long to connect, both connection hooks included. |
 | `can_hibernate_websocket` | `False` | Asks Rivet to keep WebSockets open while the actor sleeps. Rivet engine 3.1.4 does not. See [Hibernating WebSockets](#hibernating-websockets). |
+| `name` | `None` | The name Rivet's dashboard shows for the actor. Without it, the dashboard shows the name the actor is registered under. |
+| `icon` | `None` | The icon Rivet's dashboard shows for the actor: an emoji, such as `"💬"`, or a [FontAwesome](https://fontawesome.com/search) icon name without the `fa` prefix, such as `"comments"`. |
+
+`name` and `icon` must be strings that are not empty. Rivet's inspector, which the dashboard opens for an actor, lists its actions by the names clients call.
 
 ### Registry
 

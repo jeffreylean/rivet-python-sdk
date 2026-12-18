@@ -131,13 +131,30 @@ def test_options_with_a_limit_of_their_own_cannot_be_none(option):
         ActorOptions(**{option: None})
 
 
+@pytest.mark.parametrize("option", ["name", "icon"])
+@pytest.mark.parametrize("value, error", [("", ValueError), (7, TypeError), (b"x", TypeError)])
+def test_name_and_icon_are_strings_that_are_not_empty(option, value, error):
+    assert getattr(ActorOptions(**{option: "Chat 💬"}), option) == "Chat 💬"
+    assert getattr(ActorOptions(), option) is None
+    with pytest.raises(error, match=option):
+        ActorOptions(**{option: value})
+
+
 class Fine(Actor):
     @action
     def ping(self):
         return "pong"
 
+    @action(name="getCount")
+    def zz_get_count(self):
+        return 0
 
-def test_register_hands_core_the_options_in_milliseconds(monkeypatch):
+    @action
+    def add(self, amount):
+        return amount
+
+
+def test_register_hands_core_the_options_and_the_sorted_action_names(monkeypatch):
     registered = {}
 
     class NativeRegistry:
@@ -158,6 +175,8 @@ def test_register_hands_core_the_options_in_milliseconds(monkeypatch):
             on_before_connect_timeout=0.25,
             on_connect_timeout=7,
             can_hibernate_websocket=True,
+            name="Tuned",
+            icon="gauge",
         ),
     )
     assert registered == {
@@ -170,6 +189,9 @@ def test_register_hands_core_the_options_in_milliseconds(monkeypatch):
             "on_before_connect_timeout_ms": 5_000,
             "on_connect_timeout_ms": 5_000,
             "can_hibernate_websocket": False,
+            "display_name": None,
+            "icon": None,
+            "actions": ["add", "getCount", "ping"],
         },
         "tuned": {
             "sleep_timeout_ms": 1_000,
@@ -179,6 +201,9 @@ def test_register_hands_core_the_options_in_milliseconds(monkeypatch):
             "on_before_connect_timeout_ms": 250,
             "on_connect_timeout_ms": 7_000,
             "can_hibernate_websocket": True,
+            "display_name": "Tuned",
+            "icon": "gauge",
+            "actions": ["add", "getCount", "ping"],
         },
     }
 
@@ -192,6 +217,8 @@ def test_the_native_registry_accepts_every_option():
         on_before_connect_timeout=5,
         on_connect_timeout=4_294_967.295,
         can_hibernate_websocket=True,
+        name="Fine",
+        icon="🙂",
     )
     Registry().register("actor", Fine, options=options)
 
