@@ -52,7 +52,7 @@ def test_byte_parameters_bind_as_bytes():
     assert [row["data"] for row in with_table(scenario)] == [b"raw"] * 3
 
 
-@pytest.mark.parametrize("bad", [[1, 2], (1, 2), {"id": 1}])
+@pytest.mark.parametrize("bad", [[1, 2], (1, 2)])
 def test_a_collection_parameter_is_rejected_with_a_hint_to_pass_positional_values(bad):
     with pytest.raises(TypeError, match="positional"):
         with_table(lambda sql, db: sql.execute("SELECT ?", bad))
@@ -62,6 +62,94 @@ def test_a_collection_parameter_is_rejected_with_a_hint_to_pass_positional_value
 def test_an_unsupported_parameter_type_is_rejected(bad):
     with pytest.raises(TypeError):
         with_table(lambda sql, db: sql.execute("SELECT ?", bad))
+
+
+def sent(sql_text, *params):
+    """The positional values that `execute(sql_text, *params)` sends to native, which binds by
+    position. Python's sqlite3 cannot bind named SQL by position, so nothing runs the SQL; the
+    engine tests run it on Rivet's SQLite."""
+    calls = []
+
+    class Native:
+        async def execute(self, sql, values):
+            calls.append((sql, values))
+            return [], [], 0, None
+
+    asyncio.run(Sql(Native()).execute(sql_text, *params))
+    [(sql, values)] = calls
+    assert sql == sql_text
+    return values
+
+
+@pytest.mark.parametrize("prefix", [":", "@", "$"])
+def test_a_named_parameter_reads_the_bare_key(prefix):
+    assert sent(f"SELECT {prefix}title", {"title": "a"}) == ["a"]
+
+
+def test_a_key_written_with_its_prefix_comes_before_the_bare_key():
+    assert sent("SELECT :a, $a", {":a": 1, "a": 2}) == [1, 2]
+
+
+def test_the_same_name_with_two_prefixes_is_two_parameters_that_read_one_key():
+    assert sent("SELECT :a, $a, @a", {"a": 1}) == [1, 1, 1]
+
+
+def test_a_repeated_name_binds_once():
+    assert sent("SELECT :a, :b, :a", {"a": 1, "b": 2}) == [1, 2]
+
+
+def test_values_follow_the_first_appearance_of_each_name_not_the_mapping_order():
+    assert sent("SELECT :b, :a", {"a": 1, "b": 2}) == [2, 1]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "SELECT 'mailto:x', :n",
+        "SELECT 'it''s :x and ?', :n",
+        'SELECT "a:x", :n',
+        "SELECT `$x`, :n",
+        "SELECT [@x], :n",
+        "SELECT a$x, :n",
+        "SELECT :n -- :x ?",
+        "SELECT /* :x\n? */ :n",
+    ],
+)
+def test_a_name_or_a_question_mark_outside_sql_code_is_not_a_parameter(text):
+    assert sent(text, {"n": 1}) == [1]
+
+
+def test_a_key_the_sql_does_not_use_is_ignored():
+    assert sent("SELECT :a", {"a": 1, "unused": object()}) == [1]
+
+
+def test_byte_values_in_a_mapping_bind_as_bytes():
+    values = sent("SELECT :a, :b", {"a": bytearray(b"x"), "b": memoryview(b"y")})
+    assert values == [b"x", b"y"]
+    assert [type(value) for value in values] == [bytes, bytes]
+
+
+def test_a_name_with_no_value_is_rejected_by_name():
+    with pytest.raises(ValueError, match=":missing"):
+        sent("SELECT :a, :missing", {"a": 1})
+
+
+@pytest.mark.parametrize("text", ["SELECT ?", "SELECT :a, ?2", "SELECT 1"])
+def test_a_mapping_for_sql_with_a_question_mark_or_no_name_is_rejected(text):
+    with pytest.raises(ValueError):
+        sent(text, {"a": 1})
+
+
+@pytest.mark.parametrize("params", [({"a": 1}, 2), (1, {"a": 1})])
+def test_a_mapping_with_another_argument_is_rejected(params):
+    with pytest.raises(TypeError, match="one mapping"):
+        sent("SELECT :a, ?", *params)
+
+
+@pytest.mark.parametrize("bad", [object(), [1], {"x": 1}])
+def test_an_unsupported_value_in_a_mapping_is_rejected(bad):
+    with pytest.raises(TypeError):
+        sent("SELECT :a", {"a": bad})
 
 
 def test_calls_inside_a_transaction_run_in_it_and_commit_on_exit():

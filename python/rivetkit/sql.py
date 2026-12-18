@@ -1,13 +1,13 @@
 """The actor's SQLite database.
 
-Known gaps: named bindings (`:name`, `$name`) are not supported, and `execute` runs exactly one
-statement; core refuses SQL that holds more than one.
+Known gap: `execute` runs exactly one statement; core refuses SQL that holds more than one.
 """
 
 from __future__ import annotations
 
 import contextlib
-from collections.abc import AsyncIterator, Sequence
+import re
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Union, overload
@@ -16,6 +16,23 @@ from . import _protocol
 from .errors import RivetError
 
 Param = Union[None, bool, int, float, str, bytes, bytearray, memoryview]
+
+# One token of SQL that matters for parameters. The alternatives before the last two match
+# text that holds no parameter, so a `?` or a name inside them is skipped.
+_PARAMETERS = re.compile(
+    r"""
+    '(?:[^']|'')*'                            # a string literal, with '' for a quote
+    | "(?:[^"]|"")*"                          # a quoted identifier, with "" for a quote
+    | `(?:[^`]|``)*`                          # a backtick identifier, with `` for a backtick
+    | \[[^\]]*\]                              # a bracket identifier
+    | --[^\n]*                                # a line comment
+    | /\*.*?(?:\*/|\Z)                        # a block comment; an unclosed one runs to the end
+    | [A-Za-z_][A-Za-z0-9_$]*                 # a word; SQLite allows $ inside identifiers
+    | (?P<positional>\?)                      # a positional parameter, ? or ?NNN
+    | (?P<named>[:@$][A-Za-z_][A-Za-z0-9_]*)  # a named parameter
+    """,
+    re.VERBOSE | re.DOTALL,
+)
 
 # The transaction open in the current context, with the `Sql` it belongs to.
 _active: ContextVar[tuple[Sql, _protocol.Transaction] | None] = ContextVar(
@@ -57,11 +74,18 @@ class Sql:
     def __init__(self, native: _protocol.Database) -> None:
         self._native = native
 
-    async def execute(self, sql: str, *params: Param) -> SqlResult:
-        """Runs one statement with positional `?` parameters.
+    @overload
+    async def execute(self, sql: str, params: Mapping[str, Param], /) -> SqlResult: ...
+    @overload
+    async def execute(self, sql: str, *params: Param) -> SqlResult: ...
+    async def execute(self, sql: str, *params: Any) -> SqlResult:
+        """Runs one statement with positional `?` parameters, or with named parameters
+        (`:name`, `@name`, `$name`) from one mapping.
 
         Inside `transaction()`, it runs in that transaction.
         """
+        if len(params) == 1 and isinstance(params[0], Mapping):
+            params = tuple(_named(sql, params[0]))
         bound = [_bind(param) for param in params]
         active = _active.get()
         target = active[1] if active is not None and active[0] is self else self._native
@@ -107,15 +131,40 @@ async def _rollback(tx: _protocol.Transaction) -> None:
         await tx.rollback()
 
 
+def _named(sql: str, values: Mapping[str, Any]) -> list[Any]:
+    """The values of `sql`'s named parameters in the order SQLite numbers them: each distinct
+    name at its first appearance. A name reads the key as written, else the bare name."""
+    names: dict[str, None] = {}
+    for token in _PARAMETERS.finditer(sql):
+        if token["positional"]:
+            raise ValueError("SQL with a ? parameter takes positional values, not a mapping")
+        if token["named"]:
+            names[token["named"]] = None
+    if not names:
+        raise ValueError("SQL with no named parameter takes no mapping")
+    bound = []
+    for name in names:
+        key = name if name in values else name[1:]
+        if key not in values:
+            raise ValueError(f"no value for SQL parameter {name}: the mapping has no {key!r}")
+        bound.append(values[key])
+    return bound
+
+
 def _bind(param: Any) -> Any:
     if param is None or isinstance(param, (bool, int, float, str, bytes)):
         return param
     if isinstance(param, (bytearray, memoryview)):
         return bytes(param)
-    if isinstance(param, (list, tuple, dict)):
+    if isinstance(param, Mapping):
+        raise TypeError(
+            f"cannot bind {type(param).__name__} as a SQL parameter; named parameters come in "
+            "one mapping passed alone: call execute(sql, {'name': value})"
+        )
+    if isinstance(param, (list, tuple)):
         raise TypeError(
             f"SQL parameters are positional values: call execute(sql, a, b), not "
-            f"execute(sql, {type(param).__name__}); named parameters are not supported"
+            f"execute(sql, {type(param).__name__})"
         )
     raise TypeError(
         f"cannot bind {type(param).__name__} as a SQL parameter; pass positional values of "

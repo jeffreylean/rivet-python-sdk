@@ -73,6 +73,26 @@ class Notes(Actor):
             "values": [row["b"].hex(), row["n"], row["f"], row["t"]],
         }
 
+    @action
+    async def named_round_trip(self, blob_hex, number, text):
+        await self.ctx.sql.execute(
+            "INSERT INTO cells (b, f, t, n) VALUES (:blob, @number, $text, $text)",
+            {"blob": bytes.fromhex(blob_hex), "number": number, "text": text},
+        )
+        result = await self.ctx.sql.execute(
+            "SELECT b, f, t, n FROM cells WHERE b = @blob AND t = :text",
+            {"@blob": bytes.fromhex(blob_hex), "text": text},
+        )
+        row = result.one()
+        return [row["b"].hex(), row["f"], row["t"], row["n"]]
+
+    @action
+    async def named_beside_a_literal_and_a_comment(self, text):
+        result = await self.ctx.sql.execute(
+            "SELECT 'mailto:joe' AS link, -- :comment\n:text AS text", {"text": text}
+        )
+        return result.one()
+
 
 class BrokenMigration(Actor):
     async def on_migrate(self):

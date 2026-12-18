@@ -35,6 +35,20 @@ def test_bytes_none_float_and_text_round_trip(host, key):
     }
 
 
+def test_named_bindings_round_trip_bytes_a_number_and_text(host, key):
+    assert call("notes", "named_round_trip", key, "00ff10", 2.5, "héllo") == (
+        200,
+        {"output": ["00ff10", 2.5, "héllo", "héllo"]},
+    )
+
+
+def test_a_name_inside_a_string_literal_or_a_comment_is_not_a_parameter(host, key):
+    assert call("notes", "named_beside_a_literal_and_a_comment", key, "joe") == (
+        200,
+        {"output": {"link": "mailto:joe", "text": "joe"}},
+    )
+
+
 def test_a_failing_on_migrate_fails_the_call_instead_of_hanging(host, key):
     status, body = call("broken", "ping", key)
     assert status != 200

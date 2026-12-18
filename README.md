@@ -505,6 +505,7 @@ class Room(Actor):
 The SQLite database is the only durable storage. This SDK has no actor state and no KV store, because Rivet 3 deprecates both.
 
 - `await self.ctx.sql.execute(sql, *params)` runs one statement with positional `?` parameters. A parameter is `None`, `bool`, `int`, `float`, `str`, `bytes`, `bytearray`, or `memoryview`.
+- `await self.ctx.sql.execute(sql, {"title": title})` runs one statement with named parameters from one mapping. The SQL names a parameter `:title`, `@title`, or `$title`. Each name reads the key as written, such as `"$title"`, and otherwise the bare key `"title"`. A name that appears twice binds one value, and keys that the SQL does not use are ignored. Names inside string literals, quoted identifiers, and comments are not parameters, so `'mailto:joe'` binds nothing. `execute` raises `ValueError` when a name has no value, when the SQL has a `?` parameter, and when it has no named parameter. It raises `TypeError` when the mapping comes with other parameters.
 - The result is a `SqlResult`, a sequence of rows. Each row is a `dict` of column name to value. `result.one()` returns the single row, and `columns`, `changes`, and `last_insert_row_id` describe the statement.
 - `async with self.ctx.sql.transaction():` runs the block in one transaction. The transaction commits when the block ends and rolls back when the block raises. `execute` calls inside the block run in the transaction. Transactions do not nest.
 
@@ -829,7 +830,6 @@ A registry serves once, so each `serve` block needs a registry of its own. Like 
 - WebSockets that stay open while the actor sleeps, with Rivet engine 3.1.4. The option exists, but the engine closes every WebSocket when its actor sleeps. See [Hibernating WebSockets](#hibernating-websockets).
 - Streamed request bodies. Rivet buffers the body before `on_request` sees it.
 - In the client: the BARE encoding, reading the body of a `fetch` response as a stream, queues, the SSE transport, and typed clients.
-- Named SQL bindings, such as `:name` and `$name`.
 - More than one statement in one `execute` call.
 - Rivet's tagged values, such as `["$BigInt", "..."]`. They arrive as plain lists, in actors and in the client.
 - Windows.
