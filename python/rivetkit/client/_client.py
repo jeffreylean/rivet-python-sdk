@@ -6,7 +6,6 @@ import asyncio
 import base64
 import contextlib
 import logging
-import re
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from typing import Any, Literal, TypeVar
@@ -26,7 +25,7 @@ from ._auth import (
     actor_grants,
     is_invalid_token,
 )
-from ._connection import ActorConnection, Params, resolve_params
+from ._connection import ERROR_NAME, ActorConnection, Params, resolve_params
 from ._encoding import ENCODINGS, JSON, Encoding
 from ._query import (
     ActorQuery,
@@ -328,13 +327,11 @@ class Client:
         """Gets a new token when Rivet closed a socket that carried `token` with 1008 because the
         token is invalid or expired. Returns whether it got one."""
         provider = self._token_provider
-        refused = _GROUP_CODE.match(closed.reason)
         if (
             provider is None
             or token is None
             or closed.code != 1008
-            or refused is None
-            or not is_invalid_token(*refused.groups())
+            or not _names_invalid_token(closed.reason)
         ):
             return False
         try:
@@ -718,7 +715,9 @@ def _actor_may_be_back(error: RivetError, *, destroying: bool = True) -> bool:
     return is_scheduling_error(error) or is_stale_actor(error, destroying=destroying)
 
 
-_GROUP_CODE = re.compile(r"([\w-]+)\.([\w-]+)")
+def _names_invalid_token(name: str) -> bool:
+    named = ERROR_NAME.fullmatch(name)
+    return named is not None and is_invalid_token(named[1], named[2])
 
 
 def _refuses_token(response: Response) -> bool:
@@ -728,8 +727,7 @@ def _refuses_token(response: Response) -> bool:
         return False
     named = response.headers.get("x-rivet-error")
     if named is not None:
-        refused = _GROUP_CODE.fullmatch(named)
-        return refused is not None and is_invalid_token(*refused.groups())
+        return _names_invalid_token(named)
     if not isinstance(response.body, bytes):
         return False
     error = _error_of(response, JSON)

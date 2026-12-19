@@ -50,7 +50,9 @@ _CONNECT_TIMEOUT = 20.0
 open a WebSocket, 15 s, so a typed close from the engine wins over this timeout."""
 _RETRY_FIRST = 0.25
 _RETRY_MAX = 30.0
-_CLOSE_REASON = re.compile(r"([\w-]+)\.([\w-]+)(?:#(.*))?", re.DOTALL)
+ERROR_NAME = re.compile(r"([\w-]+)\.([\w-]+)(?:#(.*))?", re.DOTALL)
+"""A Rivet error as a close reason or the `x-rivet-error` header names it: `group.code`, and
+after `#` a ray ID or a retry hint."""
 _RETRY_HINT = re.compile(r"retry_after_ms=(\d+)")
 _REOPENING_CLIENT_ERRORS = {
     "connection_open_timeout",
@@ -629,7 +631,7 @@ def _closed_error(closed: Closed, *, opened: bool) -> Exception:
     """The error for a socket that closed. A reason `group.code#ray` names a Rivet error; one
     ending in `#retry_after_ms=N` carries Rivet's hint for when to try again. A socket that
     closed without a close frame before it opened was interrupted, which an attempt survives."""
-    parsed = _CLOSE_REASON.fullmatch(closed.reason)
+    parsed = ERROR_NAME.fullmatch(closed.reason)
     if parsed is None:
         how = "lost" if closed.code == 1006 else "closed"
         message = f"Connection {how} (code: {closed.code}, reason: {closed.reason})"
