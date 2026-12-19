@@ -779,6 +779,7 @@ A handle names one actor. Getting a handle sends no request; each call on it is 
 | `await handle.resolve()` | The actor ID. A `get_or_create` handle creates the actor when there is none. |
 | `handle.connect(*, params=None)` | Opens a connection. Call it inside a running event loop. `params`, unless `None`, replace the handle's params for this connection. |
 | `await handle.fetch(path="/", *, method="GET", headers=None, body=None)` | Sends a plain HTTP request to `on_request` and returns the `Response`, whatever its status. A query in `path` reaches the actor. |
+| `async with handle.stream(path="/", *, method="GET", headers=None, body=None) as response` | Sends a plain HTTP request as `fetch` does, and yields the `Response` once its head arrives. `response.body` is an async iterator of the body's bytes as they arrive. Leaving the block releases the response. |
 | `await handle.websocket(path="/", *, protocols=())` | Opens a plain WebSocket to `on_websocket` and returns an `ActorWebSocket`. `protocols` go after Rivet's own subprotocols. |
 | `await handle.gateway_url()` | The actor's URL on the gateway, with its routing and the token, for other HTTP and WebSocket clients. |
 | `await handle.issue_token(*, permissions=None, subject=None, expires_in=None)` | Has Rivet issue a token scoped to this actor. See [Tokens](#tokens). |
@@ -807,7 +808,15 @@ A token given as a string is never renewed. With a function, the `clientToken` o
 
 `await handle.issue_token(*, permissions=None, subject=None, expires_in=None)` issues a token for one actor. `permissions` maps resources to operations, such as `{"actor_gateway": ["read", "update"]}`, each scoped to this actor. Without it, the token can read through the gateway only.
 
-`fetch` reads the whole body before it returns, so `response.body` is `bytes`, with `text()` and `json()`. It raises `HttpRequestError` only when no response arrives. An `ActorWebSocket` has `send`, `recv`, `async for`, `close`, `close_code` and `close_reason`, as an actor's `WebSocket` has, and `async with` closes it. `recv` raises `rivetkit.WebSocketClosed` with the actor's close code and reason.
+`fetch` reads the whole body before it returns, so `response.body` is `bytes`, with `text()` and `json()`. It raises `HttpRequestError` only when no response arrives. To read a body as the actor sends it, use `stream`:
+
+```python
+async with counter.stream("/events") as response:
+    async for chunk in response.body:
+        print(chunk.decode())
+```
+
+Reading a streamed body raises `HttpRequestError` when the rest of it does not arrive. `stream` is sent again on the same conditions as `fetch`. An `ActorWebSocket` has `send`, `recv`, `async for`, `close`, `close_code` and `close_reason`, as an actor's `WebSocket` has, and `async with` closes it. `recv` raises `rivetkit.WebSocketClosed` with the actor's close code and reason.
 
 `gateway_url()` returns a URL such as `http://127.0.0.1:6420/gateway/counter?rvt-namespace=default&rvt-method=getOrCreate&...&rvt-token=default`, or `http://127.0.0.1:6420/gateway/{actor_id}@{token}?rvt-namespace=default` for a handle by ID. Add `/request/{path}` or `/websocket/{path}` to the URL's path, before its query. The URL holds the token.
 
@@ -1020,7 +1029,7 @@ Rivet's `docs/general/content/tracing.mdx` describes them. Each action, each pla
 - A display name and an icon in Rivet engine 3.1.4. `ActorOptions` takes `name` and `icon`, but that engine drops them. See [Options](#options).
 - WebSockets that stay open while the actor sleeps, with Rivet engine 3.1.4. The option exists, but the engine closes every WebSocket when its actor sleeps. See [Hibernating WebSockets](#hibernating-websockets).
 - Streamed request bodies. Rivet buffers the body before `on_request` sees it.
-- In the client: the BARE encoding, reading the body of a `fetch` response as a stream, queues, the SSE transport, and typed clients.
+- In the client: the BARE encoding, queues, the SSE transport, and typed clients.
 - Serverless hosts. Rivet 3.1.4 disables serverless, so a host is always a node. See [Running in production](#running-in-production).
 - Connection settings in code. The environment variables are the only way to set the endpoint, the token, the namespace and the pool.
 - Spans for SQL statements and for calls to other actors. Rivet's Node binding records both.

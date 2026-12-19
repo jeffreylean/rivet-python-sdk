@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import threading
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,12 +24,16 @@ class Seen:
 class _Gateway(BaseHTTPRequestHandler):
     """Answers `/metadata` with no overrides, action `echo` with its arguments and any other
     action with a user error, in the request's encoding. A plain request gets status 418 and
-    its method, path and body as JSON, with header `x-many` sent twice."""
+    its method, path and body as JSON, with header `x-many` sent twice; a `GET` of
+    `/request/slow` gets `one`, then `two` half a second later."""
 
     seen: list[Seen]
 
     def do_GET(self) -> None:  # noqa: N802 - the name http.server dispatches to
         self._record()
+        if "/request/slow" in self.path:
+            self._slow()
+            return
         if "/request/" in self.path:
             self._plain()
             return
@@ -62,6 +67,16 @@ class _Gateway(BaseHTTPRequestHandler):
         payload = {"method": self.command, "path": self.path, "body": body}
         many = (("x-many", "a"), ("x-many", "b"))
         self._answer(418, _json_bytes(payload), "application/json", many)
+
+    def _slow(self) -> None:
+        # Without a content length, the body ends when the connection closes.
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"one")
+        self.wfile.flush()
+        time.sleep(0.5)
+        self.wfile.write(b"two")
+        self.close_connection = True
 
     def _answer(
         self,

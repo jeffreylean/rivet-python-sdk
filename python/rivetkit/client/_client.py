@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from contextlib import AsyncExitStack
 from typing import Any, Literal, TypeVar
 from urllib.parse import quote
 
@@ -261,9 +263,11 @@ class Client:
         headers: Mapping[str, str] | None = None,
         body: bytes | None = None,
         resend: bool | None = None,
+        streamed: AsyncExitStack | None = None,
     ) -> Response:
         """Sends a request with the client's headers and credentials and returns the response,
-        whatever its status.
+        whatever its status. With `streamed`, the response's body is an async iterator of its
+        bytes, and `streamed` releases the response.
 
         When Rivet refuses a token from the client's token function as invalid or expired, the
         client gets a new one. With `resend`, which defaults to whether the method only reads,
@@ -278,7 +282,11 @@ class Client:
             if token is not None:
                 sent["x-rivet-token"] = token
             sent["x-rivet-namespace"] = settings.namespace
-            return await self._transport.request(method, url, sent, body)
+            if streamed is None:
+                return await self._transport.request(method, url, sent, body)
+            return await streamed.enter_async_context(
+                self._transport.stream(method, url, sent, body)
+            )
 
         token = await self._credential(settings)
         response = await send(token)
@@ -540,7 +548,29 @@ class ActorHandle(ActionAttributes):
         """Sends a plain HTTP request to the actor's `on_request`, which sees `path` with its
         query. Returns the response, whatever its status, with its body read whole. Raises
         `HttpRequestError` only when no response arrives. The handle's params go in the
-        `x-rivet-conn-params` header.
+        `x-rivet-conn-params` header. See `stream` for when the request is sent again."""
+        async with self.stream(path, method=method, headers=headers, body=body) as response:
+            content = await _read(response)
+        return Response(content, status=response.status, headers=response.headers)
+
+    @contextlib.asynccontextmanager
+    async def stream(
+        self,
+        path: str = "/",
+        *,
+        method: str = "GET",
+        headers: Mapping[str, str] | None = None,
+        body: bytes | str | None = None,
+    ) -> AsyncIterator[Response]:
+        """Sends a plain HTTP request as `fetch` does, and yields the response once its head
+        arrives. Its `body` is an async iterator of the bytes as they arrive:
+
+            async with handle.stream("/events") as response:
+                async for chunk in response.body:
+                    ...
+
+        Leaving the block releases the response, read or not. Reading it raises
+        `HttpRequestError` when the rest of the body does not arrive.
 
         For a handle by key, an error answer that says the actor is not running yet or is gone
         is not returned: the request is sent again until the key resolves to a running actor,
@@ -548,25 +578,39 @@ class ActorHandle(ActionAttributes):
         client = self._client
         content = body.encode() if isinstance(body, str) else body
 
-        async def send(last: bool) -> Response:
-            settings, target = await client._target(self._query)
-            response = await client._send(
-                method,
-                settings,
-                target.path + _route("request", path),
-                params=target.params,
-                headers={**(headers or {}), **await self._params_header()},
-                body=content,
-                # A request by key may create the actor, so it never goes twice.
-                resend=method in ("GET", "HEAD") and not isinstance(self._query, GetOrCreateForKey),
-            )
-            if not last and not 200 <= response.status < 300:
-                error = _error_of(response, client._encoding)
-                if isinstance(error, RivetError) and _actor_may_be_back(error):
-                    raise error
-            return response
+        async def send(last: bool) -> tuple[Response, AsyncExitStack]:
+            streamed = AsyncExitStack()
+            try:
+                settings, target = await client._target(self._query)
+                response = await client._send(
+                    method,
+                    settings,
+                    target.path + _route("request", path),
+                    params=target.params,
+                    headers={**(headers or {}), **await self._params_header()},
+                    body=content,
+                    # A request by key may create the actor, so it never goes twice.
+                    resend=method in ("GET", "HEAD")
+                    and not isinstance(self._query, GetOrCreateForKey),
+                    streamed=streamed,
+                )
+                if not last and not 200 <= response.status < 300:
+                    # An error answer is small, so it is read to see whether to send again.
+                    read = await _read(response)
+                    error = _error_of(Response(read, headers=response.headers), client._encoding)
+                    if isinstance(error, RivetError) and _actor_may_be_back(error):
+                        raise error
+                    response = Response(
+                        _replay(read), status=response.status, headers=response.headers
+                    )
+                return response, streamed
+            except BaseException:
+                await streamed.aclose()
+                raise
 
-        return await self._while_stale(send)
+        response, streamed = await self._while_stale(send)
+        async with streamed:
+            yield response
 
     async def websocket(self, path: str = "/", *, protocols: Sequence[str] = ()) -> ActorWebSocket:
         """Opens a plain WebSocket to the actor's `on_websocket`, which sees `path` with its
@@ -652,6 +696,8 @@ def _refuses_token(response: Response) -> bool:
     if named is not None:
         refused = _GROUP_CODE.fullmatch(named)
         return refused is not None and is_invalid_token(*refused.groups())
+    if not isinstance(response.body, bytes):
+        return False
     error = _error_of(response, JSON)
     return isinstance(error, RivetError) and is_invalid_token(error.group, error.code)
 
@@ -660,6 +706,23 @@ def _route(route: str, path: str) -> str:
     """`path`, with its query, under `/{route}`, as the Rust client's `normalize_fetch_path` and
     `normalize_raw_websocket_path` place it. Core strips `/{route}` again."""
     return f"/{route}/{path.lstrip('/')}"
+
+
+async def _read(response: Response) -> bytes:
+    """The whole body of a streamed response."""
+    body = response.body
+    if isinstance(body, bytes):
+        return body
+    assert isinstance(body, AsyncIterable)
+    return b"".join(
+        [bytes(chunk) if isinstance(chunk, bytes) else chunk.encode() async for chunk in body]
+    )
+
+
+async def _replay(content: bytes) -> AsyncIterator[bytes]:
+    """`content`, read already, as the body of a streamed response."""
+    if content:
+        yield content
 
 
 def _json_text(value: Any) -> str:

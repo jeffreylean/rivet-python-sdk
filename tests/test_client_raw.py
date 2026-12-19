@@ -17,6 +17,11 @@ from rivetkit.client._transport import Closed
 LOCAL = "http://127.0.0.1:6420"
 
 
+async def ticks(count):
+    for n in range(count):
+        yield f"tick {n}\n"
+
+
 def echo(actor, request):
     """Answers with the request as JSON, and status 400 for path `/bad`."""
     body = {
@@ -25,6 +30,8 @@ def echo(actor, request):
         "headers": request.headers,
         "body": (request.body or b"").decode(),
     }
+    if request.path.endswith("/ticks"):
+        return Response(ticks(3), headers={"content-type": "text/plain"})
     status = 400 if request.path.endswith("/bad") else 200
     return Response(json=body, status=status, headers={"x-echo": "yes"})
 
@@ -50,7 +57,7 @@ def run(engine, body, endpoint=LOCAL, **options):
     return asyncio.run(main())
 
 
-# fetch
+# fetch and stream
 
 
 def test_fetch_sends_the_method_headers_body_and_params_and_returns_the_response(engine):
@@ -68,6 +75,42 @@ def test_fetch_sends_the_method_headers_body_and_params_and_returns_the_response
     assert sent["headers"]["x-rivet-token"] == "default"
     # The path's query goes before the routing query.
     assert sent["url"].startswith(f"{LOCAL}/gateway/room/request/hello?x=1&rvt-namespace=")
+
+
+def test_stream_yields_the_body_as_the_actor_sends_it_and_releases_it(engine):
+    async def body(client):
+        handle = client.get_or_create("room", "k")
+        async with handle.stream("/ticks") as response:
+            assert engine.streams_open == 1
+            chunks = [chunk async for chunk in response.body]
+        return response, chunks
+
+    response, chunks = run(engine, body)
+    assert response.status == 200
+    assert response.headers["content-type"] == "text/plain"
+    assert chunks == [b"tick 0\n", b"tick 1\n", b"tick 2\n"]
+    assert engine.streams_open == 0
+
+
+def test_leaving_stream_early_releases_the_response(engine):
+    async def body(client):
+        async with client.get_or_create("room", "k").stream("/ticks") as response:
+            async for _ in response.body:
+                break
+
+    run(engine, body)
+    assert engine.streams_open == 0
+
+
+def test_stream_returns_an_error_status_with_its_body(engine):
+    async def body(client):
+        async with client.get_or_create("room", "k").stream("/bad", method="PUT") as response:
+            return response.status, b"".join([chunk async for chunk in response.body])
+
+    status, content = run(engine, body)
+    assert status == 400
+    assert json.loads(content)["method"] == "PUT"
+    assert engine.streams_open == 0
 
 
 def test_fetch_returns_an_error_status_instead_of_raising(engine):

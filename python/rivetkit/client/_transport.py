@@ -8,7 +8,9 @@ reach a caller: a failure becomes `HttpRequestError` with the library's exceptio
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Sequence
+import contextlib
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -57,6 +59,14 @@ class Transport(Protocol):
         Raises `HttpRequestError` when no response arrives."""
         ...
 
+    def stream(
+        self, method: str, url: str, headers: Mapping[str, str], body: bytes | None = None
+    ) -> AbstractAsyncContextManager[Response]:
+        """Sends one request and yields the response, whatever its status, once its head
+        arrives. Its body is an async iterator of the bytes as they arrive, which raises
+        `HttpRequestError` when the rest does not. Leaving the context releases the response."""
+        ...
+
     async def connect(
         self, url: str, subprotocols: Sequence[str], headers: Mapping[str, str]
     ) -> Socket:
@@ -75,19 +85,39 @@ class NetworkTransport:
     async def request(
         self, method: str, url: str, headers: Mapping[str, str], body: bytes | None = None
     ) -> Response:
-        http = self._http
-        if http is None:
-            # No timeout, as in the Rust and TypeScript clients: an action may run for as long
-            # as its actor allows. Callers bound a call with `asyncio.wait_for`.
-            http = self._http = httpx.AsyncClient(timeout=None)
         try:
-            response = await http.request(method, url, headers=dict(headers), content=body)
+            response = await self._client().request(
+                method, url, headers=dict(headers), content=body
+            )
         except httpx.HTTPError as error:
             raise HttpRequestError(f"Request failed: {error}") from error
         # httpx joins the values of a repeated header with commas.
         return Response(
             response.content, status=response.status_code, headers=dict(response.headers)
         )
+
+    @contextlib.asynccontextmanager
+    async def stream(
+        self, method: str, url: str, headers: Mapping[str, str], body: bytes | None = None
+    ) -> AsyncIterator[Response]:
+        opened = contextlib.AsyncExitStack()
+        try:
+            response = await opened.enter_async_context(
+                self._client().stream(method, url, headers=dict(headers), content=body)
+            )
+        except httpx.HTTPError as error:
+            raise HttpRequestError(f"Request failed: {error}") from error
+        async with opened:
+            yield Response(
+                _chunks(response), status=response.status_code, headers=dict(response.headers)
+            )
+
+    def _client(self) -> httpx.AsyncClient:
+        if self._http is None:
+            # No timeout, as in the Rust and TypeScript clients: an action may run for as long
+            # as its actor allows. Callers bound a call with `asyncio.wait_for`.
+            self._http = httpx.AsyncClient(timeout=None)
+        return self._http
 
     async def connect(
         self, url: str, subprotocols: Sequence[str], headers: Mapping[str, str]
@@ -109,6 +139,14 @@ class NetworkTransport:
         if self._http is not None:
             await self._http.aclose()
             self._http = None
+
+
+async def _chunks(response: httpx.Response) -> AsyncIterator[bytes]:
+    try:
+        async for chunk in response.aiter_bytes():
+            yield chunk
+    except httpx.HTTPError as error:
+        raise HttpRequestError(f"Reading the response failed: {error}") from error
 
 
 class _WebSocket:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import time
 
 import cbor2
 import pytest
@@ -130,6 +131,26 @@ def test_fetch_crosses_the_network_and_returns_an_error_status(gateway):
     assert (sent["method"], sent["body"]) == ("POST", "hi")
     assert sent["path"].startswith("/gateway/echo/request/hello?x=1&rvt-namespace=default&")
     assert seen[-1].headers["x-rivet-conn-params"] == '{"user":"ann"}'
+
+
+def test_a_streamed_body_arrives_as_the_actor_sends_it(gateway):
+    endpoint, _ = gateway
+
+    async def main():
+        async with Client(endpoint, disable_metadata_lookup=True) as client:
+            handle = client.get_for_id("echo", "a1")
+            async with handle.stream("/slow") as response:
+                started = time.monotonic()
+                chunks = []
+                async for chunk in response.body:
+                    chunks.append((chunk, time.monotonic() - started))
+            return response.status, chunks
+
+    status, chunks = asyncio.run(main())
+    assert status == 200
+    assert b"".join(chunk for chunk, _ in chunks) == b"onetwo"
+    assert chunks[0] == (b"one", pytest.approx(0, abs=0.3))
+    assert chunks[-1][1] >= 0.4
 
 
 async def _raw_gateway(ws, seen):

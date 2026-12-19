@@ -12,10 +12,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import itertools
 import json
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlsplit
@@ -104,6 +105,8 @@ class FakeEngine:
         """When set, refuse every other token with `auth.invalid_token`, as the engine refuses
         an expired JWT: 401 with `x-rivet-error` from the gateway, 401 from the control plane,
         and a close with 1008 for a WebSocket."""
+        self.streams_open = 0
+        """Responses the client has not released yet."""
         self.issued: list[Any] = []
         """The JSON of each `POST /auth/tokens`."""
         self.held: list[FakeSocket] = []
@@ -142,7 +145,24 @@ class FakeEngine:
     async def request(
         self, method: str, url: str, headers: Mapping[str, str], body: bytes | None = None
     ) -> Response:
-        request = Request(method, url, dict(headers), body)
+        async with self.stream(method, url, headers, body) as response:
+            assert not isinstance(response.body, bytes)
+            content = b"".join([chunk async for chunk in response.body])
+        return Response(content, status=response.status, headers=response.headers)
+
+    @contextlib.asynccontextmanager
+    async def stream(
+        self, method: str, url: str, headers: Mapping[str, str], body: bytes | None = None
+    ) -> AsyncIterator[Response]:
+        response = await self._answer(Request(method, url, dict(headers), body))
+        self.streams_open += 1
+        try:
+            yield Response(_chunks(response.body), status=response.status, headers=response.headers)
+        finally:
+            self.streams_open -= 1
+
+    async def _answer(self, request: Request) -> Response:
+        method = request.method
         self.requests.append(request)
         path = request.path
         if not path.startswith(self.base_path):
@@ -537,6 +557,18 @@ class FakeSocket(_ServedSocket):
     def _id(self, action_id: int) -> Any:
         # Core writes IDs in JSON as tagged strings, so they survive JavaScript numbers.
         return action_id if self.cbor else ["$BigInt", str(action_id)]
+
+
+async def _chunks(body: bytes | str | AsyncIterable[bytes | str]) -> AsyncIterator[bytes]:
+    """A body as the network delivers it: bytes, as they come."""
+    if isinstance(body, str):
+        body = body.encode()
+    if isinstance(body, bytes):
+        if body:
+            yield body
+        return
+    async for part in body:
+        yield part.encode() if isinstance(part, str) else part
 
 
 def _split_key(text: str, separator: str) -> Key:
