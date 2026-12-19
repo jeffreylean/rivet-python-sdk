@@ -15,11 +15,14 @@ FAILED_WAKES: set[str] = set()
 
 
 class Lifecycle(Actor):
-    async def on_migrate(self):
-        await self.ctx.sql.execute(
+    async def on_migrate(self, is_new):
+        await self.ctx.sql.execute_script(
             "CREATE TABLE IF NOT EXISTS hooks "
-            "(name TEXT PRIMARY KEY, count INTEGER NOT NULL, input TEXT)"
+            "(name TEXT PRIMARY KEY, count INTEGER NOT NULL, input TEXT);"
+            "CREATE TABLE IF NOT EXISTS migrations "
+            "(start INTEGER PRIMARY KEY, is_new INTEGER NOT NULL);"
         )
+        await self.ctx.sql.execute("INSERT INTO migrations (is_new) VALUES (?)", is_new)
 
     async def on_create(self, input):
         await self.ctx.sql.execute(
@@ -71,6 +74,12 @@ class Lifecycle(Actor):
         self.ctx.destroy()
 
     @action
+    async def migrations(self):
+        """The `is_new` that `on_migrate` got at each start, oldest first."""
+        rows = await self.ctx.sql.execute("SELECT is_new FROM migrations ORDER BY start")
+        return [bool(row["is_new"]) for row in rows]
+
+    @action
     def cleanups(self, key):
         """The cleanup hooks the actor with `key` ran, as `[hook, aborted]`."""
         return [[hook, aborted] for seen, hook, aborted in CLEANUPS if seen == key]
@@ -80,7 +89,7 @@ class FailsFirstWake(Actor):
     """Inserts its one row in `on_create` with a plain INSERT, which fails if `on_create` runs
     again, and fails its first `on_wake`."""
 
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         await self.ctx.sql.execute("CREATE TABLE IF NOT EXISTS created (id INTEGER PRIMARY KEY)")
 
     async def on_create(self, input):

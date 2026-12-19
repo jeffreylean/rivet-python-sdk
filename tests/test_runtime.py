@@ -152,8 +152,8 @@ def recorder(order):
             super().__init__(ctx)
             order.append("init")
 
-        async def on_migrate(self):
-            order.append("on_migrate")
+        async def on_migrate(self, is_new):
+            order.append(("on_migrate", is_new))
 
         async def on_create(self, input):
             order.append(("on_create", input))
@@ -186,7 +186,14 @@ def test_a_new_actor_runs_every_start_hook_in_order_then_ready_then_events(raw_i
         await serve(recorder(order), FakeActionEvent("ping"), start=start)
 
     asyncio.run(main())
-    assert order == ["init", "on_migrate", ("on_create", decoded), "on_wake", "ready", "ping"]
+    assert order == [
+        "init",
+        ("on_migrate", True),
+        ("on_create", decoded),
+        "on_wake",
+        "ready",
+        "ping",
+    ]
 
 
 def test_an_existing_actor_skips_on_create():
@@ -197,7 +204,7 @@ def test_an_existing_actor_skips_on_create():
         await serve(recorder(order), FakeActionEvent("ping"), start=start)
 
     asyncio.run(main())
-    assert order == ["init", "on_migrate", "on_wake", "ready", "ping"]
+    assert order == ["init", ("on_migrate", False), "on_wake", "ready", "ping"]
 
 
 @pytest.mark.parametrize("is_new, marked", [(True, ["initialized"]), (False, [])])
@@ -236,7 +243,15 @@ def test_a_fork_runs_on_fork_after_on_create_if_new_and_before_on_wake(is_new, r
     asyncio.run(main())
     fork = Fork(actor_id="source-1", key=("doc", 2.0), forked_at=1_700_000_000.25, input=decoded)
     created = [("on_create", None)] if is_new else []
-    assert order == ["init", "on_migrate", *created, ("on_fork", fork), "on_wake", "ready", "ping"]
+    assert order == [
+        "init",
+        ("on_migrate", is_new),
+        *created,
+        ("on_fork", fork),
+        "on_wake",
+        "ready",
+        "ping",
+    ]
 
 
 def test_an_actor_without_on_fork_starts_as_usual_on_a_fork():
@@ -409,7 +424,7 @@ def test_constructor_failure_reaches_fail_with_its_cause_and_is_logged(caplog):
 
 
 class Migrated(Actor):
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         await self.ctx.sql.execute(
             "CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, count INTEGER)"
         )
@@ -423,7 +438,7 @@ class Migrated(Actor):
         return result.one()["count"]
 
 
-def test_on_migrate_runs_in_the_migration_transaction_before_ready():
+def test_on_migrate_runs_outside_any_transaction_before_ready():
     async def main():
         start = FakeStart()
         event = FakeActionEvent("increment", 5)
@@ -432,10 +447,7 @@ def test_on_migrate_runs_in_the_migration_transaction_before_ready():
 
     start, output = asyncio.run(main())
     assert output == 5
-    log = start.ctx.sql.log
-    assert log[0] == ("begin", "rivetkit-migration", 300_000)
-    assert [entry[0] for entry in log[1:4]] == ["tx", "tx", "commit"]
-    assert log[4][0] == "db"
+    assert [entry[0] for entry in start.ctx.sql.log] == ["db", "db", "db"]
     assert start.log == ["ready"]
 
 
@@ -448,11 +460,16 @@ def test_on_migrate_is_skipped_when_not_overridden():
     assert asyncio.run(main()).ctx.sql.log == []
 
 
-def test_on_migrate_failure_rolls_back_and_fails_the_start(caplog):
+def test_on_migrate_failure_keeps_its_writes_and_fails_the_start_without_on_destroy(caplog):
+    destroyed = []
+
     class BadMigration(Actor):
-        async def on_migrate(self):
+        async def on_migrate(self, is_new):
             await self.ctx.sql.execute("CREATE TABLE half (id INTEGER)")
             raise RuntimeError("migration broke")
+
+        async def on_destroy(self):
+            destroyed.append(True)
 
     async def main():
         start = FakeStart()
@@ -464,15 +481,54 @@ def test_on_migrate_failure_rolls_back_and_fails_the_start(caplog):
         start = asyncio.run(main())
     assert start.log == ["fail"]
     assert str(start.startup.outcome[1]) == "migration broke"
-    assert start.ctx.sql.log[-1] == ("rollback",)
-    assert start.ctx.sql.rows("SELECT name FROM sqlite_master WHERE name = 'half'") == []
+    assert start.ctx.sql.rows("SELECT name FROM sqlite_master WHERE name = 'half'") != []
+    assert destroyed == []
     [record] = caplog.records
     assert record.exc_info is not None
 
 
+@pytest.mark.parametrize("reason, destroyed", [("destroy", [True]), ("sleep", [])])
+def test_a_stop_during_on_migrate_cancels_it_and_a_destroy_runs_on_destroy(
+    caplog, reason, destroyed
+):
+    order = []
+    ctx = FakeContext()
+
+    class Hangs(Actor):
+        async def on_migrate(self, is_new):
+            ctx.stop_start(reason)
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                order.append("on_migrate cancelled")
+                raise
+
+        async def on_wake(self):
+            order.append("on_wake")
+
+        async def on_destroy(self):
+            order.append(("on_destroy", self.ctx.aborted))
+
+    async def main():
+        start = FakeStart(ctx=ctx)
+        with pytest.raises(RivetError):
+            await run_actor(define_actor("hangs", Hangs), start)
+        return start
+
+    with caplog.at_level(logging.INFO, logger="rivetkit"):
+        start = asyncio.run(main())
+    assert order == ["on_migrate cancelled", *[("on_destroy", True) for _ in destroyed]]
+    assert start.log == ["fail"]
+    exc = start.startup.outcome[1]
+    assert (exc.group, exc.code) == ("actor", "stopping")
+    # A stop is no failure, so the start is logged without a traceback.
+    [record] = caplog.records
+    assert (record.levelno, record.exc_info) == (logging.INFO, None)
+
+
 def test_on_migrate_past_on_migrate_timeout_fails_the_start_with_callback_timed_out():
     class Hangs(Actor):
-        async def on_migrate(self):
+        async def on_migrate(self, is_new):
             await asyncio.Event().wait()
 
     async def main():
@@ -489,12 +545,11 @@ def test_on_migrate_past_on_migrate_timeout_fails_the_start_with_callback_timed_
     assert (exc.group, exc.code) == ("actor", "callback_timed_out")
     assert exc.message == "callback `on_migrate` timed out after 10 ms"
     assert exc.metadata == {"callback_name": "on_migrate", "duration_ms": 10}
-    assert start.ctx.sql.log[-1] == ("rollback",)
 
 
 def test_on_migrate_that_raises_timeout_error_itself_keeps_its_own_error():
     class Raises(Actor):
-        async def on_migrate(self):
+        async def on_migrate(self, is_new):
             raise asyncio.TimeoutError("the hook's own timeout")
 
     async def main():

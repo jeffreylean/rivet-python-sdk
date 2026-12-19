@@ -7,7 +7,7 @@ import asyncio
 import contextlib
 import itertools
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -571,6 +571,9 @@ class FakeContext:
     client_pool_name: str | None = "default"
     log: list[Any] = field(default_factory=list)
     """`"initialized"` once the runtime marked the actor initialized."""
+    startup_stop: Literal["sleep", "destroy"] | None = None
+    """Why the engine stopped the start, once `stop_start` ran."""
+    startup_stopped: asyncio.Event = field(default_factory=asyncio.Event)
 
     @property
     def aborted(self) -> bool:
@@ -578,6 +581,30 @@ class FakeContext:
 
     async def mark_initialized(self) -> None:
         self.log.append("initialized")
+
+    def stop_start(self, reason: Literal["sleep", "destroy"]) -> None:
+        """The engine stopping the start before it finished."""
+        self.startup_stop = reason
+        self.startup_stopped.set()
+
+    async def run_migration(self, migration: Awaitable[None]) -> None:
+        """Runs `migration` as core does: until it ends, or until `stop_start` cancels it."""
+        task = asyncio.ensure_future(migration)
+        stopped = asyncio.ensure_future(self.startup_stopped.wait())
+        await asyncio.wait((task, stopped), return_when=asyncio.FIRST_COMPLETED)
+        stopped.cancel()
+        if not self.startup_stopped.is_set():
+            return await task
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        self.abort.set()
+        raise RivetError("actor", "stopping", "Actor is stopping.")
+
+    async def run_destroy_after_migration_abort(
+        self, on_destroy: Callable[[], Awaitable[Any]]
+    ) -> None:
+        if self.startup_stop == "destroy":
+            await on_destroy()
 
     def conns(self) -> list[FakeConn]:
         return list(self.connections.values())

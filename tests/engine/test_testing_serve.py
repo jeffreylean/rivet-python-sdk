@@ -10,7 +10,7 @@ from rivetkit.testing import serve
 class Counter(Actor):
     step = 1
 
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         await self.ctx.sql.execute(
             "CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, count INTEGER NOT NULL)"
         )

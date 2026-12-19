@@ -37,8 +37,11 @@ class Actor:
     def __init__(self, ctx: ActorContext) -> None:
         self.ctx = ctx
 
-    def on_migrate(self) -> Awaitable[None] | None:
-        """Runs on every start, first, inside one SQL transaction."""
+    def on_migrate(self, is_new: bool) -> Awaitable[None] | None:
+        """Runs on every start, first. `is_new` is True on the actor's first start. It runs in
+        no transaction; `self.ctx.sql.transaction()` groups statements that must apply together.
+        When the engine stops the start, it is cancelled; when the engine destroyed the actor,
+        `on_destroy` runs next."""
 
     def on_create(self, input: Any) -> Awaitable[None] | None:
         """Runs on the first start only, after `on_migrate`. `input` is the decoded input the

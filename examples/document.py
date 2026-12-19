@@ -8,7 +8,7 @@ from rivetkit import Actor, Registry, UserError, action
 
 
 class Document(Actor):
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         await self.ctx.sql.execute(
             "CREATE TABLE IF NOT EXISTS document (id INTEGER PRIMARY KEY CHECK (id = 1), "
             "title TEXT NOT NULL, body TEXT NOT NULL, forked_from TEXT)"

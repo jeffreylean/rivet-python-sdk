@@ -8,7 +8,7 @@ from rivetkit import Actor, ActorOptions, Registry, action
 
 
 class Napper(Actor):
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         await self.ctx.sql.execute(
             "CREATE TABLE IF NOT EXISTS hooks "
             "(id INTEGER PRIMARY KEY, hook TEXT NOT NULL, at REAL NOT NULL)"

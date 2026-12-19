@@ -7,7 +7,7 @@ from rivetkit import Actor, Registry, UserError, action
 
 
 class Counter(Actor):
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         # Runs on every start, so it must be safe to run again.
         await self.ctx.sql.execute(
             "CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, count INTEGER NOT NULL)"

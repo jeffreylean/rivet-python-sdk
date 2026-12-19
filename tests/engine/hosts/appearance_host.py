@@ -11,7 +11,7 @@ os.environ["_RIVET_TEST_INSPECTOR_TOKEN"] = "python-sdk-inspector-token"
 
 
 class Showcase(Actor):
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         await self.ctx.sql.execute(
             "CREATE TABLE IF NOT EXISTS requests (seq INTEGER PRIMARY KEY AUTOINCREMENT, "
             "path TEXT NOT NULL)"

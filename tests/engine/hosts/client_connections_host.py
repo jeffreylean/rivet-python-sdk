@@ -4,7 +4,7 @@ from rivetkit import Actor, Registry, UserError, action
 
 
 class Room(Actor):
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         await self.ctx.sql.execute(
             "CREATE TABLE IF NOT EXISTS disconnects (conn_id TEXT PRIMARY KEY)"
         )

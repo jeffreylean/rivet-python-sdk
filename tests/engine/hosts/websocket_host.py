@@ -7,7 +7,7 @@ from rivetkit import Actor, Registry, UserError, action
 
 
 class Echo(Actor):
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         await self.ctx.sql.execute(
             "CREATE TABLE IF NOT EXISTS hooks "
             "(seq INTEGER PRIMARY KEY AUTOINCREMENT, hook TEXT NOT NULL, value TEXT)"

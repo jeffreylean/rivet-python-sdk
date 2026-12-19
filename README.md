@@ -403,7 +403,7 @@ Hooks have empty defaults. Override one with a sync or an async method; both typ
 
 | Hook | When it runs | Time limit |
 | --- | --- | --- |
-| `on_migrate(self)` | Every start, first, inside one SQL transaction. | `on_migrate_timeout` |
+| `on_migrate(self, is_new)` | Every start, first. `is_new` is `True` on the actor's first start. It runs in no transaction. | `on_migrate_timeout` |
 | `on_create(self, input)` | The first start only, after `on_migrate`. `input` is the decoded create input, or `None`. | None |
 | `on_fork(self, fork)` | The first start of a fork, after `on_migrate`, in place of `on_create`. See [Forking](#forking). | 5 seconds |
 | `on_wake(self)` | Every start, last. Requests wait until it finishes. | None |
@@ -412,6 +412,8 @@ Hooks have empty defaults. Override one with a sync or an async method; both typ
 | `on_before_action_response(self, name, args, output)` | After each action returned, before its output is sent. Returns the output to send. | `action_timeout`, of its own |
 
 A hook that raises during a start fails the start, and the runtime logs the traceback. Callers then get HTTP 503. When `on_migrate` or `on_fork` runs past its limit, it is cancelled and the start fails with group `actor`, code `callback_timed_out`. When the shutdown grace period ends, a running `on_sleep` or `on_destroy` is cancelled.
+
+When Rivet stops a start while `on_migrate` runs, as it does when the host loses its engine connection, `on_migrate` is cancelled and the start ends with group `actor`, code `stopping`. When the stop destroys the actor, `on_destroy` then runs within the shutdown grace period, as in Rivet's TypeScript runtime. Rivet engine 3.1.4 holds a destroy until the start finishes, so a destroy does not cut `on_migrate` short there. To apply several migration statements together, put them in `async with self.ctx.sql.transaction():`.
 
 `on_before_action_response` runs for every run of an action: a client's call, and the runs of schedules and cron jobs. `args` is a tuple of the decoded arguments. What it returns is the output the client receives. `self.ctx.conn` and `self.ctx.scheduled_fire` are those of the action. An error it raises fails the action as an error from the action does, so a cron run records it as its error. Past its limit it fails with code `action_timed_out`. It does not run when the action raised.
 
@@ -596,7 +598,7 @@ The SQLite database is the only durable storage. This SDK has no actor state and
 - `await self.ctx.sql.execute(sql, {"title": title})` runs one statement with named parameters from one mapping. The SQL names a parameter `:title`, `@title`, or `$title`. Each name reads the key as written, such as `"$title"`, and otherwise the bare key `"title"`. A name that appears twice binds one value, and keys that the SQL does not use are ignored. Names inside string literals, quoted identifiers, and comments are not parameters, so `'mailto:joe'` binds nothing. `execute` raises `ValueError` when a name has no value, when the SQL has a `?` parameter, and when it has no named parameter. It raises `TypeError` when the mapping comes with other parameters.
 - The result is a `SqlResult`, a sequence of rows. Each row is a `dict` of column name to value. `result.one()` returns the single row, and `columns`, `changes`, and `last_insert_row_id` describe the statement.
 - `await self.ctx.sql.execute_script(sql)` runs every statement of `sql` in order and returns `None`. It takes no parameters. Inside a transaction, it runs in the transaction. Outside one, each statement commits on its own. `execute` still runs exactly one statement and refuses SQL that holds more.
-- `async with self.ctx.sql.transaction():` runs the block in one transaction. The transaction commits when the block ends and rolls back when the block raises. `execute` and `execute_script` calls inside the block run in the transaction, and so do the calls in `on_migrate`. Transactions do not nest.
+- `async with self.ctx.sql.transaction():` runs the block in one transaction. The transaction commits when the block ends and rolls back when the block raises. `execute` and `execute_script` calls inside the block run in the transaction. Transactions do not nest.
 
 ### Schedules
 

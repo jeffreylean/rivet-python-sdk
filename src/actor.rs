@@ -3,19 +3,22 @@ use std::sync::{Arc, Mutex, PoisonError};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyFloat, PyString, PyTuple};
+use pyo3_async_runtimes::TaskLocals;
 use rivet_error::RivetError;
 use rivetkit_core::{
 	ActorContext as CoreActorContext, ActorForkStart, ActorKey, ActorKeySegment, ActorWorkKind,
 	ActorWorkRegion, ForkLink, StateDelta,
 };
+use tokio_util::sync::CancellationToken;
 
 use crate::conn::Conn;
-use crate::error::{to_core_error, to_py_err};
+use crate::error::{py_err_to_core, to_core_error, to_py_err};
 use crate::events::ActorEvents;
 use crate::reply::OnceReply;
 use crate::runtime;
 use crate::schedule::{Cron, Schedule};
 use crate::sql::Database;
+use crate::task;
 
 /// One actor start, handed to the Python entry. Python signals `ready()` after its startup
 /// preamble, or `fail(exc)` with the cause.
@@ -185,6 +188,49 @@ impl ActorContext {
 		})
 	}
 
+	/// Runs `migration`, the awaitable of `on_migrate`, as a task until it settles or the engine
+	/// stops this start, as the Node binding runs `onMigrate`. A stop cancels the task and fails
+	/// with `actor/stopping`; an exception the task raises comes back as itself.
+	fn run_migration<'py>(&self, migration: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+		let py = migration.py();
+		let ctx = self.inner.clone();
+		let migration = task::run_task(&current_locals(py)?, migration)?;
+		runtime::future_into_py(py, async move {
+			let migration = async move { migration.await.map(drop).map_err(anyhow::Error::new) };
+			// The Node binding hands these tokens to `onMigrate` to stop it; a Python task is
+			// cancelled instead, so no one waits on them.
+			ctx.run_migration(
+				migration,
+				CancellationToken::new(),
+				CancellationToken::new(),
+			)
+			.await
+			.map_err(|error| error.downcast::<PyErr>().unwrap_or_else(to_py_err))
+		})
+	}
+
+	/// Runs the awaitable that `on_destroy()` returns when the engine destroyed the actor while
+	/// `on_migrate` ran, as the Node binding does after a failed start. Core gives it the sleep
+	/// grace period and logs its failure.
+	fn run_destroy_after_migration_abort<'py>(
+		&self,
+		on_destroy: Bound<'py, PyAny>,
+	) -> PyResult<Bound<'py, PyAny>> {
+		let py = on_destroy.py();
+		let ctx = self.inner.clone();
+		let locals = current_locals(py)?;
+		let on_destroy = on_destroy.unbind();
+		runtime::future_into_py(py, async move {
+			ctx.run_destroy_after_migration_abort(async move {
+				let destroy =
+					Python::attach(|py| task::run_task(&locals, on_destroy.bind(py).call0()?))?;
+				destroy.await.map(drop).map_err(py_err_to_core)
+			})
+			.await;
+			Ok(())
+		})
+	}
+
 	/// True once the actor started to shut down.
 	#[getter]
 	fn aborted(&self) -> bool {
@@ -268,6 +314,11 @@ impl ActorContext {
 /// One fork as `(actor_id, key, forked_at)`: the source actor and when the fork was made, in Unix
 /// milliseconds.
 type Link<'py> = (String, Bound<'py, PyTuple>, i64);
+
+/// The running event loop and the caller's context, for a task that runs as the caller would.
+fn current_locals(py: Python<'_>) -> PyResult<TaskLocals> {
+	TaskLocals::with_running_loop(py)?.copy_context(py)
+}
 
 fn link<'py>(py: Python<'py>, fork: &ForkLink) -> PyResult<Link<'py>> {
 	Ok((fork.actor_id.clone(), key(py, &fork.key)?, fork.forked_at))

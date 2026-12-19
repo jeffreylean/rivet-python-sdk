@@ -7,7 +7,7 @@ from rivetkit import Actor, ActorOptions, Registry, action
 
 
 class Sleeper(Actor):
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         await self.ctx.sql.execute(
             "CREATE TABLE IF NOT EXISTS events "
             "(seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, value TEXT)"

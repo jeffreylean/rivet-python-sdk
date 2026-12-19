@@ -8,7 +8,7 @@ from rivetkit import Actor, ActorOptions, Registry, UserError, action
 
 
 class Wrapper(Actor):
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         await self.ctx.sql.execute(
             "CREATE TABLE IF NOT EXISTS seen (seq INTEGER PRIMARY KEY AUTOINCREMENT, "
             "name TEXT NOT NULL, args TEXT NOT NULL, fire TEXT)"

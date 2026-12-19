@@ -10,7 +10,7 @@ class Room(Actor):
         super().__init__(ctx)
         self.connected = set()
 
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         await self.ctx.sql.execute(
             "CREATE TABLE IF NOT EXISTS disconnects (conn_id TEXT PRIMARY KEY)"
         )

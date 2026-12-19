@@ -7,7 +7,7 @@ it with fakes and no engine.
 from __future__ import annotations
 
 import math
-from typing import Any, Awaitable, Literal, Protocol, Union, overload
+from typing import Any, Awaitable, Callable, Literal, Protocol, Union, overload
 
 
 ExecuteOutput = tuple[list[str], list[list[Any]], int, Union[int, None]]
@@ -233,6 +233,18 @@ class ActorContext(Protocol):
     def mark_initialized(self) -> Awaitable[None]:
         """Records that the actor has initialized and writes it at once, so the next start is
         not new."""
+        ...
+
+    def run_migration(self, migration: Awaitable[None]) -> Awaitable[None]:
+        """Runs `migration` as a task until it ends or the engine stops the start, which cancels
+        it and raises `actor/stopping`."""
+        ...
+
+    def run_destroy_after_migration_abort(
+        self, on_destroy: Callable[[], Awaitable[Any]]
+    ) -> Awaitable[None]:
+        """Runs what `on_destroy()` returns when the engine destroyed the actor during
+        `run_migration`, within the sleep grace period; does nothing otherwise."""
         ...
 
     def sleep(self) -> None: ...

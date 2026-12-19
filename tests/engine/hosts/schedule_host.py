@@ -9,7 +9,7 @@ from rivetkit import Actor, ActorOptions, Registry, UserError, action
 
 
 class Planner(Actor):
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         await self.ctx.sql.execute(
             "CREATE TABLE IF NOT EXISTS runs "
             "(id INTEGER PRIMARY KEY, action TEXT NOT NULL, args TEXT NOT NULL, fire TEXT, "

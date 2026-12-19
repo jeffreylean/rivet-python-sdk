@@ -8,7 +8,7 @@ class Counter(Actor):
         super().__init__(ctx)
         self.calls = 0
 
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         await self.ctx.sql.execute(
             "CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, count INTEGER NOT NULL)"
         )
@@ -28,7 +28,7 @@ class Counter(Actor):
 
 
 class Notes(Actor):
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         await self.ctx.sql.execute(
             "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL)"
         )
@@ -131,7 +131,7 @@ class Notes(Actor):
 
 
 class BrokenMigration(Actor):
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         raise RuntimeError("this migration always fails")
 
     @action

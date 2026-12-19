@@ -14,7 +14,7 @@ WEEK = 7 * 24 * 60 * 60
 
 
 class Reminders(Actor):
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         await self.ctx.sql.execute(
             "CREATE TABLE IF NOT EXISTS sent "
             "(id INTEGER PRIMARY KEY, schedule_id TEXT, text TEXT NOT NULL, sent_at REAL NOT NULL)"

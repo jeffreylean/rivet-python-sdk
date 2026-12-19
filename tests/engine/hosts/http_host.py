@@ -12,7 +12,7 @@ class Echo(Actor):
         super().__init__(ctx)
         self.released = asyncio.Event()
 
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         await self.ctx.sql.execute(
             "CREATE TABLE IF NOT EXISTS hooks "
             "(seq INTEGER PRIMARY KEY AUTOINCREMENT, hook TEXT NOT NULL, value TEXT)"

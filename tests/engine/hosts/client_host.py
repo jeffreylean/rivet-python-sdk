@@ -11,7 +11,7 @@ class Ledger(Actor):
         super().__init__(ctx)
         self.before_connect = None
 
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         await self.ctx.sql.execute(
             "CREATE TABLE IF NOT EXISTS ledger "
             "(id INTEGER PRIMARY KEY, total INTEGER NOT NULL, input TEXT NOT NULL)"

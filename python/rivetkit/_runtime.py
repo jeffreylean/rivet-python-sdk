@@ -26,10 +26,6 @@ log = logging.getLogger("rivetkit")
 
 _T = TypeVar("_T")
 
-# `on_migrate` runs as the TypeScript runtime runs `onMigrate`.
-MIGRATION_TRANSACTION = "rivetkit-migration"
-MIGRATION_TRANSACTION_TIMEOUT = 300.0
-
 # `docs/actors/limits.mdx` in Rivet's repository gives `onFork` 5 seconds on the native runtime.
 ON_FORK_TIMEOUT = 5.0
 
@@ -42,17 +38,19 @@ async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) ->
     `on_migrate`, actions and the connection hooks have the limits of the definition's options.
     """
     ctx = ActorContext(start.ctx)
+    actor: Actor | None = None
     try:
         try:
             actor = definition.cls(ctx)
             if _overrides(definition, "on_migrate"):
                 limit = definition.options.on_migrate_timeout
-                async with ctx.sql.transaction(
-                    name=MIGRATION_TRANSACTION, timeout=MIGRATION_TRANSACTION_TIMEOUT
-                ):
-                    await _within(
-                        limit, _call(actor.on_migrate), _callback_timed_out("on_migrate", limit)
+                await start.ctx.run_migration(
+                    _within(
+                        limit,
+                        _call(actor.on_migrate, start.is_new),
+                        _callback_timed_out("on_migrate", limit),
                     )
+                )
             if start.is_new:
                 if _overrides(definition, "on_create"):
                     await _call(actor.on_create, _codec.decode_optional(start.input))
@@ -68,7 +66,16 @@ async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) ->
             if _overrides(definition, "on_wake"):
                 await _call(actor.on_wake)
         except Exception as exc:
-            log.exception("actor %r (%s) failed to start", definition.name, start.ctx.actor_id)
+            if _is_stopping(exc):
+                log.info(
+                    "actor %r (%s) stopped while starting", definition.name, start.ctx.actor_id
+                )
+            else:
+                log.exception("actor %r (%s) failed to start", definition.name, start.ctx.actor_id)
+            if actor is not None and _overrides(definition, "on_destroy"):
+                await start.ctx.run_destroy_after_migration_abort(
+                    functools.partial(_call, actor.on_destroy)
+                )
             start.fail(exc)
             raise
         start.ready()
@@ -485,6 +492,11 @@ async def _within(seconds: float, work: Awaitable[_T], timed_out: RivetError) ->
         if task.cancelled():
             raise timed_out
         raise  # `work` raised the TimeoutError itself
+
+
+def _is_stopping(exc: Exception) -> bool:
+    """True for core's error when the engine stops a start that has not finished."""
+    return isinstance(exc, RivetError) and (exc.group, exc.code) == ("actor", "stopping")
 
 
 def _callback_timed_out(hook: str, seconds: float) -> RivetError:

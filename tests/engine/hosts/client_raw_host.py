@@ -7,7 +7,7 @@ from rivetkit import Actor, Registry, Response, UserError, action
 
 
 class Echo(Actor):
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         await self.ctx.sql.execute(
             "CREATE TABLE IF NOT EXISTS params (seq INTEGER PRIMARY KEY, params TEXT)"
         )

@@ -16,7 +16,7 @@ class ChatRoom(Actor):
         # state per connection, and no connection outlives the actor's memory.
         self.names = {}
 
-    async def on_migrate(self):
+    async def on_migrate(self, is_new):
         await self.ctx.sql.execute(
             "CREATE TABLE IF NOT EXISTS messages "
             "(id INTEGER PRIMARY KEY, name TEXT NOT NULL, text TEXT NOT NULL)"
