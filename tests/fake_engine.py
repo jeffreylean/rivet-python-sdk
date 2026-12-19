@@ -98,6 +98,9 @@ class FakeEngine:
         """Answer every `PUT /actors` with `actor.key_reserved_in_different_datacenter`."""
         self.unreachable = False
         """Fail every WebSocket open."""
+        self.hold_init = False
+        """Leave each connection that opens without its `Init` until `release_init()`."""
+        self.held: list[FakeSocket] = []
         self.dials: list[Dial] = []
         self.sockets: list[FakeSocket] = []
         self.raw_sockets: list[FakeRawSocket] = []
@@ -213,8 +216,19 @@ class FakeEngine:
             socket.push_error(error, None)
             socket.close_from_server(1011, f"{error.group}.{error.code}#ray")
             return socket
-        socket.push("Init", {"actorId": actor.actor_id, "connectionId": socket.connection_id})
+        if self.hold_init:
+            self.held.append(socket)
+        else:
+            socket.push_init()
         return socket
+
+    def release_init(self) -> None:
+        """Sends the `Init` of every held connection that is still open."""
+        self.hold_init = False
+        for socket in self.held:
+            if socket.closed is None:
+                socket.push_init()
+        self.held.clear()
 
     def open_sockets(self, actor_id: str | None = None) -> list[FakeSocket]:
         return [
@@ -438,8 +452,12 @@ class FakeSocket(_ServedSocket):
         self.subscriptions: set[str] = set()
         self.received: list[dict[str, Any]] = []
         """The messages the client sent, decoded."""
+        self.broken = False
+        """Raise from `send`, as a socket whose network failed under it would."""
 
     async def send(self, frame: Frame) -> None:
+        if self.broken:
+            raise OSError("the network failed")
         if self.closed is not None:
             return
         assert isinstance(frame, bytes) == self.cbor, "CBOR is binary and JSON is text"
@@ -461,7 +479,10 @@ class FakeSocket(_ServedSocket):
         if output is not NO_REPLY:
             self.push("ActionResponse", {"id": self._id(val["id"]), "output": output})
 
-    def push(self, tag: str, val: dict[str, Any]) -> None:
+    def push_init(self) -> None:
+        self.push("Init", {"actorId": self.actor_id, "connectionId": self.connection_id})
+
+    def push(self, tag: str, val: Any) -> None:
         message = {"body": {"tag": tag, "val": val}}
         self._inbox.put_nowait(cbor2.dumps(message) if self.cbor else json.dumps(message))
 

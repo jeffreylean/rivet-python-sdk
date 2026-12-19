@@ -148,7 +148,7 @@ def test_close_ends_the_connection_and_nothing_reconnects(host, key):
 
     observer_id, conn_ids, status = run(body)
     assert conn_ids == [observer_id]
-    assert status is ConnectionStatus.DISCONNECTED
+    assert status is ConnectionStatus.IDLE
 
 
 def test_a_connection_to_a_destroyed_actor_stops_reconnecting(host, key):

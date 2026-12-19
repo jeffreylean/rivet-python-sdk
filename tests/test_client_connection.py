@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 import pytest
 from fake_engine import NO_REPLY, FakeEngine
@@ -16,13 +17,15 @@ from rivetkit.client import (
     ActorConnDisposed,
     Client,
     ConnectionStatus,
-    HttpRequestError,
 )
 from rivetkit.client import _connection
+from rivetkit.client._transport import Closed
 
 LOCAL = "http://127.0.0.1:6420"
 ENCODINGS = ["cbor", "json"]
 CONNECTED = ConnectionStatus.CONNECTED
+DISCONNECTED = ConnectionStatus.DISCONNECTED
+IDLE = ConnectionStatus.IDLE
 
 
 def whoami(actor):
@@ -53,7 +56,7 @@ def closed_room(actor, params):
 
 @pytest.fixture(autouse=True)
 def fast_retries(monkeypatch):
-    # The backoff starts at 1 s; tests wait milliseconds instead.
+    # The backoff starts at 0.25 s; tests wait milliseconds instead.
     monkeypatch.setattr(_connection, "_RETRY_FIRST", 0.01)
     monkeypatch.setattr(_connection, "_RETRY_MAX", 0.04)
 
@@ -163,12 +166,13 @@ def test_a_connection_by_id_reaches_the_actor_in_the_clients_namespace(engine):
 
 def test_an_action_waits_while_the_connection_opens(engine):
     async def body(client):
-        engine.unreachable = True
+        engine.hold_init = True
         conn = client.get_or_create("room", "k").connect()
         pending = asyncio.ensure_future(conn.echo("queued"))
-        await until(lambda: len(engine.dials) >= 2)
+        await until(lambda: engine.held)
+        await asyncio.sleep(0.01)
         assert not pending.done()
-        engine.unreachable = False
+        engine.release_init()
         return await pending
 
     assert run(engine, body) == ["queued"]
@@ -176,15 +180,29 @@ def test_an_action_waits_while_the_connection_opens(engine):
 
 def test_a_cancelled_action_that_was_never_sent_never_reaches_the_actor(engine):
     async def body(client):
-        engine.unreachable = True
+        engine.hold_init = True
         conn = client.get_or_create("room", "k").connect()
         with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(conn.echo("abandoned"), 0.02)
-        engine.unreachable = False
+        engine.release_init()
         assert await conn.echo("kept") == ["kept"]
 
     run(engine, body)
     assert [socket.sent_actions() for socket in engine.sockets] == [["echo"]]
+
+
+def test_an_action_queued_while_an_attempt_fails_fails_with_that_error(engine):
+    async def body(client):
+        engine.unreachable = True
+        conn = client.get_or_create("room", "k").connect()
+        with pytest.raises(RivetError) as caught:
+            await conn.echo("queued")
+        engine.unreachable = False
+        return caught.value, await conn.echo("after")
+
+    error, after = run(engine, body)
+    assert (error.group, error.code) == ("client", "connection_open_interrupted")
+    assert after == ["after"]
 
 
 def test_arguments_outside_the_value_model_raise_type_error(engine):
@@ -299,20 +317,14 @@ def test_the_lifecycle_callbacks_follow_the_connection(engine):
     async def body(client):
         conn = client.get_or_create("room", "k").connect()
         seen = record(conn)
-        assert conn.status is ConnectionStatus.IDLE
+        assert conn.status is ConnectionStatus.CONNECTING
         await until(lambda: conn.status is CONNECTED)
         await conn.close()
         return seen, conn.status
 
     seen, status = run(engine, body)
-    assert seen == [
-        ConnectionStatus.CONNECTING,
-        CONNECTED,
-        "open",
-        ConnectionStatus.DISCONNECTED,
-        "close",
-    ]
-    assert status is ConnectionStatus.DISCONNECTED
+    assert seen == [CONNECTED, "open", IDLE, "close"]
+    assert status is IDLE
 
 
 def test_a_dropped_connection_reopens_and_its_subscriptions_still_deliver(engine):
@@ -334,15 +346,14 @@ def test_a_dropped_connection_reopens_and_its_subscriptions_still_deliver(engine
     got, seen = run(engine, body)
     assert got == ["after"]
     assert seen == [
-        ConnectionStatus.CONNECTING,
         CONNECTED,
         "open",
-        ConnectionStatus.DISCONNECTED,
+        DISCONNECTED,
         "close",
         ConnectionStatus.CONNECTING,
         CONNECTED,
         "open",
-        ConnectionStatus.DISCONNECTED,
+        IDLE,
         "close",
     ]
 
@@ -379,12 +390,12 @@ def test_an_action_queued_while_the_connection_is_down_is_sent_when_it_reopens(e
     async def body(client):
         conn = client.get_or_create("room", "k").connect()
         await until(lambda: conn.status is CONNECTED)
-        engine.unreachable = True
+        engine.hold_init = True
         engine.drop(engine.open_sockets()[0].actor_id)
-        await until(lambda: len(engine.dials) >= 3)
+        await until(lambda: engine.held)
         queued = asyncio.ensure_future(conn.echo("queued"))
         await asyncio.sleep(0.01)
-        engine.unreachable = False
+        engine.release_init()
         result = await queued
         await conn.close()
         return result
@@ -405,25 +416,187 @@ def test_a_failed_open_reports_its_error_and_is_retried(engine):
         return errors
 
     errors = run(engine, body)
-    assert all(isinstance(error, HttpRequestError) for error in errors)
+    assert {(error.group, error.code) for error in errors} == {
+        ("client", "connection_open_interrupted")
+    }
+    assert "connection refused" in errors[0].message
 
 
-def test_a_connection_on_before_connect_rejects_reports_that_error(engine):
+def test_an_attempt_that_gets_no_init_in_time_is_retried_and_keeps_its_actions(engine, monkeypatch):
+    monkeypatch.setattr(_connection, "_CONNECT_TIMEOUT", 0.02)
+
+    async def body(client):
+        engine.hold_init = True
+        conn = client.get_or_create("room", "k").connect()
+        errors = []
+        conn.on_error(errors.append)
+        pending = asyncio.ensure_future(conn.echo("kept"))
+        await until(lambda: len(engine.dials) >= 2)
+        assert not pending.done()
+        engine.release_init()
+        return errors, await pending
+
+    errors, result = run(engine, body)
+    # As in TypeScript, a timed-out attempt is logged, not reported.
+    assert errors == []
+    assert result == ["kept"]
+    assert engine.sockets[0].closed == Closed(1000, "Connect timeout")
+
+
+def test_a_refused_open_waits_the_hint_it_carries(engine):
+    async def body(client):
+        engine.refuse_next(
+            "connect",
+            RivetError("guard", "service_unavailable", "busy", metadata={"retry_after_ms": 100}),
+        )
+        conn = client.get_or_create("room", "k").connect()
+        errors = []
+        conn.on_error(errors.append)
+        await until(lambda: errors)
+        refused = time.monotonic()
+        await conn.wait_open()
+        return errors[0], time.monotonic() - refused
+
+    error, waited = run(engine, body)
+    assert error.metadata == {"retry_after_ms": 100}
+    assert "retry automatically after at least 100 ms" in error.message
+    assert waited >= 0.1
+
+
+def test_a_refusal_from_on_before_connect_stops_the_connection_for_good(engine):
     async def body(client):
         conn = client.get_or_create("room", "k", params={"reject": True}).connect()
         errors = []
         conn.on_error(errors.append)
-        await until(lambda: errors)
-        await conn.close()
-        return errors[0], conn
+        with pytest.raises(UserError) as waited:
+            await conn.wait_open()
+        with pytest.raises(UserError) as later:
+            await conn.echo(1)
+        await asyncio.sleep(0.05)
+        return errors, waited.value, later.value, conn.status
 
-    error, conn = run(engine, body)
-    assert isinstance(error, UserError)
+    errors, waited, later, status = run(engine, body)
+    (error,) = errors
     assert (error.code, error.message, error.metadata) == (
         "room_closed",
         "this room is closed",
         {"reject": True},
     )
+    assert waited.code == later.code == "room_closed"
+    assert status is IDLE
+    assert len(engine.dials) == 1
+
+
+def test_an_error_the_actor_sends_for_the_connection_fails_its_actions(engine):
+    async def body(client):
+        conn = client.get_or_create("room", "k").connect()
+        errors = []
+        conn.on_error(errors.append)
+        hanging = asyncio.ensure_future(conn.hang())
+        await until(lambda: engine.open_sockets() and engine.open_sockets()[0].received)
+        engine.open_sockets()[0].push_error(RivetError("actor", "overloaded", "too busy"), None)
+        with pytest.raises(RivetError) as caught:
+            await hanging
+        return caught.value, errors, await conn.echo("after")
+
+    error, errors, after = run(engine, body)
+    assert (error.group, error.code) == ("actor", "overloaded")
+    assert errors == [error]
+    assert after == ["after"]
+    assert len(engine.dials) == 1
+
+
+def test_an_error_message_the_client_cannot_read_is_ignored(engine, caplog):
+    async def body(client):
+        async with client.get_or_create("room", "k").connect() as conn:
+            await conn.wait_open()
+            engine.open_sockets()[0].push("Error", "not an object")
+            return await conn.echo("after")
+
+    with caplog.at_level(logging.WARNING, logger="rivetkit.client"):
+        assert run(engine, body) == ["after"]
+    assert "cannot read" in caplog.text
+
+
+def test_a_failed_send_ends_the_attempt_and_the_connection_reopens(engine, caplog):
+    async def body(client):
+        async with client.get_or_create("room", "k").connect() as conn:
+            await conn.wait_open()
+            engine.open_sockets()[0].broken = True
+            with pytest.raises(ActorClientError) as caught:
+                await conn.echo("lost")
+            await until(lambda: len(engine.open_sockets()) == 1)
+            return caught.value, await conn.echo("after")
+
+    with caplog.at_level(logging.ERROR, logger="rivetkit.client"):
+        error, after = run(engine, body)
+    assert "code: 1011" in str(error)
+    assert after == ["after"]
+    assert "the network failed" in caplog.text
+
+
+def test_wait_open_returns_once_the_actor_sent_its_init(engine):
+    async def body(client):
+        engine.hold_init = True
+        async with client.get_or_create("room", "k").connect() as conn:
+            waiting = asyncio.ensure_future(conn.wait_open())
+            await until(lambda: engine.held)
+            await asyncio.sleep(0.01)
+            assert not waiting.done()
+            engine.release_init()
+            await waiting
+            await conn.wait_open()
+            return conn.status
+
+    assert run(engine, body) is CONNECTED
+
+
+def test_the_connection_names_its_actor_and_its_id_from_the_init(engine):
+    async def body(client):
+        conn = client.get_or_create("room", "k").connect()
+        before = conn.actor_id, conn.connection_id
+        await conn.wait_open()
+        first = conn.connection_id
+        engine.drop(conn.actor_id)
+        await until(lambda: conn.connection_id not in (None, first))
+        actor_id = await client.get_or_create("room", "k").resolve()
+        by_id = client.get_for_id("room", actor_id).connect()
+        known = by_id.actor_id
+        return before, conn.actor_id, first, known, actor_id
+
+    before, actor_id, first, known, resolved = run(engine, body)
+    assert before == (None, None)
+    assert actor_id == known == resolved
+    assert first == engine.sockets[0].connection_id
+
+
+def test_on_open_registered_while_open_fires_once_soon_after(engine):
+    async def body(client):
+        async with client.get_or_create("room", "k").connect() as conn:
+            await conn.wait_open()
+            opened = []
+            conn.on_open(lambda: opened.append("late"))
+            assert opened == []
+            off = conn.on_open(lambda: opened.append("removed"))
+            off()
+            await asyncio.sleep(0)
+            await asyncio.sleep(0)
+            return opened
+
+    assert run(engine, body) == ["late"]
+
+
+def test_a_subscription_made_in_on_open_is_sent_once(engine):
+    async def body(client):
+        async with client.get_or_create("room", "k").connect() as conn:
+            conn.on_open(lambda: conn.on("message", lambda text: None))
+            await conn.wait_open()
+            await conn.echo(1)
+            return engine.open_sockets()[0].received
+
+    received = run(engine, body)
+    requests = [m["body"]["val"] for m in received if m["body"]["tag"] == "SubscriptionRequest"]
+    assert requests == [{"eventName": "message", "subscribe": True}]
 
 
 # Ending the connection
@@ -442,10 +615,48 @@ def test_close_closes_the_socket_fails_pending_actions_and_stops(engine):
         await asyncio.sleep(0.05)
         return conn.status
 
-    assert run(engine, body) is ConnectionStatus.DISCONNECTED
+    assert run(engine, body) is IDLE
     (socket,) = engine.sockets
     assert socket.closed_by_client
     assert len(engine.dials) == 1
+
+
+def test_wait_open_raises_once_the_connection_is_closed(engine):
+    async def body(client):
+        engine.hold_init = True
+        conn = client.get_or_create("room", "k").connect()
+        waiting = asyncio.ensure_future(conn.wait_open())
+        await until(lambda: engine.held)
+        await conn.close()
+        with pytest.raises(ActorConnDisposed):
+            await waiting
+        with pytest.raises(ActorConnDisposed):
+            await conn.wait_open()
+
+    run(engine, body)
+
+
+def test_close_cancels_a_coroutine_callback_still_running(engine):
+    async def body(client):
+        started, cancelled = asyncio.Event(), asyncio.Event()
+
+        async def on_message(text):
+            started.set()
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+
+        conn = client.get_or_create("room", "k").connect()
+        conn.on("message", on_message)
+        await until(lambda: engine.open_sockets() and engine.open_sockets()[0].subscriptions)
+        engine.broadcast(engine.open_sockets()[0].actor_id, "message", "hi")
+        await started.wait()
+        await conn.close()
+        await asyncio.wait_for(cancelled.wait(), 1)
+
+    run(engine, body)
 
 
 def test_closing_the_client_disconnects_its_connections(engine):
@@ -455,7 +666,7 @@ def test_closing_the_client_disconnects_its_connections(engine):
         return conn
 
     conn = run(engine, body)
-    assert conn.status is ConnectionStatus.DISCONNECTED
+    assert conn.status is IDLE
     assert all(socket.closed_by_client for socket in engine.sockets)
 
 
@@ -477,9 +688,9 @@ def test_a_destroyed_actor_stops_the_connection_for_good(engine):
     assert status is ConnectionStatus.IDLE
     assert len(engine.dials) == 1
     assert (pending.group, pending.code) == (later.group, later.code) == ("actor", "destroyed")
-    error = seen[-1]
-    assert isinstance(error, RivetError) and error.code == "destroyed"
-    assert seen[-2] is ConnectionStatus.IDLE
+    # As in TypeScript: the drop first, then the error, then the stop.
+    assert seen[-4:-1] == [DISCONNECTED, "close", pending]
+    assert seen[-1] is IDLE
 
 
 @pytest.mark.parametrize(
@@ -487,8 +698,9 @@ def test_a_destroyed_actor_stops_the_connection_for_good(engine):
     [
         ("auth.invalid_token#r", True),
         ("auth.token_expired#r", True),
-        ("auth.insufficient_permissions#r", True),
-        ("auth.forbidden#r", False),
+        ("auth.forbidden#r", True),
+        # Reconnects: only a refusal of the next open would stop it.
+        ("auth.insufficient_permissions#r", False),
         ("kicked", False),
     ],
 )
@@ -504,6 +716,20 @@ def test_a_refused_token_stops_the_connection(engine, reason, stops):
 
     status = run(engine, body)
     assert (status is ConnectionStatus.IDLE) is stops
+
+
+def test_closing_the_client_after_a_connection_stopped_changes_nothing(engine):
+    async def body(client):
+        conn = client.get_or_create("room", "k").connect()
+        await conn.wait_open()
+        seen = record(conn)
+        engine.destroy(conn.actor_id)
+        await until(lambda: conn.status is IDLE)
+        return conn, seen, list(seen)
+
+    conn, seen, at_stop = run(engine, body)
+    assert seen == at_stop
+    assert conn.status is IDLE
 
 
 def test_not_found_stops_a_connection_by_id_or_get_but_not_get_or_create(engine):

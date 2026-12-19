@@ -810,17 +810,21 @@ async with counter.connect() as conn:
 | `await conn.action(name, *args)` | Calls an action over the connection. `await conn.post("hello")` is the same as `await conn.action("post", "hello")`. |
 | `conn.on(event, callback)` | Calls `callback` with the arguments of each `event`, positionally. Returns a function that stops it. |
 | `conn.once(event, callback)` | Calls `callback` for the next `event` only. Returns a function that cancels it. |
-| `conn.on_open(callback)`, `conn.on_close(callback)` | Called each time the connection opens, and each time an open connection closes. |
-| `conn.on_error(callback)` | Called with each error that belongs to no action: a failed attempt to connect, an error the actor sent for the connection, such as a refusal from `on_before_connect`, or the error that stopped the connection. |
-| `conn.on_status_change(callback)` | Called with each new `ConnectionStatus`: `IDLE`, `CONNECTING`, `CONNECTED` or `DISCONNECTED`. |
-| `conn.status` | The current `ConnectionStatus`. |
-| `await conn.close()` | Closes the connection. `async with` calls it on exit. |
+| `conn.on_open(callback)`, `conn.on_close(callback)` | Called each time the connection opens, and each time an open connection closes. An `on_open` callback registered while the connection is open is also called soon after. |
+| `conn.on_error(callback)` | Called with each `RivetError` that belongs to no action: a failed attempt to connect, an error the actor sent for the connection, such as a refusal from `on_before_connect`, or the error that stopped the connection. |
+| `conn.on_status_change(callback)` | Called with each new `ConnectionStatus`: `CONNECTING`, `CONNECTED`, `DISCONNECTED` between attempts, or `IDLE` once stopped or closed. |
+| `conn.status` | The current `ConnectionStatus`. A new connection is `CONNECTING`. |
+| `await conn.wait_open()` | Returns once the connection is open, at once if it is. Raises the error that stopped the connection, or `ActorConnDisposed` after `close()`, instead of waiting for an open that cannot come. |
+| `conn.actor_id`, `conn.connection_id` | The actor's ID and the connection's ID from the actor's `Init`, or `None` before it. A connection by ID knows its actor's ID from the start. |
+| `await conn.close()` | Closes the connection: the status becomes `IDLE` and pending actions raise `ActorConnDisposed`. `async with` calls it on exit. |
 
 Each `on_*` method returns a function that removes the callback. A callback can be a plain function or a coroutine function, which runs as its own task.
 
-The connection reconnects by itself, as the Rust client does: at once after an open connection drops, and after 1 s, doubling up to 30 s, after a failed attempt. Each new connection subscribes to its events again. It stops for good when the actor is destroyed, when Rivet refuses the token, and when the actor of a `get_for_id` handle, or of a `get` handle that never connected, does not exist. Its status is then `IDLE`, and its actions raise the error that stopped it.
+The connection reconnects by itself, as the TypeScript client does. An attempt waits up to 20 s for the actor's `Init`. An open connection that drops is reopened at once. A failed attempt is made again after 0.25 s, doubling up to 30 s, and after at least the `retry_after_ms` that Rivet's close reason carried. Each new connection subscribes to its events again.
 
-An action waits while the connection opens or reconnects. An action that was sent before the connection dropped fails, because its answer can no longer arrive; it may still have run. To give up on an action, cancel it, for example with `asyncio.wait_for`. An action not yet sent is then never sent.
+It stops for good when the actor is destroyed, when Rivet refuses the token with `auth.forbidden`, `auth.invalid_token` or `auth.token_expired`, and when an attempt fails with an error that the next attempt would meet again: a refusal from `on_before_connect`, or an actor that a `get_for_id` or `get` handle does not find. Attempts that were interrupted, timed out, or met an actor that is restarting are made again, and so is the attempt of a `get` or `get_or_create` handle whose actor is starting, stopping or was replaced, because the key may resolve to a running actor next time. A stopped connection's status is `IDLE`, and its actions raise the error that stopped it.
+
+An action waits while the connection opens or reconnects. Each failure fails the actions still pending, because their answers can no longer arrive; an action that was sent may still have run. Only an attempt that timed out, or that found the actor of a key not running yet, leaves its actions for the next attempt. An `Error` message the actor sends for the whole connection fails the pending actions too. To give up on an action, cancel it, for example with `asyncio.wait_for`. An action not yet sent is then never sent.
 
 Errors:
 
