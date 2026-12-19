@@ -13,7 +13,7 @@ from datetime import timedelta
 from typing import NoReturn
 
 from . import _logging, _native
-from ._protocol import MAX_U32, check_whole, milliseconds
+from ._protocol import MAX_U32, check_whole, milliseconds, seconds
 from ._runtime import run_actor
 from ._serve_config import ServeConfig, ServeSettings
 from .actor import Actor, ActorDefinition, ActorOptions, define_actor
@@ -90,8 +90,8 @@ class Registry:
             "max_incoming_message_size": max_incoming_message_size,
             "max_outgoing_message_size": max_outgoing_message_size,
         }
-        if isinstance(shutdown_grace_period, timedelta):
-            shutdown_grace_period = shutdown_grace_period.total_seconds()
+        if shutdown_grace_period is not None:
+            shutdown_grace_period = seconds(shutdown_grace_period)
         if shutdown_grace_period is not None and not (
             isinstance(shutdown_grace_period, (int, float))
             and not isinstance(shutdown_grace_period, bool)
