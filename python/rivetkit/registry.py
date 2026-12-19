@@ -10,7 +10,7 @@ import signal
 import sys
 from collections.abc import Callable
 from datetime import timedelta
-from typing import NoReturn
+from typing import Literal, NoReturn
 
 from . import _logging, _native
 from ._protocol import MAX_U32, check_whole, milliseconds, seconds
@@ -46,6 +46,10 @@ class Registry:
     body. A larger one fails with the `RivetError` `message.incoming_too_long` or
     `message.outgoing_too_long`.
 
+    `sqlite` is where every actor's SQLite database runs: `local`, in this process, which
+    keeps the pages it reads in memory, or `remote`, in the engine, which runs each statement
+    over the connection.
+
     `shutdown_grace_period`, at least one second, caps how long `serve()` waits for actors to
     stop once shutdown began. By default it is the engine's shutdown budget, 30 seconds before
     the registry learned it, and 4 seconds after a signal to a host that runs a local engine in
@@ -70,6 +74,7 @@ class Registry:
         start_services: bool | None = None,
         max_incoming_message_size: int = 65_536,
         max_outgoing_message_size: int = 1_048_576,
+        sqlite: Literal["local", "remote"] = "local",
         shutdown_grace_period: float | timedelta | None = None,
         log_level: str | None = None,
     ) -> None:
@@ -90,6 +95,9 @@ class Registry:
             "max_incoming_message_size": max_incoming_message_size,
             "max_outgoing_message_size": max_outgoing_message_size,
         }
+        if sqlite not in ("local", "remote"):
+            raise ValueError(f"sqlite must be 'local' or 'remote', got {sqlite!r}")
+        self._remote_sqlite = sqlite == "remote"
         if shutdown_grace_period is not None:
             shutdown_grace_period = seconds(shutdown_grace_period)
         if shutdown_grace_period is not None and not (
@@ -118,10 +126,11 @@ class Registry:
 
     def register(self, name: str, cls: type[Actor], options: ActorOptions = ActorOptions()) -> None:
         """Hosts actor class `cls` under `name` with `options`. Fails at once if the class or
-        the options are invalid."""
+        the options are invalid, or if an inspector tab's source is no directory."""
         if name in self._definitions:
             raise ValueError(f"actor {name!r} is already registered")
         definition = define_actor(name, cls, options)
+        profiling = options.sqlite_profiling
         self._native.register(
             name,
             functools.partial(run_actor, definition),
@@ -137,6 +146,14 @@ class Registry:
             display_name=options.name,
             icon=options.icon,
             actions=sorted(definition.actions),
+            remote_sqlite=self._remote_sqlite,
+            sqlite_profiling=None if profiling is None else profiling._native(),
+            trace_sample_rate=options.trace_sample_rate,
+            action_trace_sample_rates=dict(options.action_trace_sample_rates),
+            inspector_tabs=[
+                (tab.id, tab.label, tab.icon, tab._root()) for tab in options.inspector_tabs
+            ],
+            hidden_inspector_tabs=sorted(options.hidden_inspector_tabs),
         )
         self._definitions[name] = definition
 

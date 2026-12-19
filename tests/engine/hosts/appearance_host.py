@@ -1,9 +1,10 @@
-"""Host for test_gateway_appearance.py: an actor with a display name and an icon, whose
-`on_request` records each path it sees."""
+"""Host for test_gateway_appearance.py: an actor with a display name, an icon and an inspector
+tab of its own, whose `on_request` records each path it sees."""
 
 import os
+from pathlib import Path
 
-from rivetkit import Actor, ActorOptions, Registry, Response, action
+from rivetkit import Actor, ActorOptions, InspectorTab, Registry, Response, action
 
 # The inspector token test_gateway_appearance.py sends. Core reads it in place of each actor's
 # stored token, so it must be set before the registry starts.
@@ -37,5 +38,14 @@ class Showcase(Actor):
 
 
 registry = Registry()
-registry.register("showcase", Showcase, options=ActorOptions(name="Show Case", icon="🎪"))
+registry.register(
+    "showcase",
+    Showcase,
+    options=ActorOptions(
+        name="Show Case",
+        icon="🎪",
+        inspector_tabs=[InspectorTab("notes", "Notes", Path(__file__).parent / "notes_tab")],
+        hidden_inspector_tabs={"console"},
+    ),
+)
 registry.start()

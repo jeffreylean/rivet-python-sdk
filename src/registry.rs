@@ -1,12 +1,16 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use pyo3::exceptions::PyRuntimeError;
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3_async_runtimes::TaskLocals;
+use rivetkit_core::inspector::InspectorTabEntry;
 use rivetkit_core::registry::{CoreEnvoyHandle, ServingEnvoy};
 use rivetkit_core::{
-	ActionDefinition, ActorConfig, ActorConfigInput, ActorFactory, CoreRegistry, EngineSpawnMode,
-	Reply, ServeConfig,
+	ActionDefinition, ActorConfig, ActorConfigInput, ActorFactory, ActorTracingConfig,
+	CoreRegistry, EngineSpawnMode, Reply, ServeConfig, SqliteProfilingConfigInput,
+	SqliteProfilingMetricsInput,
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -45,6 +49,106 @@ pub(crate) struct PyServeConfig {
 	engine_binary_path: Option<String>,
 	services_binary_path: Option<String>,
 	engine_auto_download: bool,
+}
+
+/// `SqliteProfiling._native()`: core's SQLite profiling settings, by core's names. Read by key.
+#[derive(FromPyObject)]
+#[pyo3(from_item_all)]
+pub(crate) struct PySqliteProfiling {
+	filter_queries: Vec<String>,
+	filter_query_fingerprints: Vec<String>,
+	/// The metric flags that were set, by core's field name.
+	metrics: HashMap<String, bool>,
+	duration_histogram_buckets_seconds: Option<Vec<f64>>,
+	max_tracked_statement_fingerprints: Option<u32>,
+	max_tracked_transaction_fingerprints: Option<u32>,
+	max_prometheus_series: Option<u32>,
+	max_statements_per_transaction_trace: Option<u32>,
+	max_get_pages_requests_per_trace: Option<u32>,
+	max_transaction_name_bytes: Option<u32>,
+	slow_operation_threshold_ms: Option<u32>,
+	baseline_sample_rate: Option<f64>,
+	max_diagnostic_events_per_minute: Option<u32>,
+	diagnostic_event_queue_capacity: Option<u32>,
+}
+
+impl TryFrom<PySqliteProfiling> for SqliteProfilingConfigInput {
+	type Error = PyErr;
+
+	fn try_from(profiling: PySqliteProfiling) -> PyResult<Self> {
+		Ok(Self {
+			filter_queries: Some(profiling.filter_queries),
+			metrics: Some(profiling_metrics(profiling.metrics)?),
+			duration_histogram_buckets_seconds: profiling.duration_histogram_buckets_seconds,
+			filter_query_fingerprints: Some(profiling.filter_query_fingerprints),
+			max_tracked_statement_fingerprints: profiling.max_tracked_statement_fingerprints,
+			max_tracked_transaction_fingerprints: profiling.max_tracked_transaction_fingerprints,
+			max_prometheus_series: profiling.max_prometheus_series,
+			max_statements_per_transaction_trace: profiling.max_statements_per_transaction_trace,
+			max_get_pages_requests_per_trace: profiling.max_get_pages_requests_per_trace,
+			max_transaction_name_bytes: profiling.max_transaction_name_bytes,
+			slow_operation_threshold_ms: profiling.slow_operation_threshold_ms,
+			baseline_sample_rate: profiling.baseline_sample_rate,
+			max_diagnostic_events_per_minute: profiling.max_diagnostic_events_per_minute,
+			diagnostic_event_queue_capacity: profiling.diagnostic_event_queue_capacity,
+		})
+	}
+}
+
+/// Core's metric flags from those Python set, by field name.
+fn profiling_metrics(flags: HashMap<String, bool>) -> PyResult<SqliteProfilingMetricsInput> {
+	let mut metrics = SqliteProfilingMetricsInput::default();
+	for (name, on) in flags {
+		let flag = match name.as_str() {
+			"duration" => &mut metrics.duration,
+			"duration_histogram" => &mut metrics.duration_histogram,
+			"outcomes" => &mut metrics.outcomes,
+			"phase_duration_histogram" => &mut metrics.phase_duration_histogram,
+			"get_pages_round_trips_histogram" => &mut metrics.get_pages_round_trips_histogram,
+			"transaction_statement_count_histogram" => {
+				&mut metrics.transaction_statement_count_histogram
+			}
+			"pages_fetched" => &mut metrics.pages_fetched,
+			"local_pages" => &mut metrics.local_pages,
+			"local_bytes" => &mut metrics.local_bytes,
+			"get_pages_duration_histogram" => &mut metrics.get_pages_duration_histogram,
+			"get_pages_pages_histogram" => &mut metrics.get_pages_pages_histogram,
+			"get_pages_response_bytes_histogram" => &mut metrics.get_pages_response_bytes_histogram,
+			"get_pages_missing_pages" => &mut metrics.get_pages_missing_pages,
+			"worker_queue_depth" => &mut metrics.worker_queue_depth,
+			"worker_inflight" => &mut metrics.worker_inflight,
+			"coordinator_queue_depth" => &mut metrics.coordinator_queue_depth,
+			"fingerprint_overflow" => &mut metrics.fingerprint_overflow,
+			"event_dropped" => &mut metrics.event_dropped,
+			_ => {
+				return Err(PyValueError::new_err(format!(
+					"no SQLite profiling metric is named {name:?}"
+				)));
+			}
+		};
+		*flag = Some(on);
+	}
+	Ok(metrics)
+}
+
+/// Core's inspector tab entries: the actor's own tabs, in order, then the built-in ones hidden.
+fn inspector_tab_entries(
+	tabs: Vec<(String, String, Option<String>, PathBuf)>,
+	hidden: Vec<String>,
+) -> Vec<InspectorTabEntry> {
+	tabs.into_iter()
+		.map(|(id, label, icon, root)| InspectorTabEntry::Custom {
+			id,
+			label,
+			icon,
+			root,
+		})
+		.chain(
+			hidden
+				.into_iter()
+				.map(|id| InspectorTabEntry::HideBuiltin { id }),
+		)
+		.collect()
 }
 
 /// The `rivetkit-core` version `Cargo.toml` pins. Core's own `ServeConfig::from_env()` reports
@@ -110,7 +214,9 @@ impl Registry {
 	/// `can_hibernate_websocket` lets a WebSocket stay open while the actor sleeps.
 	/// `display_name` and `icon` show in Rivet's dashboard, and Rivet's inspector lists
 	/// `actions`, the action names. The message sizes are in bytes; the registry passes the
-	/// same ones for every actor, as the Node binding does.
+	/// same ones for every actor, as the Node binding does, and so it does `remote_sqlite`.
+	/// `inspector_tabs` holds `(id, label, icon, directory)`. Core checks the whole config, as
+	/// the Node binding has it do, and a refusal raises `ValueError`.
 	// Python passes each option as a keyword argument, so each is a parameter here.
 	#[allow(clippy::too_many_arguments)]
 	#[pyo3(signature = (
@@ -130,6 +236,12 @@ impl Registry {
 		display_name=None,
 		icon=None,
 		actions=Vec::new(),
+		remote_sqlite=false,
+		sqlite_profiling=None,
+		trace_sample_rate=None,
+		action_trace_sample_rates=HashMap::new(),
+		inspector_tabs=Vec::new(),
+		hidden_inspector_tabs=Vec::new(),
 	))]
 	fn register(
 		&mut self,
@@ -148,6 +260,12 @@ impl Registry {
 		display_name: Option<String>,
 		icon: Option<String>,
 		actions: Vec<String>,
+		remote_sqlite: bool,
+		sqlite_profiling: Option<PySqliteProfiling>,
+		trace_sample_rate: Option<f64>,
+		action_trace_sample_rates: HashMap<String, f64>,
+		inspector_tabs: Vec<(String, String, Option<String>, PathBuf)>,
+		hidden_inspector_tabs: Vec<String>,
 	) -> PyResult<()> {
 		let registry = self.inner.as_mut().ok_or_else(already_serving)?;
 		let locals = self.locals.clone();
@@ -173,8 +291,18 @@ impl Registry {
 					.map(|name| ActionDefinition { name })
 					.collect(),
 			),
+			remote_sqlite: Some(remote_sqlite),
+			sqlite_profiling: sqlite_profiling.map(TryInto::try_into).transpose()?,
+			tracing: Some(ActorTracingConfig {
+				sampler: trace_sample_rate,
+				actions: action_trace_sample_rates.into_iter().collect(),
+			}),
+			inspector_tabs: Some(inspector_tab_entries(inspector_tabs, hidden_inspector_tabs)),
 			..ActorConfigInput::default()
 		});
+		config
+			.validate()
+			.map_err(|error| PyValueError::new_err(format!("actor '{name}': {error:#}")))?;
 		let factory = ActorFactory::new_with_manual_startup_ready(config, move |mut start| {
 			let locals = locals.clone();
 			let entry = entry.clone();

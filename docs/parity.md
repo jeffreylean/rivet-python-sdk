@@ -182,15 +182,15 @@ Python paths are relative to this repository.
 | TypeScript | Python | Status | Reason | Evidence |
 | --- | --- | --- | --- | --- |
 | `c.db`, given with `db: db()` (`ts/actor/config.ts:1418`) | `ctx.sql` on every actor (`python/rivetkit/context.py:52`) | DIVERGENCE | SQLite is a Python actor's only durable storage, so every actor has its database without opting in. | `tests/engine/test_gateway_sql.py::test_counter_persists_across_a_host_restart` |
-| `db.execute(sql, ...args)` returns the rows (`ts/common/database/mod.ts:117`) | `await ctx.sql.execute(sql, *params)` returns a `SqlResult` (`python/rivetkit/sql.py:79`) | DIVERGENCE | The result is a sequence of the rows that also has `columns`, `changes` and `last_insert_row_id`. | `tests/engine/test_gateway_sql.py::test_insert_reports_changes_and_last_insert_row_id` |
+| `db.execute(sql, ...args)` returns the rows (`ts/common/database/mod.ts:117`) | `await ctx.sql.execute(sql, *params)` returns a `SqlResult` (`python/rivetkit/sql.py:103`) | DIVERGENCE | The result is a sequence of the rows that also has `columns`, `changes` and `last_insert_row_id`. | `tests/engine/test_gateway_sql.py::test_insert_reports_changes_and_last_insert_row_id` |
 | `db.execute(sql, { name: value })` binds named parameters (`ts/common/database/mod.ts:148`) | `await ctx.sql.execute(sql, {"name": value})` | PARITY | | `tests/engine/test_gateway_sql.py::test_named_bindings_round_trip_bytes_a_number_and_text` |
 | `db.execute(sql)` with several statements runs them all (`ts/common/database/mod.ts:171`) | `await ctx.sql.execute_script(sql)` (`python/rivetkit/sql.py:96`) | DIVERGENCE | `execute` returns the result of one statement and refuses SQL that holds more, so several statements go through `execute_script`, which returns nothing. | `tests/engine/test_gateway_sql.py::test_a_script_runs_every_statement` |
-| `db.transaction(callback, { name, timeout })` (`ts/common/database/config.ts:262`) | `async with ctx.sql.transaction(name=..., timeout=...)` (`python/rivetkit/sql.py:110`) | DIVERGENCE | A transaction is an `async with` block, in place of a callback. | `tests/engine/test_gateway_sql.py::test_a_transaction_that_raises_leaves_no_row` |
+| `db.transaction(callback, { name, timeout })` (`ts/common/database/config.ts:262`) | `async with ctx.sql.transaction(name=..., timeout=...)` (`python/rivetkit/sql.py:140`) | DIVERGENCE | A transaction is an `async with` block, in place of a callback. | `tests/engine/test_gateway_sql.py::test_a_transaction_that_raises_leaves_no_row` |
 | `db({ onMigrate })` runs in the `rivetkit-migration` transaction (`ts/common/database/mod.ts:337`) | The actor's `on_migrate`, with no transaction | DIVERGENCE | Python has one migration hook. To apply statements together, it opens `ctx.sql.transaction()` itself. | `tests/test_runtime.py::test_on_migrate_runs_outside_any_transaction_before_ready` |
-| `db.close()` (`ts/common/database/config.ts:276`) | none | DIVERGENCE | The runtime closes the database when the actor stops. | `python/rivetkit/sql.py:69` |
-| `db.nativeMetrics()` (`ts/common/database/config.ts:269`) | none | NOT DONE | No unit took it. | |
-| `db({ sqliteProfiling })` (`ts/registry/native.ts:4058`) | none | NOT DONE | No unit forwarded the profiling options to core. | |
-| `sqlite: "remote"` in the registry config (`ts/registry/config/index.ts:94`) | none | NOT DONE | No unit took it. Python always uses the local SQLite. | |
+| `db.close()` (`ts/common/database/config.ts:276`) | none | DIVERGENCE | The runtime closes the database when the actor stops. | `python/rivetkit/sql.py:93` |
+| `db.nativeMetrics()` (`ts/common/database/config.ts:269`) | `ctx.sql.native_metrics()` returns a `SqliteNativeMetrics` or None (`python/rivetkit/sql.py:129`) | PARITY | | `tests/engine/test_registry_settings.py::test_local_sqlite_reports_the_native_metrics_of_its_engine` |
+| `db({ sqliteProfiling })` (`ts/registry/native.ts:4058`) | `ActorOptions(sqlite_profiling=SqliteProfiling(...))` (`python/rivetkit/actor.py:315`) | DIVERGENCE | Python has no `db()` provider, so the settings sit in `ActorOptions`, with the slow-query threshold in seconds. | `tests/engine/test_registry_settings.py::test_sqlite_profiling_without_the_histogram_counts_each_query` |
+| `sqlite: "remote"` in the registry config (`ts/registry/config/index.ts:94`) | `Registry(sqlite="remote")` (`python/rivetkit/registry.py:77`) | PARITY | | `tests/engine/test_registry_settings.py::test_remote_sqlite_runs_the_sql_in_the_engine_so_there_are_no_native_metrics` |
 | The Drizzle provider, `rivetkit/db/drizzle` (`ts/db/drizzle.ts:88`) | none | EXCLUDED | Drizzle is a JavaScript ORM. | |
 
 ## Fork
@@ -360,7 +360,7 @@ Python paths are relative to this repository.
 | Test mode sets the inspector's test token (`ts/registry/native.ts:5936`) | none | PENDING U4 | Registry G22. | |
 | The inspector's HTTP API (`ts/registry/native.ts:4318`) | Core serves it | PARITY | | `tests/engine/test_gateway_appearance.py::test_the_inspector_lists_the_action_names` |
 | The inspector runs an action without the connection hooks (`ts/registry/native.ts:4697`) | Core's inspector runs them (`core/registry/inspector.rs:316`) | NOT DONE | No unit took it. It needs the TypeScript runtime's own inspector routes in the binding. An actor whose `on_before_connect` requires params cannot run actions from the dashboard. | |
-| `inspector.tabs` (`ts/actor/config.ts:1421`) | none | NOT DONE | No unit forwarded the tabs to core. | |
+| `inspector.tabs` (`ts/actor/config.ts:1421`) | `ActorOptions(inspector_tabs=[InspectorTab(...)], hidden_inspector_tabs=...)` (`python/rivetkit/actor.py:305`) | DIVERGENCE | Two options, the actor's own tabs and the built-in tabs to hide, in place of one list whose entries carry `hidden`. | `tests/engine/test_gateway_appearance.py::test_the_inspector_serves_the_files_of_the_actors_own_tab` |
 | `registry.listen()` (`ts/registry/index.ts:503`) | none | EXCLUDED | Decision D7. [`examples/health.py`](../examples/health.py) serves health and metrics from the standard library. | |
 | `registry.handler()`, `registry.serve()`, `routes.metadata()` (`ts/registry/index.ts:278`) | none | EXCLUDED | TypeScript 3.1.4 disables serverless, so these throw. | |
 | Worker threads (`ts/registry/config/index.ts:63`) | none | EXCLUDED | Node only. | |
@@ -390,7 +390,7 @@ Python paths are relative to this repository.
 | SQL, schedule and client work inside an action belongs to its span (`ts/registry/native.ts:5719`) | none | PENDING U6 | Runtime D6. | |
 | `c.client()` calls carry the caller's trace (`ts/registry/native.ts:4229`) | none | PENDING U6 | Runtime J2. | |
 | Client calls send `traceparent`, `tracestate` and `x-rivet-ray-id` (`ts/client/outbound-telemetry.ts:24`) | none | PENDING U6 | Client row 26. | |
-| `tracing.sampler` and per-action sample rates (`ts/actor/config.ts:1403`) | none | NOT DONE | No unit forwarded the sampler to core. | |
+| `tracing.sampler` and per-action sample rates (`ts/actor/config.ts:1403`) | `ActorOptions(trace_sample_rate=..., action_trace_sample_rates={...})` (`python/rivetkit/actor.py:309`) | PARITY | | `tests/engine/test_gateway_tracing.py::test_the_sample_rates_drop_one_actions_trace_and_keep_anothers` |
 
 ## Values and encodings
 
@@ -422,10 +422,7 @@ Python paths are relative to this repository.
 
 - `ActorError`, another name for `RivetError`.
 - `rivetMessageIndex` of a hibernatable WebSocket message.
-- `db.nativeMetrics()`, `sqliteProfiling`, and remote SQLite.
 - The inspector's run action without the connection hooks (runtime I2).
-- `inspector.tabs`.
-- `tracing.sampler` and per-action sample rates.
 - Wheels for Windows.
 - A PyPI release and a license (decision D8).
 

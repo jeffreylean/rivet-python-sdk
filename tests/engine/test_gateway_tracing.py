@@ -196,3 +196,12 @@ def test_shutdown_telemetry_exports_the_queued_spans_of_a_host_that_awaits_serve
         assert output(call("traced", "first", key)) == "first"
         host.stop()
     assert "traced/first" in collector.span_names()
+
+
+def test_the_sample_rates_drop_one_actions_trace_and_keep_anothers(collector, key):
+    with exporting(collector, every_ms=200):
+        assert output(call("sampled", "dropped", key)) == "dropped"
+        assert output(call("sampled", "kept", key)) == "kept"
+        eventually(lambda: collector.actor_span("sampled/kept", key))
+    # `dropped` ended before `kept` began, so its span would have come no later.
+    assert collector.actor_span("sampled/dropped", key) is None

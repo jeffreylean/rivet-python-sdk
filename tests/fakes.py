@@ -454,6 +454,8 @@ class FakeDatabase:
         self.conn = sqlite3.connect(":memory:", isolation_level=None)
         self.log: list[tuple[Any, ...]] = []
         self.fail_next_commit = False
+        self.native_metrics: dict[str, int] | None = None
+        """What `metrics` returns; None, as with remote SQLite, until a test sets it."""
 
     async def execute(self, sql: str, params: list[Any]) -> Any:
         self.log.append(("db", sql))
@@ -462,6 +464,9 @@ class FakeDatabase:
     async def exec(self, sql: str) -> None:
         self.log.append(("db", sql))
         self.run_script(sql)
+
+    def metrics(self) -> dict[str, int] | None:
+        return self.native_metrics
 
     async def begin(self, name: str | None, timeout_ms: int | None) -> FakeTransaction:
         self.log.append(("begin", name, timeout_ms))

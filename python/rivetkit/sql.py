@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
+import math
 import re
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import timedelta
@@ -66,6 +68,28 @@ class SqlResult(Sequence[dict[str, Any]]):
         return self.rows[0]
 
 
+@dataclass(frozen=True)
+class SqliteNativeMetrics:
+    """A snapshot of the actor's local SQLite engine, from `Sql.native_metrics()`. The `_ns`
+    fields are the time the database's commits took so far, in nanoseconds: `total_ns` in all
+    and the others by phase. The page counts are those of now, not the memory the actor uses."""
+
+    request_build_ns: int
+    serialize_ns: int
+    transport_ns: int
+    state_update_ns: int
+    total_ns: int
+    commit_count: int
+    page_cache_entries: int
+    """Pages the page cache holds."""
+    page_cache_weighted_size: int
+    page_cache_capacity_pages: int
+    """Pages each cache can hold."""
+    write_buffer_dirty_pages: int
+    """Changed pages waiting to be committed."""
+    db_size_pages: int
+
+
 class Sql:
     """Runs SQL on the actor's database, available as `self.ctx.sql`."""
 
@@ -101,6 +125,12 @@ class Sql:
         on its own.
         """
         await self._target().exec(sql)
+
+    def native_metrics(self) -> SqliteNativeMetrics | None:
+        """A snapshot of the local SQLite engine under the database. None when the registry
+        uses remote SQLite, or once the database closed."""
+        metrics = self._native().metrics()
+        return None if metrics is None else SqliteNativeMetrics(**metrics)
 
     def _target(self) -> _protocol.Database | _protocol.Transaction:
         """The transaction this `Sql` has open in the current context, else the database."""
@@ -181,3 +211,171 @@ def _bind(param: Any) -> Any:
         f"cannot bind {type(param).__name__} as a SQL parameter; pass positional values of "
         "type None, bool, int, float, str or bytes"
     )
+
+
+@dataclass(frozen=True, kw_only=True)
+class SqliteProfilingMetrics:
+    """Which families of SQLite profiling metrics Rivet records. A flag left None keeps Rivet's
+    default, given with it. A family that is off allocates no series."""
+
+    duration: bool | None = None
+    """Count and total time of each query. On by default."""
+    duration_histogram: bool | None = None
+    """Duration buckets of each query, whose count and sum stand for `duration`; off, counters
+    take their place. Needs `duration`. On by default."""
+    outcomes: bool | None = None
+    """Counts of each query by outcome, errors included. On by default."""
+    phase_duration_histogram: bool | None = None
+    """Time of each query in its phases: waiting, SQL, storage and commit. Off by default."""
+    get_pages_round_trips_histogram: bool | None = None
+    """Storage round trips of each query. Off by default."""
+    transaction_statement_count_histogram: bool | None = None
+    """Statements of each transaction. Off by default."""
+    pages_fetched: bool | None = None
+    """Pages each statement got from storage, prefetched pages included. On by default."""
+    local_pages: bool | None = None
+    """Page counters of the actor, by kind. Off by default."""
+    local_bytes: bool | None = None
+    """Byte counters of the actor, by kind. Off by default."""
+    get_pages_duration_histogram: bool | None = None
+    """Time of each storage request. Off by default."""
+    get_pages_pages_histogram: bool | None = None
+    """Pages of each storage request. Off by default."""
+    get_pages_response_bytes_histogram: bool | None = None
+    """Bytes of each storage response. Off by default."""
+    get_pages_missing_pages: bool | None = None
+    """Pages a storage response lacked. Off by default."""
+    worker_queue_depth: bool | None = None
+    """SQLite work waiting to run. On by default."""
+    worker_inflight: bool | None = None
+    """SQLite work running. On by default."""
+    coordinator_queue_depth: bool | None = None
+    """Transactions waiting for another. On by default."""
+    fingerprint_overflow: bool | None = None
+    """Queries past the tracking limits. On by default."""
+    event_dropped: bool | None = None
+    """Diagnostic log events dropped. On by default."""
+
+    def __post_init__(self) -> None:
+        for name, value in self._set().items():
+            if not isinstance(value, bool):
+                raise TypeError(f"metrics.{name} must be a bool, not {type(value).__name__}")
+
+    def _set(self) -> dict[str, bool]:
+        """The flags that were set, by name."""
+        return {
+            field.name: value
+            for field in dataclasses.fields(self)
+            if (value := getattr(self, field.name)) is not None
+        }
+
+
+@dataclass(frozen=True, kw_only=True)
+class SqliteProfiling:
+    """How Rivet profiles the actor's SQLite statements and transactions: the metrics it
+    records, the queries they cover, and the slow queries it logs. Rivet profiles every actor
+    with its defaults; this changes them, and Rivet calls these settings experimental. A field
+    left None keeps Rivet's default, given with it. See README.md.
+
+    `RIVETKIT_SQLITE_PROFILING`, a JSON object of `filterQueries` and
+    `filterQueryFingerprints`, replaces both filters for the whole process."""
+
+    filter_queries: Collection[str] = ()
+    """The exact SQL of the queries whose metrics Rivet records. With
+    `filter_query_fingerprints`, both empty selects every query."""
+    filter_query_fingerprints: Collection[str] = ()
+    """Fingerprints of the statements and transactions whose metrics Rivet records."""
+    metrics: SqliteProfilingMetrics = SqliteProfilingMetrics()
+    duration_histogram_buckets: Sequence[float] | None = None
+    """Bucket bounds in seconds, greater than zero and increasing; by default 0.01, 0.1 and 1.
+    Every actor of a process that records the histogram must use the same bounds."""
+    max_tracked_statement_fingerprints: int | None = None
+    """Distinct statements tracked per process; by default 512."""
+    max_tracked_transaction_fingerprints: int | None = None
+    """Distinct transactions tracked per process; by default 8."""
+    max_prometheus_series: int | None = None
+    """Profiling series per process; by default 25,000."""
+    max_statements_per_transaction_trace: int | None = None
+    """Statements a transaction's log line lists, at most 32, the default."""
+    max_get_pages_requests_per_trace: int | None = None
+    """Storage requests a log line lists, at most 16, the default."""
+    max_transaction_name_bytes: int | None = None
+    """Longest transaction name kept, greater than zero; by default 128 bytes."""
+    slow_operation_threshold: float | timedelta | None = None
+    """A query slower than this is logged, in seconds or as a `timedelta`; by default 10 ms."""
+    baseline_sample_rate: float | None = None
+    """The share of other queries logged, from 0 to 1; by default 0.001."""
+    max_diagnostic_events_per_minute: int | None = None
+    """Log events per minute; by default 120."""
+    diagnostic_event_queue_capacity: int | None = None
+    """Log events waiting to be written; by default 256."""
+
+    def __post_init__(self) -> None:
+        for name in ("filter_queries", "filter_query_fingerprints"):
+            _check_strings(name, getattr(self, name))
+        if not isinstance(self.metrics, SqliteProfilingMetrics):
+            raise TypeError("metrics must be a SqliteProfilingMetrics")
+        if self.duration_histogram_buckets is not None:
+            _check_buckets(self.duration_histogram_buckets)
+        for name, low, high in _COUNTS:
+            if (value := getattr(self, name)) is not None:
+                _protocol.check_whole(name, value, low, high)
+        if self.slow_operation_threshold is not None:
+            _protocol.check_duration(
+                "slow_operation_threshold", self.slow_operation_threshold, zero=True
+            )
+        if self.baseline_sample_rate is not None:
+            _protocol.check_rate("baseline_sample_rate", self.baseline_sample_rate)
+
+    def _native(self) -> dict[str, Any]:
+        """The settings as the native half takes them: core's names, milliseconds, and only the
+        metric flags that were set."""
+        native: dict[str, Any] = {name: getattr(self, name) for name, _, _ in _COUNTS}
+        buckets = self.duration_histogram_buckets
+        return native | {
+            "filter_queries": list(self.filter_queries),
+            "filter_query_fingerprints": list(self.filter_query_fingerprints),
+            "metrics": self.metrics._set(),
+            "duration_histogram_buckets_seconds": None if buckets is None else list(buckets),
+            "slow_operation_threshold_ms": _protocol.milliseconds(self.slow_operation_threshold),
+            "baseline_sample_rate": self.baseline_sample_rate,
+        }
+
+
+_COUNTS = (
+    ("max_tracked_statement_fingerprints", 0, _protocol.MAX_U32),
+    ("max_tracked_transaction_fingerprints", 0, _protocol.MAX_U32),
+    ("max_prometheus_series", 0, _protocol.MAX_U32),
+    ("max_statements_per_transaction_trace", 0, 32),
+    ("max_get_pages_requests_per_trace", 0, 16),
+    ("max_transaction_name_bytes", 1, _protocol.MAX_U32),
+    ("max_diagnostic_events_per_minute", 0, _protocol.MAX_U32),
+    ("diagnostic_event_queue_capacity", 0, _protocol.MAX_U32),
+)
+"""The whole-number settings of `SqliteProfiling`, with the bounds core takes."""
+
+
+def _check_strings(name: str, values: object) -> None:
+    if isinstance(values, (str, bytes)) or not isinstance(values, Collection):
+        raise TypeError(f"{name} must be a collection of str, not {type(values).__name__}")
+    for value in values:
+        if not isinstance(value, str):
+            raise TypeError(f"{name} must hold str, not {type(value).__name__}")
+
+
+def _check_buckets(buckets: object) -> None:
+    name = "duration_histogram_buckets"
+    if isinstance(buckets, (str, bytes)) or not isinstance(buckets, Sequence):
+        raise TypeError(f"{name} must be a sequence of seconds, not {type(buckets).__name__}")
+    for bound in buckets:
+        if isinstance(bound, bool) or not isinstance(bound, (int, float)):
+            raise TypeError(f"{name} must hold numbers, not {type(bound).__name__}")
+    if not (
+        buckets
+        and all(math.isfinite(bound) and bound > 0 for bound in buckets)
+        and all(low < high for low, high in zip(buckets, buckets[1:]))
+    ):
+        raise ValueError(
+            f"{name} must not be empty, and its bounds must be finite, greater than zero and "
+            f"increasing, got {buckets!r}"
+        )

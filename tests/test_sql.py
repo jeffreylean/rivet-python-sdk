@@ -6,7 +6,14 @@ from datetime import timedelta
 import pytest
 from fakes import FakeDatabase
 
-from rivetkit import RivetError, Sql, SqlResult
+from rivetkit import (
+    RivetError,
+    Sql,
+    SqliteNativeMetrics,
+    SqliteProfiling,
+    SqliteProfilingMetrics,
+    SqlResult,
+)
 
 
 def with_table(fn):
@@ -289,3 +296,50 @@ def test_a_transaction_timeout_must_be_positive(timeout):
 
     with pytest.raises(ValueError):
         with_table(scenario)
+
+
+def test_native_metrics_are_none_without_a_local_engine_and_a_snapshot_with_one():
+    db = FakeDatabase()
+    sql = Sql(lambda: db)
+    assert sql.native_metrics() is None
+    db.native_metrics = {field: n for n, field in enumerate(SqliteNativeMetrics.__annotations__)}
+    metrics = sql.native_metrics()
+    assert isinstance(metrics, SqliteNativeMetrics)
+    assert (metrics.request_build_ns, metrics.commit_count, metrics.db_size_pages) == (0, 5, 10)
+
+
+@pytest.mark.parametrize(
+    "setting, value, error",
+    [
+        ("filter_queries", "SELECT 1", TypeError),
+        ("filter_query_fingerprints", [1], TypeError),
+        ("duration_histogram_buckets", [], ValueError),
+        ("duration_histogram_buckets", [1, 1], ValueError),
+        ("duration_histogram_buckets", [0, 1], ValueError),
+        ("duration_histogram_buckets", [1, float("inf")], ValueError),
+        ("duration_histogram_buckets", ["1"], TypeError),
+        ("duration_histogram_buckets", 1, TypeError),
+        ("max_statements_per_transaction_trace", 33, ValueError),
+        ("max_get_pages_requests_per_trace", 17, ValueError),
+        ("max_transaction_name_bytes", 0, ValueError),
+        ("max_prometheus_series", 2**32, ValueError),
+        ("max_prometheus_series", 1.0, TypeError),
+        ("slow_operation_threshold", -1, ValueError),
+        ("slow_operation_threshold", float("inf"), ValueError),
+        ("slow_operation_threshold", timedelta(milliseconds=2**32), ValueError),
+        ("slow_operation_threshold", "1", TypeError),
+        ("baseline_sample_rate", 1.5, ValueError),
+        ("baseline_sample_rate", True, TypeError),
+    ],
+)
+def test_profiling_settings_are_what_core_takes(setting, value, error):
+    with pytest.raises(error, match=setting):
+        SqliteProfiling(**{setting: value})
+
+
+def test_profiling_metric_flags_are_bools():
+    assert SqliteProfilingMetrics(duration=False).duration is False
+    with pytest.raises(TypeError, match="metrics.duration must be a bool"):
+        SqliteProfilingMetrics(duration=1)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="SqliteProfilingMetrics"):
+        SqliteProfiling(metrics={"duration": False})  # type: ignore[arg-type]

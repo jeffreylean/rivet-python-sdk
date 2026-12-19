@@ -617,6 +617,38 @@ The SQLite database is the only durable storage. This SDK has no actor state and
 - The result is a `SqlResult`, a sequence of rows. Each row is a `dict` of column name to value. `result.one()` returns the single row, and `columns`, `changes`, and `last_insert_row_id` describe the statement.
 - `await self.ctx.sql.execute_script(sql)` runs every statement of `sql` in order and returns `None`. It takes no parameters. Inside a transaction, it runs in the transaction. Outside one, each statement commits on its own. `execute` still runs exactly one statement and refuses SQL that holds more.
 - `async with self.ctx.sql.transaction():` runs the block in one transaction. The transaction commits when the block ends and rolls back when the block raises. `execute` and `execute_script` calls inside the block run in the transaction. Transactions do not nest.
+- `self.ctx.sql.native_metrics()` returns a `SqliteNativeMetrics` snapshot of the SQLite engine under the database: the time its commits took in nanoseconds, in total as `total_ns` and by phase, `commit_count`, and the page counts of its cache and write buffer now. It returns `None` when the registry uses remote SQLite, or once the database closed. Log it after a query to inspect one actor's page cache, as Rivet's performance monitoring guide describes.
+
+By default the database runs in the host process, and the engine keeps its pages. `Registry(sqlite="remote")` runs every actor's database in the engine instead, and each statement goes over the connection.
+
+#### SQLite profiling
+
+Rivet profiles every statement and transaction: it records Prometheus metrics by query fingerprint, and logs slow and sampled queries. `ActorOptions(sqlite_profiling=SqliteProfiling(...))` changes how, for one actor. Rivet calls these settings experimental. A setting left `None` keeps Rivet's default.
+
+```python
+from rivetkit import ActorOptions, SqliteProfiling, SqliteProfilingMetrics
+
+profiling = SqliteProfiling(
+    filter_queries=["SELECT value FROM items WHERE id = ?"],
+    metrics=SqliteProfilingMetrics(duration_histogram=False, local_pages=True),
+)
+registry.register("store", Store, options=ActorOptions(sqlite_profiling=profiling))
+```
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| `filter_queries`, `filter_query_fingerprints` | empty | The exact SQL, and the fingerprints, of the queries whose metrics Rivet records. Both empty records every query. They do not filter the logs. |
+| `metrics` | see below | A `SqliteProfilingMetrics` of flags, one per metric family. |
+| `duration_histogram_buckets` | 0.01, 0.1, 1 | The duration histogram's bounds in seconds: greater than zero and increasing. Every actor of a process that records the histogram must use the same bounds; `register` raises `ValueError` for other ones. |
+| `max_tracked_statement_fingerprints`, `max_tracked_transaction_fingerprints`, `max_prometheus_series` | 512, 8, 25,000 | Limits per process. Queries past them are counted in `rivet_rivetkit_sqlite_fingerprint_overflow_total` and get no series. |
+| `slow_operation_threshold` | 0.01 | A query slower than this many seconds, or this `timedelta`, is logged. |
+| `baseline_sample_rate` | 0.001 | The share of the other queries logged, from 0 to 1. |
+| `max_statements_per_transaction_trace`, `max_get_pages_requests_per_trace`, `max_transaction_name_bytes` | 32, 16, 128 | What one log line holds. The first is at most 32 and the second at most 16. |
+| `max_diagnostic_events_per_minute`, `diagnostic_event_queue_capacity` | 120, 256 | Limits on the log events. |
+
+`SqliteProfilingMetrics` has one flag per metric family. On by default: `duration`, `duration_histogram`, `outcomes`, `pages_fetched`, `worker_queue_depth`, `worker_inflight`, `coordinator_queue_depth`, `fingerprint_overflow`, and `event_dropped`. Off by default: `phase_duration_histogram`, `get_pages_round_trips_histogram`, `transaction_statement_count_histogram`, `local_pages`, `local_bytes`, `get_pages_duration_histogram`, `get_pages_pages_histogram`, `get_pages_response_bytes_histogram`, and `get_pages_missing_pages`. With `duration_histogram=False`, the counters `rivet_rivetkit_sqlite_operations_total` and `rivet_rivetkit_sqlite_duration_seconds_total` take the histogram's place. A family that is off allocates no series. Rivet's `docs/actors/content/docs/actors/sqlite-profiling.mdx` describes each family and the queries to run on them.
+
+`RIVETKIT_SQLITE_PROFILING`, a JSON object with `filterQueries` and `filterQueryFingerprints`, replaces both filters for every actor of the process. `{}` selects every query.
 
 ### Schedules
 
@@ -754,6 +786,22 @@ registry.register("room", Room, options=ActorOptions(sleep_timeout=300, action_t
 | `can_hibernate_websocket` | `False` | Asks Rivet to keep WebSockets open while the actor sleeps. Rivet engine 3.1.4 does not. See [Hibernating WebSockets](#hibernating-websockets). |
 | `name` | `None` | The name Rivet's dashboard shows for the actor. Without it, the dashboard shows the name the actor is registered under. |
 | `icon` | `None` | The icon Rivet's dashboard shows for the actor: an emoji, such as `"💬"`, or a [FontAwesome](https://fontawesome.com/search) icon name without the `fa` prefix, such as `"comments"`. |
+| `inspector_tabs` | `()` | Tabs of the actor's own in Rivet's inspector, a sequence of `InspectorTab`. See below. |
+| `hidden_inspector_tabs` | empty | Built-in inspector tabs to hide, by id: `database`, `schedules`, `connections`, `console`, `state`, `queue` or `workflow`. |
+| `trace_sample_rate` | `None` | The share of the actor's traces Rivet records, from 0 to 1. `None` follows the process's sampler. See [Tracing](#tracing). |
+| `action_trace_sample_rates` | empty | The sample rate of an action's traces, and of its scheduled runs, by action name, in place of `trace_sample_rate`. A name that is no action of the class raises `ValueError` at `register`. |
+| `sqlite_profiling` | `None` | How Rivet profiles the actor's SQL. See [SQLite profiling](#sqlite-profiling). |
+
+`InspectorTab(id, label, source, icon=None)` is a tab of the actor's own in Rivet's inspector. The inspector shows the page in directory `source`, from its `index.html`. `id` holds letters, digits, `_` and `-`, and is not a built-in tab's. `icon` names an icon the dashboard knows; without one, or with an unknown one, it shows a plain icon. `register` takes a relative `source` from the working directory, and raises `ValueError` unless it is a directory other than the filesystem root. Rivet serves the files at the actor's `/inspector/custom-tabs/{id}/` without the inspector token, so put nothing secret there.
+
+```python
+from rivetkit import ActorOptions, InspectorTab
+
+options = ActorOptions(
+    inspector_tabs=[InspectorTab("stats", "Stats", "inspector/stats", icon="chart")],
+    hidden_inspector_tabs={"console"},
+)
+```
 
 `name` and `icon` must be strings that are not empty. The host sends both to Rivet when it connects. Rivet engine 3.1.4 keeps the name the actor is registered under and drops `name` and `icon`: its `GET /actors/names` lists each actor name with empty metadata. Rivet's inspector, which the dashboard opens for an actor, lists its actions by the names clients call.
 
@@ -778,6 +826,8 @@ registry = Registry(endpoint="https://rivet.example.com", token=token, pool_name
 | `start_services` | `RIVET_RUN_SERVICES` | See [Running in production](#running-in-production) |
 
 `max_incoming_message_size` and `max_outgoing_message_size` cap, in bytes, each message to and from every actor of the registry: action arguments and results, event payloads and plain HTTP bodies. The defaults are 65,536 and 1,048,576, as in TypeScript. A larger message fails with the `RivetError` `message.incoming_too_long` or `message.outgoing_too_long`. Each must be a whole number from 0 to 4,294,967,295.
+
+`sqlite="remote"` runs the SQLite database of every actor of the registry in the engine instead of the host process. See [SQL](#sql).
 
 `log_level` sets the level of the log lines. See [Logging](#logging).
 
@@ -1116,7 +1166,7 @@ OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | The endpoint of the trace collector. |
 | `OTEL_EXPORTER_OTLP_TRACES_PROTOCOL` | `http/protobuf`, the default, `http/json` or `grpc`. |
 | `OTEL_EXPORTER_OTLP_HEADERS` | Headers sent with every export, such as auth. |
-| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Sampling. |
+| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Sampling. An actor's `trace_sample_rate` and `action_trace_sample_rates` lower it further. |
 | `OTEL_SDK_DISABLED=true` | Turns export off. |
 
 Rivet's `docs/general/content/tracing.mdx` describes them. Each action, each plain HTTP request and each scheduled run gets a span. An action's span is named `{actor}/{action}`, such as `counter/increment`, and a plain request's `{actor}/onRequest`. The host sends spans in the background, so a slow or unreachable collector does not hold up actors. When export cannot start, for example with an unknown protocol, the host logs a warning and runs without it.

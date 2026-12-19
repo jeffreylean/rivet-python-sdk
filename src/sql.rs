@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyBytes, PyFloat, PyInt, PyList, PyString};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString};
 use rivetkit_core::{BindParam, ColumnValue, ExecuteResult, SqliteDb, SqliteTransaction};
 
 use crate::error::to_py_err;
@@ -44,6 +44,34 @@ impl Database {
 		runtime::future_into_py(py, async move {
 			db.exec(sql).await.map(drop).map_err(to_py_err)
 		})
+	}
+
+	/// The local SQLite engine's counters, by `SqliteNativeMetrics` field name. None with
+	/// remote SQLite, or once the database closed.
+	fn metrics<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+		let Some(metrics) = self.inner.metrics() else {
+			return Ok(None);
+		};
+		let dict = PyDict::new(py);
+		for (name, value) in [
+			("request_build_ns", metrics.request_build_ns),
+			("serialize_ns", metrics.serialize_ns),
+			("transport_ns", metrics.transport_ns),
+			("state_update_ns", metrics.state_update_ns),
+			("total_ns", metrics.total_ns),
+			("commit_count", metrics.commit_count),
+			("page_cache_entries", metrics.page_cache_entries),
+			("page_cache_weighted_size", metrics.page_cache_weighted_size),
+			(
+				"page_cache_capacity_pages",
+				metrics.page_cache_capacity_pages,
+			),
+			("write_buffer_dirty_pages", metrics.write_buffer_dirty_pages),
+			("db_size_pages", metrics.db_size_pages),
+		] {
+			dict.set_item(name, value)?;
+		}
+		Ok(Some(dict))
 	}
 
 	/// Opens a transaction. `timeout_ms` defaults to core's 60 s.

@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import dataclasses
 import inspect
-import math
-from collections.abc import Awaitable, Mapping
+import os
+import re
+from collections.abc import Awaitable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from types import MappingProxyType
@@ -17,6 +18,7 @@ from .conn import Conn
 from .context import ActorContext
 from .fork import Fork
 from .http import Request, Response
+from .sql import SqliteProfiling
 from .websocket import WebSocket
 
 _F = TypeVar("_F", bound=Callable[..., Any])
@@ -140,16 +142,7 @@ def _duration(option: dataclasses.Field[Any], value: Any) -> None:
     of milliseconds. None only where it is the default, which keeps Rivet's."""
     if value is None and option.default is None:
         return
-    if isinstance(value, bool) or not isinstance(value, (int, float, timedelta)):
-        raise TypeError(
-            f"{option.name} must be a number of seconds or a timedelta, not {type(value).__name__}"
-        )
-    secs = _protocol.seconds(value)
-    if not (math.isfinite(secs) and secs > 0 and _protocol.milliseconds(secs) <= _protocol.MAX_U32):
-        raise ValueError(
-            f"{option.name} must be finite, greater than zero and at most "
-            f"{_protocol.MAX_U32} ms, got {value!r}"
-        )
+    _protocol.check_duration(option.name, value)
 
 
 def _count(option: dataclasses.Field[Any], value: Any) -> None:
@@ -170,6 +163,109 @@ def _text(option: dataclasses.Field[Any], value: Any) -> None:
         raise TypeError(f"{option.name} must be a str, not {type(value).__name__}")
     if not value:
         raise ValueError(f"{option.name} must not be empty")
+
+
+def _rate(option: dataclasses.Field[Any], value: Any) -> None:
+    """None, or a sample rate from 0 to 1."""
+    if value is not None:
+        _protocol.check_rate(option.name, value)
+
+
+def _action_rates(option: dataclasses.Field[Any], value: Any) -> None:
+    """A mapping of action name to sample rate."""
+    if not isinstance(value, Mapping):
+        raise TypeError(f"{option.name} must be a mapping, not {type(value).__name__}")
+    for name, rate in value.items():
+        if not isinstance(name, str):
+            raise TypeError(f"{option.name} keys must be action names, not {type(name).__name__}")
+        _protocol.check_rate(f"{option.name}[{name!r}]", rate)
+
+
+def _profiling(option: dataclasses.Field[Any], value: Any) -> None:
+    if value is not None and not isinstance(value, SqliteProfiling):
+        raise TypeError(f"{option.name} must be a SqliteProfiling, not {type(value).__name__}")
+
+
+_BUILTIN_INSPECTOR_TABS = frozenset(
+    ("workflow", "database", "state", "queue", "schedules", "connections", "console")
+)
+"""The ids of the inspector's own tabs, which `hidden_inspector_tabs` takes."""
+
+
+@dataclass(frozen=True)
+class InspectorTab:
+    """A tab of the actor's own in Rivet's inspector, which shows the page in directory
+    `source`, from its `index.html`. A relative `source` is taken from the working directory
+    when the actor is registered. Rivet serves the directory's files to anyone who can reach
+    the actor, without the inspector token."""
+
+    id: str
+    """Letters, digits, `_` and `-`, and not the id of a built-in tab."""
+    label: str
+    source: str | os.PathLike[str]
+    icon: str | None = None
+    """An icon name the dashboard knows; None, or an unknown name, shows a plain icon."""
+
+    def __post_init__(self) -> None:
+        kinds: dict[str, type | tuple[type, ...]] = {
+            "id": str,
+            "label": str,
+            "icon": (str, type(None)),
+            "source": (str, os.PathLike),
+        }
+        for name, kind in kinds.items():
+            value = getattr(self, name)
+            if not isinstance(value, kind):
+                raise TypeError(f"inspector tab {name} cannot be a {type(value).__name__}")
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", self.id):
+            raise ValueError(
+                f"inspector tab id must be letters, digits, '_' and '-', got {self.id!r}"
+            )
+        if self.id in _BUILTIN_INSPECTOR_TABS:
+            raise ValueError(
+                f"inspector tab id {self.id!r} is a built-in tab's; hide that one with "
+                "hidden_inspector_tabs"
+            )
+        if not (self.label and self.icon != "" and os.fspath(self.source)):
+            raise ValueError(f"inspector tab {self.id!r} has an empty label, icon or source")
+
+    def _root(self) -> str:
+        """The absolute path of `source`. Raises `ValueError` unless it is a directory other
+        than the filesystem root."""
+        root = os.path.abspath(self.source)
+        if root == os.path.dirname(root):
+            raise ValueError(
+                f"inspector tab {self.id!r}: source {root} is the filesystem root; point it at "
+                "the tab's own directory"
+            )
+        if not os.path.isdir(root):
+            raise ValueError(f"inspector tab {self.id!r}: source {root} is not a directory")
+        return root
+
+
+def _tabs(option: dataclasses.Field[Any], value: Any) -> None:
+    """A sequence of `InspectorTab` with distinct ids."""
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        raise TypeError(f"{option.name} must be a sequence of InspectorTab")
+    ids = set()
+    for tab in value:
+        if not isinstance(tab, InspectorTab):
+            raise TypeError(f"{option.name} must hold InspectorTab, not {type(tab).__name__}")
+        if tab.id in ids:
+            raise ValueError(f"{option.name} has the id {tab.id!r} twice")
+        ids.add(tab.id)
+
+
+def _builtin_tabs(option: dataclasses.Field[Any], value: Any) -> None:
+    """A collection of built-in tab ids."""
+    if isinstance(value, (str, bytes)) or not isinstance(value, Collection):
+        raise TypeError(f"{option.name} must be a collection of tab ids")
+    for tab in value:
+        if tab not in _BUILTIN_INSPECTOR_TABS:
+            raise ValueError(
+                f"{option.name} takes the built-in tabs {sorted(_BUILTIN_INSPECTOR_TABS)}, "
+                f"got {tab!r}"
+            )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -206,6 +302,18 @@ class ActorOptions:
     icon: str | None = _option(None, _text)
     """The actor's icon in Rivet's dashboard: an emoji, or a FontAwesome icon name without the
     `fa` prefix, such as `"comments"`. None shows the default actor icon."""
+    inspector_tabs: Sequence[InspectorTab] = _option((), _tabs)
+    """Tabs of the actor's own in Rivet's inspector, in order."""
+    hidden_inspector_tabs: Collection[str] = _option(frozenset(), _builtin_tabs)
+    """Built-in inspector tabs to hide, by id, such as `"console"`."""
+    trace_sample_rate: float | None = _option(None, _rate)
+    """The share of the actor's traces Rivet records, from 0 to 1. None follows the process's
+    sampler, `OTEL_TRACES_SAMPLER`. A rate lowers what that sampler records, never raises it."""
+    action_trace_sample_rates: Mapping[str, float] = _option(MappingProxyType({}), _action_rates)
+    """The sample rate of the traces of an action, and of its scheduled runs, by action name,
+    in place of `trace_sample_rate`."""
+    sqlite_profiling: SqliteProfiling | None = _option(None, _profiling)
+    """How Rivet profiles the actor's SQL. None keeps Rivet's defaults."""
 
     def __post_init__(self) -> None:
         for option in dataclasses.fields(self):
@@ -246,4 +354,10 @@ def define_actor(
                 f"share the action name {wire_name!r}"
             )
         actions[wire_name] = attr
+    for wire_name in options.action_trace_sample_rates:
+        if wire_name not in actions:
+            raise ValueError(
+                f"action_trace_sample_rates names {wire_name!r}, which is no action of "
+                f"{cls.__name__}"
+            )
     return ActorDefinition(name=name, cls=cls, actions=MappingProxyType(actions), options=options)

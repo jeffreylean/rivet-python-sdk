@@ -1,6 +1,6 @@
 """Host for test_gateway_tracing.py: actions, each with a span of its own, an action and a plain
-request that run SQL and make a schedule, an action that logs, one that calls another actor, and
-one that reads which startup hooks core timed. The test sets the OTel variables that turn
+request that run SQL and make a schedule, an action that logs, one that calls another actor,
+one that reads which startup hooks core timed, and an actor whose sample rates drop an action. The test sets the OTel variables that turn
 trace export on. With `TRACING_HOST_SERVES=1` the host awaits `serve()` itself and flushes the
 spans with `shutdown_telemetry()`."""
 
@@ -10,7 +10,7 @@ import os
 import re
 import signal
 
-from rivetkit import Actor, Registry, Response, action, shutdown_telemetry
+from rivetkit import Actor, ActorOptions, Registry, Response, action, shutdown_telemetry
 
 TRACE_FIELDS = ("ray_id", "trace_id", "span_id")
 
@@ -75,9 +75,26 @@ class Traced(Actor):
         return Response(b"counted")
 
 
+class Sampled(Actor):
+    """Registered with sample rates that keep only the traces of `kept`."""
+
+    @action
+    def kept(self):
+        return "kept"
+
+    @action
+    def dropped(self):
+        return "dropped"
+
+
 logging.getLogger("rivetkit.actor").addHandler(Kept())
 registry = Registry()
 registry.register("traced", Traced)
+registry.register(
+    "sampled",
+    Sampled,
+    options=ActorOptions(trace_sample_rate=0, action_trace_sample_rates={"kept": 1}),
+)
 
 
 async def serve_then_flush() -> None:

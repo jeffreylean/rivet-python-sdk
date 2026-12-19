@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import importlib.metadata
 import types
 from datetime import timedelta
@@ -8,7 +9,15 @@ from datetime import timedelta
 import pytest
 from fakes import FakeNativeRegistry
 
-from rivetkit import Actor, ActorOptions, Registry, action
+from rivetkit import (
+    Actor,
+    ActorOptions,
+    InspectorTab,
+    Registry,
+    SqliteProfiling,
+    SqliteProfilingMetrics,
+    action,
+)
 from rivetkit.actor import define_actor
 
 
@@ -180,6 +189,17 @@ class Fine(Actor):
         return amount
 
 
+UNSET_SETTINGS = {
+    "remote_sqlite": False,
+    "sqlite_profiling": None,
+    "trace_sample_rate": None,
+    "action_trace_sample_rates": {},
+    "inspector_tabs": [],
+    "hidden_inspector_tabs": [],
+}
+"""The settings of an actor that sets none, as core gets them."""
+
+
 def test_register_hands_core_the_options_and_the_sorted_action_names(monkeypatch):
     registered = {}
 
@@ -222,6 +242,7 @@ def test_register_hands_core_the_options_and_the_sorted_action_names(monkeypatch
             "display_name": None,
             "icon": None,
             "actions": ["add", "getCount", "ping"],
+            **UNSET_SETTINGS,
         },
         "tuned": {
             "sleep_timeout_ms": 1_000,
@@ -237,6 +258,7 @@ def test_register_hands_core_the_options_and_the_sorted_action_names(monkeypatch
             "display_name": "Tuned",
             "icon": "gauge",
             "actions": ["add", "getCount", "ping"],
+            **UNSET_SETTINGS,
         },
     }
 
@@ -292,7 +314,7 @@ def test_message_sizes_are_whole_numbers_core_can_hold(name, value, error):
         Registry(**{name: value})
 
 
-def test_the_native_registry_accepts_every_option():
+def test_the_native_registry_accepts_every_option(tmp_path):
     options = ActorOptions(
         sleep_timeout=1,
         sleep_grace_period=2,
@@ -304,8 +326,182 @@ def test_the_native_registry_accepts_every_option():
         can_hibernate_websocket=True,
         name="Fine",
         icon="🙂",
+        inspector_tabs=[InspectorTab("stats", "Stats", tmp_path, icon="chart")],
+        hidden_inspector_tabs=["console"],
+        trace_sample_rate=0.5,
+        action_trace_sample_rates={"ping": 1},
+        sqlite_profiling=SqliteProfiling(
+            filter_queries=["SELECT 1"],
+            filter_query_fingerprints=["select-0"],
+            metrics=SqliteProfilingMetrics(
+                **{field.name: True for field in dataclasses.fields(SqliteProfilingMetrics)}
+            ),
+            # Core's own buckets, so other tests of this process keep them.
+            duration_histogram_buckets=[0.01, 0.1, 1.0],
+            max_tracked_statement_fingerprints=1,
+            max_tracked_transaction_fingerprints=1,
+            max_prometheus_series=1,
+            max_statements_per_transaction_trace=32,
+            max_get_pages_requests_per_trace=16,
+            max_transaction_name_bytes=1,
+            slow_operation_threshold=0,
+            baseline_sample_rate=1,
+            max_diagnostic_events_per_minute=1,
+            diagnostic_event_queue_capacity=1,
+        ),
     )
-    Registry().register("actor", Fine, options=options)
+    Registry(sqlite="remote").register("actor", Fine, options=options)
+
+
+def recording(monkeypatch):
+    """Swaps in a native registry that records what each `register` got, by actor name."""
+    registered = {}
+
+    class NativeRegistry(FakeNativeRegistry):
+        def register(self, name, entry, **options):
+            registered[name] = options
+
+    monkeypatch.setattr("rivetkit.registry._native", types.SimpleNamespace(Registry=NativeRegistry))
+    return registered
+
+
+def test_register_hands_core_the_tabs_the_trace_rates_the_profiling_and_the_sqlite(
+    monkeypatch, tmp_path
+):
+    registered = recording(monkeypatch)
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "tab").mkdir()
+    options = ActorOptions(
+        inspector_tabs=[
+            InspectorTab("stats", "Stats", "tab", icon="chart"),
+            InspectorTab("more", "More", tmp_path / "tab"),
+        ],
+        hidden_inspector_tabs={"console", "database"},
+        trace_sample_rate=0.25,
+        action_trace_sample_rates={"ping": 1, "add": 0.0},
+        sqlite_profiling=SqliteProfiling(
+            filter_queries=["SELECT 1"],
+            metrics=SqliteProfilingMetrics(duration_histogram=False, local_pages=True),
+            duration_histogram_buckets=[0.5, 2],
+            max_get_pages_requests_per_trace=16,
+            slow_operation_threshold=timedelta(milliseconds=250),
+            baseline_sample_rate=0.5,
+        ),
+    )
+    Registry(sqlite="remote").register("tuned", Fine, options=options)
+    settings = {key: registered["tuned"][key] for key in UNSET_SETTINGS}
+    assert settings == {
+        "remote_sqlite": True,
+        "sqlite_profiling": {
+            "filter_queries": ["SELECT 1"],
+            "filter_query_fingerprints": [],
+            # Only the flags that were set, so core keeps its defaults for the rest.
+            "metrics": {"duration_histogram": False, "local_pages": True},
+            "duration_histogram_buckets_seconds": [0.5, 2],
+            "max_tracked_statement_fingerprints": None,
+            "max_tracked_transaction_fingerprints": None,
+            "max_prometheus_series": None,
+            "max_statements_per_transaction_trace": None,
+            "max_get_pages_requests_per_trace": 16,
+            "max_transaction_name_bytes": None,
+            "slow_operation_threshold_ms": 250,
+            "baseline_sample_rate": 0.5,
+            "max_diagnostic_events_per_minute": None,
+            "diagnostic_event_queue_capacity": None,
+        },
+        "trace_sample_rate": 0.25,
+        "action_trace_sample_rates": {"ping": 1, "add": 0.0},
+        # A relative source is taken from the working directory.
+        "inspector_tabs": [
+            ("stats", "Stats", "chart", str(tmp_path / "tab")),
+            ("more", "More", None, str(tmp_path / "tab")),
+        ],
+        "hidden_inspector_tabs": ["console", "database"],
+    }
+
+
+@pytest.mark.parametrize(
+    "source, message", [("missing", "is not a directory"), ("/", "is the filesystem root")]
+)
+def test_register_refuses_a_tab_whose_source_is_no_directory_of_its_own(tmp_path, source, message):
+    (tmp_path / "file").write_text("")
+    options = ActorOptions(inspector_tabs=[InspectorTab("stats", "Stats", tmp_path / source)])
+    with pytest.raises(ValueError, match=message):
+        Registry().register("actor", Fine, options=options)
+    options = ActorOptions(inspector_tabs=[InspectorTab("stats", "Stats", tmp_path / "file")])
+    with pytest.raises(ValueError, match="is not a directory"):
+        Registry().register("actor", Fine, options=options)
+
+
+def test_register_refuses_a_trace_rate_for_an_action_the_actor_lacks():
+    options = ActorOptions(action_trace_sample_rates={"pong": 0.5})
+    with pytest.raises(ValueError, match="'pong', which is no action of Fine"):
+        Registry().register("actor", Fine, options=options)
+
+
+@pytest.mark.parametrize("option", ["trace_sample_rate", "action_trace_sample_rates"])
+@pytest.mark.parametrize(
+    "rate, error",
+    [(-0.1, ValueError), (1.5, ValueError), (float("nan"), ValueError), (True, TypeError)],
+)
+def test_trace_sample_rates_are_numbers_from_0_to_1(option, rate, error):
+    value = rate if option == "trace_sample_rate" else {"ping": rate}
+    with pytest.raises(error, match=option):
+        ActorOptions(**{option: value})
+
+
+@pytest.mark.parametrize(
+    "tab, error",
+    [
+        (lambda: InspectorTab("a/b", "A", "."), ValueError),
+        (lambda: InspectorTab("", "A", "."), ValueError),
+        (lambda: InspectorTab("console", "Console", "."), ValueError),
+        (lambda: InspectorTab("a", "", "."), ValueError),
+        (lambda: InspectorTab("a", "A", ""), ValueError),
+        (lambda: InspectorTab("a", "A", ".", icon=""), ValueError),
+        (lambda: InspectorTab("a", 7, "."), TypeError),
+        (lambda: InspectorTab("a", "A", 7), TypeError),
+    ],
+)
+def test_an_inspector_tab_has_a_custom_id_a_label_and_a_source(tab, error):
+    with pytest.raises(error, match="inspector tab"):
+        tab()
+
+
+@pytest.mark.parametrize(
+    "option, value, error",
+    [
+        ("inspector_tabs", [InspectorTab("a", "A", "."), InspectorTab("a", "B", ".")], ValueError),
+        ("inspector_tabs", ["a"], TypeError),
+        ("inspector_tabs", InspectorTab("a", "A", "."), TypeError),
+        ("hidden_inspector_tabs", {"stats"}, ValueError),
+        ("hidden_inspector_tabs", "console", TypeError),
+        ("action_trace_sample_rates", [("ping", 1)], TypeError),
+        ("sqlite_profiling", {"filter_queries": []}, TypeError),
+    ],
+)
+def test_the_tab_rate_and_profiling_options_refuse_other_shapes(option, value, error):
+    with pytest.raises(error, match=option):
+        ActorOptions(**{option: value})
+
+
+def test_registry_sqlite_is_local_or_remote():
+    with pytest.raises(ValueError, match="sqlite"):
+        Registry(sqlite="memory")  # type: ignore[arg-type]
+
+
+def test_core_refuses_duration_buckets_that_differ_from_another_actors():
+    # The first actor sets the process's buckets, unless an earlier test set the same ones.
+    registry = Registry()
+    registry.register("first", Fine)
+    profiling = SqliteProfiling(duration_histogram_buckets=[0.5, 5])
+    with pytest.raises(ValueError, match="'second'.*buckets must match across actors"):
+        registry.register("second", Fine, options=ActorOptions(sqlite_profiling=profiling))
+    # Without the histogram, the buckets do not count.
+    profiling = SqliteProfiling(
+        duration_histogram_buckets=[0.5, 5], metrics=SqliteProfilingMetrics(duration=False)
+    )
+    registry.register("third", Fine, options=ActorOptions(sqlite_profiling=profiling))
 
 
 def test_register_rejects_options_that_are_not_actor_options():

@@ -29,6 +29,10 @@ class Database(Protocol):
         ...
 
     def begin(self, name: str | None, timeout_ms: int | None) -> Awaitable[Transaction]: ...
+    def metrics(self) -> dict[str, int] | None:
+        """The local SQLite engine's counters, by `SqliteNativeMetrics` field name. None with
+        remote SQLite, or once the database closed."""
+        ...
 
 
 class Conn(Protocol):
@@ -340,6 +344,32 @@ def check_whole(name: str, value: object, low: int, high: int) -> None:
         raise TypeError(f"{name} must be an int, not {type(value).__name__}")
     if not low <= value <= high:
         raise ValueError(f"{name} must be from {low} to {high}, got {value!r}")
+
+
+def check_duration(name: str, value: object, *, zero: bool = False) -> None:
+    """Raises unless `value` is a number of seconds or a `timedelta`: finite, greater than zero,
+    or at least zero with `zero`, and at most core's u32 of milliseconds. A bool is no number
+    here."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, timedelta)):
+        raise TypeError(
+            f"{name} must be a number of seconds or a timedelta, not {type(value).__name__}"
+        )
+    secs = seconds(value)
+    if not (
+        math.isfinite(secs) and (secs >= 0 if zero else secs > 0) and milliseconds(secs) <= MAX_U32
+    ):
+        least = "at least" if zero else "greater than"
+        raise ValueError(
+            f"{name} must be finite, {least} zero and at most {MAX_U32} ms, got {value!r}"
+        )
+
+
+def check_rate(name: str, value: object) -> None:
+    """Raises unless `value` is a number from 0 to 1; a bool is no number here."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be a number from 0 to 1, not {type(value).__name__}")
+    if not 0 <= value <= 1:
+        raise ValueError(f"{name} must be from 0 to 1, got {value!r}")
 
 
 @overload

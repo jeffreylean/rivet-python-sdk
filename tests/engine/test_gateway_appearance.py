@@ -1,4 +1,5 @@
-"""The display name, the icon and the action list of an actor, against a real engine."""
+"""The display name, the icon, the action list and the inspector tab of an actor, against a real
+engine."""
 
 import json
 import urllib.request
@@ -55,3 +56,13 @@ def test_a_request_under_inspector_without_the_token_does_not_reach_on_request(h
     status, _, body = fetch("showcase", key, "/hello")
     assert status == 200, body
     assert output(call("showcase", "requests", key)) == ["/hello"]
+
+
+def test_the_inspector_serves_the_files_of_the_actors_own_tab(host, key):
+    status, headers, body = fetch("showcase", key, "/inspector/custom-tabs/notes/")
+    assert status == 200, body
+    assert headers["content-type"] == "text/html; charset=utf-8"
+    assert b"The notes tab of appearance_host.py." in body
+    status, _, body = fetch("showcase", key, "/inspector/custom-tabs/other/")
+    assert status == 404, body
+    assert json.loads(body)["code"] == "custom_tab_not_found"

@@ -1,6 +1,7 @@
 """Type stub for the native half. The other native classes are described by `_protocol`."""
 
 from collections.abc import Awaitable, Callable
+from typing import Any
 
 from ._protocol import ActorStart
 from ._serve_config import ServeConfig
@@ -25,7 +26,17 @@ class Registry:
         display_name: str | None = None,
         icon: str | None = None,
         actions: list[str] = ...,
-    ) -> None: ...
+        remote_sqlite: bool = False,
+        sqlite_profiling: dict[str, Any] | None = None,
+        trace_sample_rate: float | None = None,
+        action_trace_sample_rates: dict[str, float] = ...,
+        inspector_tabs: list[tuple[str, str, str | None, str]] = ...,
+        hidden_inspector_tabs: list[str] = ...,
+    ) -> None:
+        """Raises `ValueError` when core refuses the settings, as when duration buckets differ
+        from those an earlier actor of the process set. `inspector_tabs` holds `(id, label,
+        icon, directory)`."""
+        ...
     def serve(
         self, config: ServeConfig, on_active_actor_count: Callable[[int], object]
     ) -> Awaitable[None]:
