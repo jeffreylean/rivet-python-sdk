@@ -983,7 +983,7 @@ class Teller(Actor):
 
 An error the other actor raises arrives as a `RivetError` or `UserError`. When the action does not catch a `UserError`, the original caller gets the same code, message and metadata.
 
-A call made in an action or a plain HTTP request continues its trace, as in Rivet's TypeScript runtime. An action call sends the ray ID the caller came with as `x-rivet-ray-id`, and while [tracing](#tracing) records it, gets a span of its own, named `{actor}/{action}` under the caller's span, and sends that span as `traceparent` and `tracestate`. The span records whether the call failed. `fetch` and `stream` send the caller's ray ID and span, but a header you pass wins: your `traceparent` or `tracestate` keeps both out. Calls made elsewhere, such as in `on_wake`, send none of them.
+A call made in an action or a plain HTTP request continues its trace, as in Rivet's TypeScript runtime. An action call sends the ray ID the caller came with as `x-rivet-ray-id`, and while [tracing](#tracing) records it, gets a span of its own, named `{actor}/{action}` under the caller's span, and sends that span as `traceparent` and `tracestate`. The span records whether the call failed. `fetch` and `stream` send the caller's ray ID and span, but a header you pass wins: your `traceparent` or `tracestate` keeps both out. A call made elsewhere, such as in `on_wake` or from a client outside any actor, sends the OpenTelemetry span active where it is made and the ray ID in OpenTelemetry baggage, when there are any. See [Spans of your own code](#spans-of-your-own-code).
 
 ### Forking
 
@@ -1173,7 +1173,7 @@ OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
 
 Rivet's `docs/general/content/tracing.mdx` describes them. Each action, each plain HTTP request and each scheduled run gets a span. An action's span is named `{actor}/{action}`, such as `counter/increment`, and a plain request's `{actor}/onRequest`. The host sends spans in the background, so a slow or unreachable collector does not hold up actors. When export cannot start, for example with an unknown protocol, the host logs a warning and runs without it.
 
-The work an action or a plain request does belongs to its span, as in Rivet's TypeScript runtime. Each SQL statement and transaction step gets a span under it, such as `rivet.sqlite.execute`, and the run of a schedule or a cron job it makes links back to it. Work outside them, such as in `on_wake`, gets no SQL spans. A call to another actor gets a span under it too, and the other actor's span joins the same trace. See [Calling other actors](#calling-other-actors).
+The work an action or a plain request does belongs to its span, as in Rivet's TypeScript runtime. Each SQL statement and transaction step gets a span under it, such as `rivet.sqlite.execute`, and the run of a schedule or a cron job it makes links back to it. Work outside them, such as in `on_wake`, gets no SQL spans. A call to another actor gets a span under it too, and the other actor's span joins the same trace. See [Calling other actors](#calling-other-actors). Spans your own code starts join these traces too. See [Spans of your own code](#spans-of-your-own-code).
 
 `registry.start()` exports the spans still queued once serving ended, and waits at most 5 seconds for the collector. `await registry.serve()` does not, because export belongs to the whole process, which can serve more than one registry. A process that calls `serve()` itself awaits `rivetkit.shutdown_telemetry()` after its last `serve()` returns, or it can lose the spans of its last seconds:
 
@@ -1184,6 +1184,48 @@ await rivetkit.shutdown_telemetry()
 
 `shutdown_telemetry()` stops export for the rest of the process. It does nothing when export is off or already stopped.
 
+#### Spans of your own code
+
+`rivetkit` depends on the OpenTelemetry API, `opentelemetry-api`, and joins the spans of your code to Rivet's traces, as Rivet's TypeScript runtime does. The API records nothing by itself. To record your spans, install an OpenTelemetry SDK and an exporter, such as `opentelemetry-sdk` and `opentelemetry-exporter-otlp-proto-http`, and point the exporter at the collector that gets Rivet's spans. Rivet's spans leave through the host's own exporter, which the `OTEL_*` variables above set up, so the two exporters are separate.
+
+An action and a plain HTTP request run with Rivet's span as the active OpenTelemetry span, so a span you start in them is a child of Rivet's span. While your span is active, the SQL statements, schedules, cron jobs and calls to other actors made in it are its children:
+
+```python
+from opentelemetry import trace
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+provider = TracerProvider()
+provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter()))
+trace.set_tracer_provider(provider)
+tracer = trace.get_tracer("ledger")
+
+
+class Ledger(Actor):
+    @action
+    async def add(self, amount):
+        with tracer.start_as_current_span("ledger.add"):
+            await self.ctx.sql.execute("INSERT INTO entries (amount) VALUES (?)", amount)
+```
+
+Here `ledger.add` is a child of the span `ledger/add`, and `rivet.sqlite.execute` is a child of `ledger.add`.
+
+A client outside any actor sends the active span as `traceparent` and `tracestate`, so the actor's span joins your trace. It sends the ray ID in the baggage entry `rivet.ray.id` as `x-rivet-ray-id`, when the ray ID is at most 30 characters of letters, digits, `_` and `-`, as Rivet accepts it:
+
+```python
+from opentelemetry import baggage, context
+
+token = context.attach(baggage.set_baggage("rivet.ray.id", ray_id))
+try:
+    with tracer.start_as_current_span("checkout"):
+        await client.get_or_create("ledger", [account]).add(5)
+finally:
+    context.detach(token)
+```
+
+Of the span's trace flags, a call sends only the sampled flag. The OpenTelemetry SDK for Python gives a sampled root span the flags `03`, and rivetkit-core 3.1.4 rejects a `traceparent` with those flags.
+
 ## Not yet supported
 
 - A bundled engine binary. TypeScript's package ships the local engine; this package does not. Set `RIVETKIT_ENGINE_AUTO_DOWNLOAD=1` or `RIVET_ENGINE_BINARY_PATH` for a local engine.
@@ -1192,5 +1234,4 @@ await rivetkit.shutdown_telemetry()
 - WebSockets that stay open while the actor sleeps, with Rivet engine 3.1.4. The option exists, but the engine closes every WebSocket when its actor sleeps. See [Hibernating WebSockets](#hibernating-websockets).
 - In the client: the BARE encoding, queues, the SSE transport, and typed clients.
 - Serverless hosts. Rivet 3.1.4 disables serverless, so a host is always a node. See [Running in production](#running-in-production).
-- Spans of your own code joined to Rivet's traces.
 - Platforms other than the six in [Install](#install): Linux with glibc 2.28 or later and Linux with musl 1.2 or later, each on x86_64 and aarch64, and macOS on Apple silicon and Intel. Nothing covers Windows or free-threaded Python. The CI workflow that builds and tests these wheels has not run yet.
