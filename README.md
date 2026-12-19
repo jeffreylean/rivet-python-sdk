@@ -894,6 +894,8 @@ The pool must exist before the host connects: a remote engine refuses a node who
 
 When the process gets SIGINT or SIGTERM, `registry.start()` stops taking actors and returns once its actors stopped. Rivet stops them for the host, paced by the pool's eviction settings, and each actor then has the actor stop threshold, 30 seconds by default, to finish. Whatever supervises the process must allow the pool's `actor_eviction_delay` plus its `actor_eviction_period` plus that threshold, for example with Kubernetes `terminationGracePeriodSeconds`.
 
+Before Python exits, the SDK stops its native runtime. It waits up to 5 seconds for calls still in flight.
+
 ### Health and metrics
 
 Rivet opens no port for health checks or metrics. Serve them from your own HTTP server, as [`examples/health.py`](examples/health.py) does:

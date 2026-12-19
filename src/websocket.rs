@@ -14,6 +14,7 @@ use crate::conn::Conn;
 use crate::error::to_core_error;
 use crate::http::headers;
 use crate::reply::OnceReply;
+use crate::runtime;
 
 /// A close code and reason.
 type CloseRecord = (u16, String);
@@ -178,7 +179,7 @@ impl WebSocket {
 	/// closed: the first close, by either side, again on every later call.
 	fn recv<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 		let socket = self.0.clone();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			let mut reader = socket.reader.lock().await;
 			if !reader.ended {
 				match reader.incoming.recv().await {
@@ -216,7 +217,7 @@ impl WebSocket {
 	) -> PyResult<Bound<'py, PyAny>> {
 		let socket = self.0.clone();
 		let first = socket.closes.record(code, reason.clone());
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			if first {
 				socket.ws.close(Some(code), Some(reason)).await;
 			}

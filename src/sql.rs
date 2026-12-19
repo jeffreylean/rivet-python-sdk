@@ -7,6 +7,7 @@ use pyo3::types::{PyBool, PyBytes, PyFloat, PyInt, PyList, PyString};
 use rivetkit_core::{BindParam, ColumnValue, ExecuteResult, SqliteDb, SqliteTransaction};
 
 use crate::error::to_py_err;
+use crate::runtime;
 
 /// The actor's SQLite database. Core opens it at startup and closes it at shutdown.
 #[pyclass(frozen, name = "Database", module = "rivetkit._native")]
@@ -40,7 +41,7 @@ impl Database {
 	/// Runs every statement of `sql`, with no parameters. Resolves to None.
 	fn exec<'py>(&self, py: Python<'py>, sql: String) -> PyResult<Bound<'py, PyAny>> {
 		let db = self.inner.clone();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			db.exec(sql).await.map(drop).map_err(to_py_err)
 		})
 	}
@@ -54,7 +55,7 @@ impl Database {
 		timeout_ms: Option<u64>,
 	) -> PyResult<Bound<'py, PyAny>> {
 		let db = self.inner.clone();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			db.begin_named_transaction(name.as_deref(), timeout_ms.map(Duration::from_millis))
 				.await
 				.map(|inner| Transaction { inner })
@@ -88,23 +89,19 @@ impl Transaction {
 	/// Runs every statement of `sql` inside the transaction, as `Database.exec` does.
 	fn exec<'py>(&self, py: Python<'py>, sql: String) -> PyResult<Bound<'py, PyAny>> {
 		let tx = self.inner.clone();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			tx.exec(sql).await.map(drop).map_err(to_py_err)
 		})
 	}
 
 	fn commit<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 		let tx = self.inner.clone();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
-			tx.commit().await.map_err(to_py_err)
-		})
+		runtime::future_into_py(py, async move { tx.commit().await.map_err(to_py_err) })
 	}
 
 	fn rollback<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 		let tx = self.inner.clone();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
-			tx.rollback().await.map_err(to_py_err)
-		})
+		runtime::future_into_py(py, async move { tx.rollback().await.map_err(to_py_err) })
 	}
 }
 
@@ -122,9 +119,10 @@ where
 		.map(|value| bind_param(&value))
 		.collect::<PyResult<_>>()?;
 	let statement = run(Some(params));
-	pyo3_async_runtimes::tokio::future_into_py(py, async move {
-		statement.await.map(output).map_err(to_py_err)
-	})
+	runtime::future_into_py(
+		py,
+		async move { statement.await.map(output).map_err(to_py_err) },
+	)
 }
 
 /// One positional parameter: None, bool, int, float, str or bytes. `rivetkit.sql` validates

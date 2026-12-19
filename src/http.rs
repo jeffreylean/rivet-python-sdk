@@ -14,6 +14,7 @@ use tokio::sync::{Mutex, mpsc};
 use crate::conn::Conn;
 use crate::error::{to_core_error, to_py_err};
 use crate::reply::OnceReply;
+use crate::runtime;
 
 /// A request's headers as Python reads them: lowercase names, one value each.
 pub(crate) fn headers(request: &Request) -> HashMap<String, String> {
@@ -86,7 +87,7 @@ impl RequestEvent {
 
 	fn wait_aborted<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 		let token = self.request.cancellation_token();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			token.cancelled().await;
 			Ok(())
 		})
@@ -98,7 +99,7 @@ impl RequestEvent {
 		let ctx = self.ctx.clone();
 		let request = Request::clone(&self.request);
 		let params = params.to_vec();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			ctx.connect_conn_with_request(params, Some(request), async { Ok(Vec::new()) })
 				.await
 				.map(Conn::from)
@@ -150,7 +151,7 @@ impl ResponseWriter {
 	fn write<'py>(&self, py: Python<'py>, chunk: &[u8]) -> PyResult<Bound<'py, PyAny>> {
 		let tx = self.tx.clone();
 		let chunk = chunk.to_vec();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			let tx = tx.lock().await;
 			let Some(tx) = tx.as_ref() else {
 				return Ok(false);
@@ -185,7 +186,7 @@ impl ResponseWriter {
 	/// Resolves once the client left.
 	fn wait_closed<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 		let closed = self.closed.clone();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			closed.closed().await;
 			Ok(())
 		})
@@ -196,7 +197,7 @@ impl ResponseWriter {
 	/// Sends the last chunk. A client that left needs none, so a failed send is no error.
 	fn finish<'py>(&self, py: Python<'py>, last: ResponseChunk) -> PyResult<Bound<'py, PyAny>> {
 		let tx = self.tx.clone();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			if let Some(tx) = tx.lock().await.take() {
 				let _ = tx.send(last).await;
 			}

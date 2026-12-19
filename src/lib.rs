@@ -8,6 +8,7 @@ mod events;
 mod http;
 mod registry;
 mod reply;
+mod runtime;
 mod schedule;
 mod sql;
 mod telemetry;
@@ -43,5 +44,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	m.add_class::<schedule::CronFire>()?;
 	m.add_function(wrap_pyfunction!(telemetry::prometheus_metrics, m)?)?;
 	m.add_function(wrap_pyfunction!(telemetry::shutdown_telemetry, m)?)?;
+	runtime::register_exit_hook(m)?;
 	Ok(())
 }

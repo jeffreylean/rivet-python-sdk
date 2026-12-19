@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use crate::actor::{ActorStart, start_error};
 use crate::error::{py_err_to_core, to_py_err};
 use crate::reply::OnceReply;
+use crate::runtime;
 
 #[pyclass(name = "Registry", module = "rivetkit._native")]
 pub(crate) struct Registry {
@@ -140,7 +141,7 @@ impl Registry {
 		let _ = self.locals.set(locals);
 		let shutdown = self.shutdown.clone();
 		let readiness = self.readiness.clone();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			let result: anyhow::Result<()> = async {
 				let config = ServeConfig::from_env()?;
 				let served_at = ServedAt {
@@ -182,7 +183,7 @@ impl Registry {
 	/// engine. Raises `RuntimeError` when serving ends first.
 	fn ready<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 		let mut readiness = self.readiness.subscribe();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			let state = readiness
 				.wait_for(|state| !matches!(state, Readiness::Pending))
 				.await

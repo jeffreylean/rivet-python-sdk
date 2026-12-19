@@ -3,6 +3,7 @@ use pyo3::types::PyBytes;
 use rivetkit_core::ConnHandle;
 
 use crate::error::to_py_err;
+use crate::runtime;
 
 /// A client connection. Core keeps the list of open connections; this is a handle to one.
 #[pyclass(frozen, name = "Conn", module = "rivetkit._native")]
@@ -50,7 +51,7 @@ impl Conn {
 		reason: Option<String>,
 	) -> PyResult<Bound<'py, PyAny>> {
 		let conn = self.inner.clone();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			conn.disconnect(reason.as_deref()).await.map_err(to_py_err)
 		})
 	}

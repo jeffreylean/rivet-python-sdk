@@ -14,6 +14,7 @@ use crate::conn::Conn;
 use crate::error::to_core_error;
 use crate::http::RequestEvent;
 use crate::reply::OnceReply;
+use crate::runtime;
 use crate::schedule::ScheduledFireInfo;
 use crate::websocket::WebSocketEvent;
 
@@ -38,7 +39,7 @@ impl ActorEvents {
 	fn recv<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 		let ctx = self.ctx.clone();
 		let inner = self.inner.clone();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			let mut events = inner.lock().await;
 			while let Some(event) = events.recv().await {
 				if let Some(event) = route(&ctx, event).await {

@@ -11,6 +11,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
 
 use crate::error::to_py_err;
+use crate::runtime;
 
 static INIT_TRACING: Once = Once::new();
 
@@ -82,7 +83,7 @@ pub(crate) fn init_tracing() {
 /// process-wide. `Registry.start()` awaits it once serving ended.
 #[pyfunction]
 pub(crate) fn shutdown_telemetry(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-	pyo3_async_runtimes::tokio::future_into_py(py, async {
+	runtime::future_into_py(py, async {
 		rivetkit_core::telemetry::export::shutdown_best_effort().await;
 		Ok(())
 	})

@@ -9,6 +9,7 @@ use rivetkit_core::ActorContext;
 use rivetkit_core::actor::schedule;
 
 use crate::error::to_py_err;
+use crate::runtime;
 
 /// The actor's one-shot schedules, which core keeps in the actor's SQLite database.
 #[pyclass(frozen, name = "Schedule", module = "rivetkit._native")]
@@ -35,7 +36,7 @@ impl Schedule {
 	) -> PyResult<Bound<'py, PyAny>> {
 		let ctx = self.ctx.clone();
 		let args = args.to_vec();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			ctx.after(Duration::from_millis(delay_ms), &action, &args)
 				.await
 				.map_err(to_py_err)
@@ -52,7 +53,7 @@ impl Schedule {
 	) -> PyResult<Bound<'py, PyAny>> {
 		let ctx = self.ctx.clone();
 		let args = args.to_vec();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			ctx.at(timestamp_ms, &action, &args)
 				.await
 				.map_err(to_py_err)
@@ -62,7 +63,7 @@ impl Schedule {
 	/// Resolves to false when no pending schedule has `id`.
 	fn cancel<'py>(&self, py: Python<'py>, id: String) -> PyResult<Bound<'py, PyAny>> {
 		let ctx = self.ctx.clone();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			ctx.cancel_schedule(&id).await.map_err(to_py_err)
 		})
 	}
@@ -70,7 +71,7 @@ impl Schedule {
 	/// Resolves to the pending schedule with `id`, or None.
 	fn get<'py>(&self, py: Python<'py>, id: String) -> PyResult<Bound<'py, PyAny>> {
 		let ctx = self.ctx.clone();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			ctx.get_scheduled_event(&id)
 				.await
 				.map(|event| event.map(ScheduledEventInfo::from))
@@ -81,7 +82,7 @@ impl Schedule {
 	/// Resolves to every pending schedule.
 	fn list<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 		let ctx = self.ctx.clone();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			ctx.list_scheduled_events()
 				.await
 				.map(convert::<_, ScheduledEventInfo>)
@@ -119,7 +120,7 @@ impl Cron {
 	) -> PyResult<Bound<'py, PyAny>> {
 		let ctx = self.ctx.clone();
 		let args = args.to_vec();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			ctx.cron_set(
 				&name,
 				&expression,
@@ -146,7 +147,7 @@ impl Cron {
 	) -> PyResult<Bound<'py, PyAny>> {
 		let ctx = self.ctx.clone();
 		let args = args.to_vec();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			ctx.cron_every(&name, interval_ms, &action, &args, max_history)
 				.await
 				.map_err(to_py_err)
@@ -156,7 +157,7 @@ impl Cron {
 	/// Resolves to job `name`, or None.
 	fn get<'py>(&self, py: Python<'py>, name: String) -> PyResult<Bound<'py, PyAny>> {
 		let ctx = self.ctx.clone();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			ctx.cron_get(&name)
 				.await
 				.map(|job| job.map(CronJobInfo::from))
@@ -167,7 +168,7 @@ impl Cron {
 	/// Resolves to every job.
 	fn list<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 		let ctx = self.ctx.clone();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			ctx.cron_list()
 				.await
 				.map(convert::<_, CronJobInfo>)
@@ -178,7 +179,7 @@ impl Cron {
 	/// Deletes job `name` and its history. Resolves to false when there was no such job.
 	fn delete<'py>(&self, py: Python<'py>, name: String) -> PyResult<Bound<'py, PyAny>> {
 		let ctx = self.ctx.clone();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			ctx.cron_delete(&name).await.map_err(to_py_err)
 		})
 	}
@@ -192,7 +193,7 @@ impl Cron {
 		limit: Option<i64>,
 	) -> PyResult<Bound<'py, PyAny>> {
 		let ctx = self.ctx.clone();
-		pyo3_async_runtimes::tokio::future_into_py(py, async move {
+		runtime::future_into_py(py, async move {
 			ctx.cron_history(&name, limit)
 				.await
 				.map(convert::<_, CronFire>)
