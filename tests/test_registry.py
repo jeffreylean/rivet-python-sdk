@@ -244,7 +244,7 @@ def test_register_hands_core_the_options_and_the_sorted_action_names(monkeypatch
 def test_timedelta_options_keep_their_value_and_reach_core_in_milliseconds(monkeypatch):
     registered = {}
 
-    class NativeRegistry:
+    class NativeRegistry(FakeNativeRegistry):
         def register(self, name, entry, **options):
             registered.update(options)
 
