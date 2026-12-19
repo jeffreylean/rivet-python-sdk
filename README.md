@@ -404,14 +404,14 @@ Hooks have empty defaults. Override one with a sync or an async method; both typ
 | Hook | When it runs | Time limit |
 | --- | --- | --- |
 | `on_migrate(self, is_new)` | Every start, first. `is_new` is `True` on the actor's first start. It runs in no transaction. | `on_migrate_timeout` |
-| `on_create(self, input)` | The first start only, after `on_migrate`. `input` is the decoded create input, or `None`. | None |
+| `on_create(self, input)` | The first start only, after `on_migrate`. `input` is the decoded create input, or `None`. | 5 seconds |
 | `on_fork(self, fork)` | The first start of a fork, after `on_migrate`, in place of `on_create`. See [Forking](#forking). | 5 seconds |
-| `on_wake(self)` | Every start, last. Requests wait until it finishes. | None |
+| `on_wake(self)` | Every start, last. Requests wait until it finishes. | 30 seconds |
 | `on_sleep(self)` | When the actor starts to sleep. | The shutdown grace period |
 | `on_destroy(self)` | When an awake actor is destroyed. | The shutdown grace period |
 | `on_before_action_response(self, name, args, output)` | After each action returned, before its output is sent. Returns the output to send. | `action_timeout`, of its own |
 
-A hook that raises during a start fails the start, and the runtime logs the traceback. Callers then get HTTP 503. When `on_migrate` or `on_fork` runs past its limit, it is cancelled and the start fails with group `actor`, code `callback_timed_out`. When the shutdown grace period ends, a running `on_sleep` or `on_destroy` is cancelled.
+A hook that raises during a start fails the start, and the runtime logs the traceback. Callers then get HTTP 503. When a start hook runs past its limit, it is cancelled and the start fails with group `actor`, code `callback_timed_out`. The limits of `on_create`, `on_fork` and `on_wake` are those of Rivet's TypeScript runtime, which does not let an actor change them. When the shutdown grace period ends, a running `on_sleep` or `on_destroy` is cancelled.
 
 When Rivet stops a start while `on_migrate` runs, as it does when the host loses its engine connection, `on_migrate` is cancelled and the start ends with group `actor`, code `stopping`. When the stop destroys the actor, `on_destroy` then runs within the shutdown grace period, as in Rivet's TypeScript runtime. Rivet engine 3.1.4 holds a destroy until the start finishes, so a destroy does not cut `on_migrate` short there. To apply several migration statements together, put them in `async with self.ctx.sql.transaction():`.
 

@@ -26,16 +26,18 @@ log = logging.getLogger("rivetkit")
 
 _T = TypeVar("_T")
 
-# `docs/actors/limits.mdx` in Rivet's repository gives `onFork` 5 seconds on the native runtime.
-ON_FORK_TIMEOUT = 5.0
+# The Node binding's limits for the start hooks a TypeScript actor cannot configure (the
+# `AdapterConfig` defaults of rivetkit-napi): `onCreate` and `onFork` get 5 seconds, `onWake` 30.
+ON_CREATE_TIMEOUT = 5.0
+ON_WAKE_TIMEOUT = 30.0
 
 
 async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) -> None:
     """Starts one actor and serves its events until core closes the channel.
 
-    `on_create` and `on_wake` have no time limit, as in the Rust SDK, and `on_fork` has
-    `ON_FORK_TIMEOUT`. `on_sleep` and `on_destroy` run until core's shutdown deadline.
-    `on_migrate`, actions and the connection hooks have the limits of the definition's options.
+    `on_create` and `on_fork` have `ON_CREATE_TIMEOUT`, and `on_wake` has `ON_WAKE_TIMEOUT`.
+    `on_sleep` and `on_destroy` run until core's shutdown deadline. `on_migrate`, actions and the
+    connection hooks have the limits of the definition's options.
     """
     ctx = ActorContext(start.ctx)
     actor: Actor | None = None
@@ -43,28 +45,29 @@ async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) ->
         try:
             actor = definition.cls(ctx)
             if _overrides(definition, "on_migrate"):
-                limit = definition.options.on_migrate_timeout
                 await start.ctx.run_migration(
-                    _within(
-                        limit,
-                        _call(actor.on_migrate, start.is_new),
-                        _callback_timed_out("on_migrate", limit),
+                    _limited(
+                        "on_migrate",
+                        definition.options.on_migrate_timeout,
+                        actor.on_migrate,
+                        start.is_new,
                     )
                 )
             if start.is_new:
                 if _overrides(definition, "on_create"):
-                    await _call(actor.on_create, _codec.decode_optional(start.input))
+                    await _limited(
+                        "on_create",
+                        ON_CREATE_TIMEOUT,
+                        actor.on_create,
+                        _codec.decode_optional(start.input),
+                    )
                 # Written now, as the Node binding writes it, so a later hook that fails the
                 # start does not make the next start run `on_create` again.
                 await start.ctx.mark_initialized()
             if start.fork is not None and _overrides(definition, "on_fork"):
-                await _within(
-                    ON_FORK_TIMEOUT,
-                    _call(actor.on_fork, fork_start(start.fork)),
-                    _callback_timed_out("on_fork", ON_FORK_TIMEOUT),
-                )
+                await _limited("on_fork", ON_CREATE_TIMEOUT, actor.on_fork, fork_start(start.fork))
             if _overrides(definition, "on_wake"):
-                await _call(actor.on_wake)
+                await _limited("on_wake", ON_WAKE_TIMEOUT, actor.on_wake)
         except Exception as exc:
             if _is_stopping(exc):
                 log.info(
@@ -228,10 +231,12 @@ class _Server:
             await socket._end(event.reason or "")
         hook = "on_disconnect"
         if _overrides(self.definition, hook):
-            work = _call(self.actor.on_disconnect, Conn(event.conn))
-            if not event.at_shutdown:
+            conn = Conn(event.conn)
+            if event.at_shutdown:
+                work = _call(self.actor.on_disconnect, conn)
+            else:
                 limit = self.definition.options.on_connect_timeout
-                work = _within(limit, work, _callback_timed_out(hook, limit))
+                work = _limited(hook, limit, self.actor.on_disconnect, conn)
             try:
                 await work
             except Exception as exc:
@@ -370,9 +375,7 @@ class _Server:
         fails with what it raises."""
         if _overrides(self.definition, hook):
             try:
-                await _within(
-                    limit, _call(getattr(self.actor, hook), *args), _callback_timed_out(hook, limit)
-                )
+                await _limited(hook, limit, getattr(self.actor, hook), *args)
             except Exception as exc:
                 self._reject(event, exc, hook)
                 return
@@ -492,6 +495,13 @@ async def _within(seconds: float, work: Awaitable[_T], timed_out: RivetError) ->
         if task.cancelled():
             raise timed_out
         raise  # `work` raised the TimeoutError itself
+
+
+async def _limited(hook: str, limit: float, fn: Callable[..., Any], *args: Any) -> Any:
+    """Runs `hook`, the user's `fn`, with `args` for at most `limit` seconds, as the Node
+    binding's `with_timeout` runs a callback: past it, cancels it and raises
+    `callback_timed_out`."""
+    return await _within(limit, _call(fn, *args), _callback_timed_out(hook, limit))
 
 
 def _is_stopping(exc: Exception) -> bool:

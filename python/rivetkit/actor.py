@@ -45,7 +45,8 @@ class Actor:
 
     def on_create(self, input: Any) -> Awaitable[None] | None:
         """Runs on the first start only, after `on_migrate`. `input` is the decoded input the
-        actor was created with, or None. Store what later starts need in SQL."""
+        actor was created with, or None. Store what later starts need in SQL. It has 5 seconds;
+        a raise or a timeout fails the start."""
 
     def on_fork(self, fork: Fork) -> Awaitable[None] | None:
         """Runs once, at the first start of a fork, after `on_migrate` and before `on_wake`.
@@ -54,7 +55,8 @@ class Actor:
         next start."""
 
     def on_wake(self) -> Awaitable[None] | None:
-        """Runs on every start, last. Requests wait until it finishes."""
+        """Runs on every start, last. Requests wait until it finishes. It has 30 seconds; a
+        raise or a timeout fails the start."""
 
     def on_sleep(self) -> Awaitable[None] | None:
         """Runs when the actor starts to sleep. It is cancelled when the shutdown grace period

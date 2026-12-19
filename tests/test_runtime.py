@@ -264,14 +264,27 @@ def test_an_actor_without_on_fork_starts_as_usual_on_a_fork():
     assert asyncio.run(main()) == (["ready"], 2)
 
 
-def test_on_fork_past_its_limit_fails_the_start_with_callback_timed_out(monkeypatch):
-    # `docs/actors/limits.mdx` gives `onFork` 5 seconds.
-    assert _runtime.ON_FORK_TIMEOUT == 5.0
-    monkeypatch.setattr(_runtime, "ON_FORK_TIMEOUT", 0.01)
+def test_start_hooks_have_the_node_binding_limits():
+    assert (_runtime.ON_CREATE_TIMEOUT, _runtime.ON_WAKE_TIMEOUT) == (5.0, 30.0)
 
-    class Hangs(Actor):
-        async def on_fork(self, fork):
-            await asyncio.Event().wait()
+
+@pytest.mark.parametrize(
+    "hook, limit",
+    [
+        ("on_create", "ON_CREATE_TIMEOUT"),
+        ("on_fork", "ON_CREATE_TIMEOUT"),
+        ("on_wake", "ON_WAKE_TIMEOUT"),
+    ],
+)
+def test_a_start_hook_past_its_limit_fails_the_start_with_callback_timed_out(
+    monkeypatch, hook, limit
+):
+    monkeypatch.setattr(_runtime, limit, 0.01)
+
+    async def hang(self, *args):
+        await asyncio.Event().wait()
+
+    Hangs = type("Hangs", (Actor,), {hook: hang})
 
     async def main():
         start = FakeStart(fork=FORK)
@@ -283,7 +296,8 @@ def test_on_fork_past_its_limit_fails_the_start_with_callback_timed_out(monkeypa
     assert start.log == ["fail"]
     exc = start.startup.outcome[1]
     assert (exc.group, exc.code) == ("actor", "callback_timed_out")
-    assert exc.metadata == {"callback_name": "on_fork", "duration_ms": 10}
+    assert exc.message == f"callback `{hook}` timed out after 10 ms"
+    assert exc.metadata == {"callback_name": hook, "duration_ms": 10}
 
 
 def test_fork_chain_is_the_forks_behind_the_actor_oldest_first():
