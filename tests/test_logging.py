@@ -195,7 +195,7 @@ def test_start_sets_up_logging_then_serves_then_flushes_trace_export(monkeypatch
     seen = []
 
     class NativeRegistry:
-        async def serve(self, config):
+        async def serve(self, config, on_active_actor_count):
             seen.append(("serve", len(logging.getLogger("rivetkit").handlers)))
             if fails:
                 raise RuntimeError("serving failed")

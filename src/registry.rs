@@ -3,7 +3,7 @@ use std::sync::{Arc, OnceLock};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3_async_runtimes::TaskLocals;
-use rivetkit_core::registry::CoreEnvoyHandle;
+use rivetkit_core::registry::{CoreEnvoyHandle, ServingEnvoy};
 use rivetkit_core::{
 	ActionDefinition, ActorConfig, ActorConfigInput, ActorFactory, CoreRegistry, EngineSpawnMode,
 	Reply, ServeConfig,
@@ -24,6 +24,9 @@ pub(crate) struct Registry {
 	locals: Arc<OnceLock<TaskLocals>>,
 	shutdown: CancellationToken,
 	readiness: watch::Sender<Readiness>,
+	/// The envoy that serves, for the count of active actors. It outlives a lost envoy's
+	/// replacement, which `Readiness` does not need to.
+	serving: ServingEnvoy,
 }
 
 /// The `ServeConfig` of `rivetkit._serve_config`, which resolves the settings in code and the
@@ -95,6 +98,7 @@ impl Registry {
 			locals: Arc::new(OnceLock::new()),
 			shutdown: CancellationToken::new(),
 			readiness: watch::channel(Readiness::Pending).0,
+			serving: ServingEnvoy::default(),
 		}
 	}
 
@@ -189,26 +193,55 @@ impl Registry {
 	}
 
 	/// Serves registered actors on the running event loop with `config` until `shutdown()`.
+	/// Calls `on_active_actor_count` on that loop with the count of active actors, starting
+	/// with the current one, and again whenever it changes; the last call, with zero, comes
+	/// before the returned awaitable resolves.
 	fn serve<'py>(
 		&mut self,
 		py: Python<'py>,
 		config: PyServeConfig,
+		on_active_actor_count: Py<PyAny>,
 	) -> PyResult<Bound<'py, PyAny>> {
 		let locals = TaskLocals::with_running_loop(py)?.copy_context(py)?;
+		let event_loop = locals.event_loop(py).unbind();
 		let registry = self.inner.take().ok_or_else(already_serving)?;
 		let _ = self.locals.set(locals);
 		let shutdown = self.shutdown.clone();
 		let readiness = self.readiness.clone();
+		let serving = self.serving.clone();
+		let mut counts = serving.active_actor_count_changes();
 		runtime::future_into_py(py, async move {
-			let ready = readiness.clone();
-			let result = registry
-				.serve_with_config_and_handle_observer(config.into(), shutdown, move |envoy| {
-					ready.send_replace(Readiness::Ready(envoy));
-				})
-				.await;
-			readiness.send_replace(Readiness::Stopped);
+			let serve = async {
+				let ready = readiness.clone();
+				let attach = serving.clone();
+				let result = registry
+					.serve_with_config_and_handle_observer(config.into(), shutdown, move |envoy| {
+						attach.attach(envoy.clone());
+						ready.send_replace(Readiness::Ready(envoy));
+					})
+					.await;
+				serving.close();
+				readiness.send_replace(Readiness::Stopped);
+				result
+			};
+			// Ends after the last count, which closing `serving` above yields.
+			let deliver_counts = async {
+				while let Some(count) = counts.next().await {
+					Python::attach(|py| {
+						let call = (on_active_actor_count.clone_ref(py), count);
+						// Fails only once the loop closed, when nothing waits for the count.
+						let _ = event_loop.call_method1(py, "call_soon_threadsafe", call);
+					});
+				}
+			};
+			let (result, ()) = tokio::join!(serve, deliver_counts);
 			result.map_err(to_py_err)
 		})
+	}
+
+	/// The count of actors this registry hosts now: zero while it does not serve.
+	fn active_actor_count(&self) -> usize {
+		self.serving.active_actor_count()
 	}
 
 	fn shutdown(&self) {

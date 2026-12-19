@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import importlib.metadata
 import types
 from datetime import timedelta
@@ -355,3 +356,100 @@ def test_prometheus_metrics_are_the_process_metrics_as_text():
     assert response.status == 200
     assert response.headers["content-type"].startswith("text/plain")
     assert "rivetkit_info" in response.text()
+
+
+def test_wait_ready_waits_while_the_registry_is_not_serving():
+    async def main():
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(Registry().wait_ready(), 0.05)
+
+    asyncio.run(main())
+
+
+def test_wait_ready_raises_when_serving_ends_before_the_registry_joined():
+    async def main():
+        # Shut down before serving: core returns before it reaches the engine.
+        registry = Registry(endpoint="http://127.0.0.1:9")
+        registry.shutdown()
+        ready = asyncio.ensure_future(registry.wait_ready())
+        await registry.serve()
+        with pytest.raises(RuntimeError, match="before it joined"):
+            await ready
+
+    asyncio.run(main())
+
+
+def test_a_registry_that_does_not_serve_hosts_no_actors():
+    assert Registry().active_actor_count() == 0
+
+
+class CountingNative:
+    """Serves by reporting `counts` the way the native half does, then returns after `linger`
+    seconds."""
+
+    counts: list[int] = []
+    linger = 0.0
+
+    async def serve(self, config, on_active_actor_count):
+        loop = asyncio.get_running_loop()
+        for count in self.counts:
+            loop.call_soon_threadsafe(on_active_actor_count, count)
+            await asyncio.sleep(0)
+        await asyncio.sleep(self.linger)
+
+
+def counting(monkeypatch, counts, linger=0.0):
+    CountingNative.counts, CountingNative.linger = counts, linger
+    native = types.SimpleNamespace(Registry=CountingNative)
+    monkeypatch.setattr("rivetkit.registry._native", native)
+    return Registry(endpoint="https://h.example")
+
+
+def test_count_callbacks_get_each_count_until_removed(monkeypatch):
+    registry = counting(monkeypatch, [0, 2, 1, 0])
+    seen, early = [], []
+    registry.on_active_actor_count_change(seen.append)
+    remove = registry.on_active_actor_count_change(early.append)
+    # The same function twice is two callbacks, each removed on its own.
+    registry.on_active_actor_count_change(seen.append)
+
+    async def main():
+        serving = asyncio.ensure_future(registry.serve())
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        remove()
+        await serving
+
+    asyncio.run(main())
+    assert seen == [0, 0, 2, 2, 1, 1, 0, 0]
+    assert early == [0]
+
+
+def test_a_count_callback_that_raises_is_logged_and_the_others_still_run(monkeypatch, caplog):
+    registry = counting(monkeypatch, [0, 1])
+    seen = []
+
+    def fails(count):
+        raise ZeroDivisionError
+
+    registry.on_active_actor_count_change(fails)
+    registry.on_active_actor_count_change(seen.append)
+    asyncio.run(registry.serve())
+    assert seen == [0, 1]
+    assert [r.exc_info[0] for r in caplog.records] == [ZeroDivisionError, ZeroDivisionError]
+
+
+def test_a_count_callback_added_while_serving_gets_the_current_count_first(monkeypatch):
+    registry = counting(monkeypatch, [3], linger=0.05)
+    seen = []
+
+    async def serve_then_subscribe():
+        serving = asyncio.ensure_future(registry.serve())
+        while registry._last_active_actor_count is None:
+            await asyncio.sleep(0)
+        registry.on_active_actor_count_change(seen.append)
+        await asyncio.sleep(0)
+        await serving
+
+    asyncio.run(serve_then_subscribe())
+    assert seen == [3]

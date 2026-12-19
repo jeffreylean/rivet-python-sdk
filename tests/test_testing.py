@@ -8,7 +8,7 @@ import types
 import pytest
 from loopback import http_gateway
 
-from rivetkit import Registry, RivetError
+from rivetkit import RivetError
 from rivetkit.client import ActorClientError
 from rivetkit.testing import serve
 
@@ -121,12 +121,3 @@ def test_a_registry_that_stops_before_joining_raises_runtime_error():
 
     with pytest.raises(RuntimeError, match="before it joined"):
         asyncio.run(main())
-
-
-def test_the_native_readiness_waits_while_the_registry_is_not_serving():
-    async def main():
-        registry = Registry()
-        with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(registry._native.ready(), 0.05)
-
-    asyncio.run(main())

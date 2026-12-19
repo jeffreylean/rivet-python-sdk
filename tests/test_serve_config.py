@@ -201,7 +201,7 @@ class NativeRegistry:
 
     configs: list = []
 
-    async def serve(self, config):
+    async def serve(self, config, on_active_actor_count):
         self.configs.append(config)
 
 

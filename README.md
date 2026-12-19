@@ -768,6 +768,13 @@ The registry reads the variables when it starts serving, so a variable set befor
 - `Registry.register(name, cls, options=ActorOptions())` hosts an actor class. It raises at once when the class or the options are invalid.
 - `Registry.start()` serves the actors until the process gets SIGINT or SIGTERM. It blocks. It sets up logging before it serves and exports the queued spans after. See [Running in production](#running-in-production).
 - `await Registry.serve()` serves on an event loop that is already running, until `Registry.shutdown()`.
+- `await Registry.wait_ready()` returns once the registry joined the engine, so the engine routes to its actors. It waits while the registry has not started to serve, and raises `RuntimeError` when serving ends first.
+- `Registry.active_actor_count()` returns how many actors the process hosts now, and 0 while it does not serve.
+- `Registry.on_active_actor_count_change(callback)` calls `callback` with that count, and again whenever it changes, while the registry serves. Rapid changes can coalesce. The last call, with 0, comes before `serve()` returns. The calls run on the event loop that serves. A callback that raises is logged. It returns a function that removes the callback. Use it, for example, to protect a task from scale-in while it hosts actors:
+
+	```python
+	registry.on_active_actor_count_change(lambda count: set_task_protection(count > 0))
+	```
 - `Registry.health()` and `Registry.prometheus_metrics()` return a `Response` for a health route and a metrics route. See [Health and metrics](#health-and-metrics).
 
 ### Client

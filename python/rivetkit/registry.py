@@ -6,6 +6,7 @@ import importlib.metadata
 import logging
 import os
 import signal
+from collections.abc import Callable
 
 from . import _logging, _native
 from ._protocol import MAX_U32, check_whole, milliseconds
@@ -69,6 +70,9 @@ class Registry:
         }
         self._native = _native.Registry()
         self._definitions: dict[str, ActorDefinition] = {}
+        self._count_listeners: set[Callable[[int], object]] = set()
+        self._last_active_actor_count: int | None = None
+        self._serving_loop: asyncio.AbstractEventLoop | None = None
 
     def register(self, name: str, cls: type[Actor], options: ActorOptions = ActorOptions()) -> None:
         """Hosts actor class `cls` under `name` with `options`. Fails at once if the class or
@@ -114,13 +118,53 @@ class Registry:
         )
         if config.version_source == "default" and os.environ.get("NODE_ENV") == "production":
             log.error(
-                "node version defaulted because neither Registry(version=...) nor RIVET_NODE_VERSION is "
-                "set; "
-                "actors will not drain automatically across deploys. See "
-                "https://rivet.dev/docs/actors/versions",
+                "node version defaulted because neither Registry(version=...) nor "
+                "RIVET_NODE_VERSION is set; actors will not drain automatically across deploys. "
+                "See https://rivet.dev/docs/actors/versions",
                 extra={"envoy_version": config.version},
             )
-        await self._native.serve(config)
+        self._serving_loop = asyncio.get_running_loop()
+        try:
+            await self._native.serve(config, self._deliver_active_actor_count)
+        finally:
+            self._serving_loop = None
+
+    async def wait_ready(self) -> None:
+        """Returns once the registry joined the engine, so the engine routes to its actors.
+        Waits while the registry has not started to serve. Raises `RuntimeError` when serving
+        ends first, as it does when the engine does not answer within 30 seconds."""
+        await self._native.ready()
+
+    def active_actor_count(self) -> int:
+        """How many actors this process hosts now: zero while it does not serve."""
+        return self._native.active_actor_count()
+
+    def on_active_actor_count_change(self, callback: Callable[[int], object]) -> Callable[[], None]:
+        """Calls `callback` with the number of actors this process hosts, and again whenever it
+        changes, while the registry serves. Rapid changes may coalesce; the last call, with 0,
+        comes before `serve()` returns. Calls run on the event loop that serves, and one that
+        raises is logged. A callback added while the registry serves gets the current count
+        first. Returns a function that removes the callback."""
+        # A wrapper of its own, so a callback added twice is called twice and removed per add.
+        listener = functools.partial(callback)
+        self._count_listeners.add(listener)
+        loop, count = self._serving_loop, self._last_active_actor_count
+        if loop is not None and count is not None:
+            loop.call_soon_threadsafe(self._call_count_listener, listener, count)
+        return functools.partial(self._count_listeners.discard, listener)
+
+    def _deliver_active_actor_count(self, count: int) -> None:
+        self._last_active_actor_count = count
+        for listener in list(self._count_listeners):
+            self._call_count_listener(listener, count)
+
+    def _call_count_listener(self, listener: Callable[[int], object], count: int) -> None:
+        if listener not in self._count_listeners:
+            return
+        try:
+            listener(count)
+        except Exception:
+            log.exception("an active actor count callback raised")
 
     def shutdown(self) -> None:
         """Stops serving: actors sleep and `serve()` returns."""
