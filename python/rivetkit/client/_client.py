@@ -208,9 +208,9 @@ class Client:
         content_type = response.headers.get("content-type", "")
         answered = JSON if "application/json" in content_type else encoding
         try:
-            error = answered.error(response.body)
+            error = answered.error(response._bytes())
         except ValueError:
-            text = response.body.decode(errors="replace")
+            text = response._bytes().decode(errors="replace")
             raise HttpRequestError(f"HTTP {response.status}: {text}") from None
         raise error
 
@@ -256,7 +256,7 @@ class Client:
             params=[("namespace", settings.namespace)],
             body=JSON.dumps(request),
         )
-        return _parse(lambda body: JSON.loads(body)["actor"]["actor_id"], response)
+        return _parse(_created_actor_id, response)
 
     async def _actor_id_for_key(self, name: str, key: tuple[str, ...]) -> str:
         settings = await self._settings()
@@ -431,9 +431,16 @@ def _json_text(value: Any) -> str:
 def _parse(read: Callable[[bytes], _T], response: Response) -> _T:
     """`read(response.body)`, with a body the client cannot read raised as `HttpRequestError`."""
     try:
-        return read(response.body)
+        return read(response._bytes())
     except (ValueError, LookupError, TypeError, AttributeError) as error:
         raise HttpRequestError(f"Failed to parse response: {error}") from error
+
+
+def _created_actor_id(body: bytes) -> str:
+    actor_id = JSON.loads(body)["actor"]["actor_id"]
+    if not isinstance(actor_id, str):
+        raise TypeError(f"actor_id is a {type(actor_id).__name__}, not a str")
+    return actor_id
 
 
 def _first_actor_id(body: bytes) -> str | None:

@@ -6,7 +6,7 @@ from __future__ import annotations
 import dataclasses
 import inspect
 import math
-from collections.abc import Mapping
+from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Callable, TypeVar, overload
@@ -29,67 +29,70 @@ class Actor:
 
     Fields set in `__init__` live in memory and are lost when the actor sleeps. Durable data
     belongs in `self.ctx.sql`.
+
+    Override a hook with an `async def` or a plain `def`; the runtime runs only the hooks a
+    subclass overrides.
     """
 
     def __init__(self, ctx: ActorContext) -> None:
         self.ctx = ctx
 
-    async def on_migrate(self) -> None:
+    def on_migrate(self) -> Awaitable[None] | None:
         """Runs on every start, first, inside one SQL transaction."""
 
-    async def on_create(self, input: Any) -> None:
+    def on_create(self, input: Any) -> Awaitable[None] | None:
         """Runs on the first start only, after `on_migrate`. `input` is the decoded input the
         actor was created with, or None. Store what later starts need in SQL."""
 
-    async def on_fork(self, fork: Fork) -> None:
+    def on_fork(self, fork: Fork) -> Awaitable[None] | None:
         """Runs once, at the first start of a fork, after `on_migrate` and before `on_wake`.
         `on_create` does not run for a fork. `fork` names the source actor and carries the fork
         input. It has 5 seconds; a raise or a timeout fails the start, and it runs again on the
         next start."""
 
-    async def on_wake(self) -> None:
+    def on_wake(self) -> Awaitable[None] | None:
         """Runs on every start, last. Requests wait until it finishes."""
 
-    async def on_sleep(self) -> None:
+    def on_sleep(self) -> Awaitable[None] | None:
         """Runs when the actor starts to sleep. It is cancelled when the shutdown grace period
         runs out."""
 
-    async def on_destroy(self) -> None:
+    def on_destroy(self) -> Awaitable[None] | None:
         """Runs when an awake actor is destroyed. It is cancelled when the shutdown grace period
         runs out."""
 
-    async def on_before_connect(self, params: Any) -> None:
+    def on_before_connect(self, params: Any) -> Awaitable[None] | None:
         """Runs when a client connects: over a WebSocket, or for one HTTP action call or plain
         request. `params` is the decoded params the client sent, or None. Raise to reject the
         connection. The connection is not in `ctx.conns` yet."""
 
-    async def on_connect(self, conn: Conn) -> None:
+    def on_connect(self, conn: Conn) -> Awaitable[None] | None:
         """Runs once the connection is in `ctx.conns`. Raise to reject it."""
 
-    async def on_subscribe(self, conn: Conn, event_name: str) -> None:
+    def on_subscribe(self, conn: Conn, event_name: str) -> Awaitable[None] | None:
         """Runs when a connection subscribes to `event_name`. Raise to refuse; Rivet then closes
         the connection with the error."""
 
-    async def on_disconnect(self, conn: Conn) -> None:
+    def on_disconnect(self, conn: Conn) -> Awaitable[None] | None:
         """Runs when a connection closes for any reason: the client left, `conn.disconnect()`
         was called, or the actor is going to sleep or being destroyed. An error it raises is
         logged."""
 
-    async def on_before_action_response(self, name: str, args: tuple[Any, ...], output: Any) -> Any:
+    def on_before_action_response(self, name: str, args: tuple[Any, ...], output: Any) -> Any:
         """Runs after action `name` returned `output` for `args`, for every run of an action,
         those of schedules and cron jobs included. What it returns is the output sent. It has
         its own `action_timeout` limit, and an error it raises fails the action. `ctx.conn` and
         `ctx.scheduled_fire` are those of the action. It does not run when the action raised."""
         return output
 
-    async def on_request(self, request: Request) -> Response:
+    def on_request(self, request: Request) -> Awaitable[Response] | Response:
         """Answers a plain HTTP request sent to `/gateway/{actor}/request/{path}`; `request.path`
         is `/{path}`. It must return a `Response`. The request is a connection of its own, so
         the connection hooks run around it and `ctx.conn` is set inside. It has the
         `action_timeout` limit; a streamed body has none. Without this hook, requests get 404."""
         raise NotImplementedError
 
-    async def on_websocket(self, websocket: WebSocket) -> None:
+    def on_websocket(self, websocket: WebSocket) -> Awaitable[None] | None:
         """Serves a plain WebSocket opened at `/gateway/{actor}/websocket/{path}`;
         `websocket.request.path` is `/{path}`. It runs for the life of the socket. When it
         returns, the socket closes with 1000; when it raises, with 1011 and the error's

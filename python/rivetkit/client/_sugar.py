@@ -12,5 +12,5 @@ class ActionAttributes:
     def __getattr__(self, name: str) -> Any:
         if name.startswith("_"):
             raise AttributeError(name)
-        action = self.action  # type: ignore[attr-defined]
+        action = self.action
         return lambda *args: action(name, *args)

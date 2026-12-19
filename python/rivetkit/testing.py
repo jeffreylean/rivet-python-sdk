@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from collections.abc import AsyncIterator
+from typing import Any
 
 from .client import Client
 from .registry import Registry
@@ -43,8 +44,9 @@ async def _joined(
     """Where the registry reaches the engine, once it joined. Raises the error serving ended
     with, if it ended first."""
     ready = asyncio.ensure_future(registry._native.ready())
+    first: list[asyncio.Future[Any]] = [serving, ready]
     try:
-        await asyncio.wait([serving, ready], return_when=asyncio.FIRST_COMPLETED)
+        await asyncio.wait(first, return_when=asyncio.FIRST_COMPLETED)
     except BaseException:
         ready.cancel()
         raise

@@ -17,7 +17,7 @@ The package has two halves. The Rust half binds `rivetkit-core`, the engine-faci
 
 	```sh
 	python3 -m venv .venv
-	.venv/bin/pip install 'maturin>=1.16,<2' 'ruff>=0.15,<0.16' cbor2 httpx pytest websockets
+	.venv/bin/pip install 'maturin>=1.16,<2' 'ruff>=0.15,<0.16' 'mypy>=1.13' cbor2 httpx pytest websockets
 	```
 
 2. Build the Rust half and install `rivetkit` into the virtual environment:
@@ -41,6 +41,7 @@ The package has two halves. The Rust half binds `rivetkit-core`, the engine-faci
 	cargo clippy -- -D warnings
 	.venv/bin/ruff format --check .
 	.venv/bin/ruff check .
+	.venv/bin/mypy
 	```
 
 	CI runs the same checks in [`.github/workflows/ci.yml`](.github/workflows/ci.yml). It also builds the wheel on Linux and macOS, runs the tests on Python 3.10 to 3.13, and runs the engine tests on Linux.
@@ -363,7 +364,7 @@ One instance of the class lives for each start of an actor. Fields you set in `_
 
 ### Lifecycle hooks
 
-Hooks are async methods with empty defaults. You can override one with a sync or an async method. The runtime runs a hook only when your class overrides it.
+Hooks have empty defaults. Override one with a sync or an async method; both type-check. The runtime runs a hook only when your class overrides it.
 
 | Hook | When it runs | Time limit |
 | --- | --- | --- |

@@ -7,7 +7,7 @@ import logging
 import os
 import re
 from collections.abc import MutableMapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 LEVELS = {
     "trace": logging.DEBUG,
@@ -30,7 +30,14 @@ _PLAIN = re.compile(r"[!#-<>-\[\]-~]+")
 """A value written without quotes: printable ASCII other than space, `"`, `=` and `\\`."""
 
 
-class ActorLog(logging.LoggerAdapter):
+if TYPE_CHECKING:
+    _LoggerAdapter = logging.LoggerAdapter[logging.Logger]
+else:
+    # `LoggerAdapter` takes a type argument at run time from Python 3.11.
+    _LoggerAdapter = logging.LoggerAdapter
+
+
+class ActorLog(_LoggerAdapter):
     """`ctx.log`: adds the actor's fields to each record. The caller's own `extra` wins over
     them."""
 

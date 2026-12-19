@@ -7,7 +7,7 @@ import functools
 import inspect
 import json
 import logging
-from collections.abc import AsyncIterable, Awaitable, Callable
+from collections.abc import AsyncIterable, Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from typing import Any, TypeVar, Union
 
@@ -391,7 +391,7 @@ _Rejectable = Union[_Guarded, _protocol.ActionEvent, _protocol.RequestEvent]
 
 @dataclass(frozen=True)
 class _Handler:
-    run: Callable[[_Server, Any], Awaitable[None]]
+    run: Callable[[_Server, Any], Coroutine[Any, Any, None]]
     cancelled: Callable[[Any], None]
     """Answers the event of a cancelled task, which may have been cancelled before it ran."""
     revocable: bool = False
