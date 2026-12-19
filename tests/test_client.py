@@ -7,6 +7,7 @@ import asyncio
 import json
 import time
 from datetime import datetime
+from urllib.parse import urlsplit
 
 import pytest
 from fake_engine import RAY_ID, FakeEngine
@@ -65,7 +66,7 @@ ACTIONS = {
 
 @pytest.fixture(autouse=True)
 def no_rivet_environment(monkeypatch):
-    for name in ("RIVET_TOKEN", "RIVET_NAMESPACE", "RIVET_POOL"):
+    for name in ("RIVET_ENGINE", "RIVET_ENDPOINT", "RIVET_TOKEN", "RIVET_NAMESPACE", "RIVET_POOL"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -170,6 +171,29 @@ def test_the_environment_fills_a_missing_token_namespace_and_pool(engine, monkey
     action = engine.requests[-1]
     assert action.headers["x-rivet-token"] == "env-token"
     assert action.query["rvt-namespace"] == "env-ns"
+
+
+@pytest.mark.parametrize(
+    ("environment", "host"),
+    [
+        (
+            {"RIVET_ENGINE": "http://engine.test", "RIVET_ENDPOINT": "http://other.test"},
+            "engine.test",
+        ),
+        ({"RIVET_ENDPOINT": "http://endpoint.test"}, "endpoint.test"),
+    ],
+)
+def test_the_environment_names_a_missing_endpoint(engine, monkeypatch, environment, host):
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    run(engine, lambda client: client.get_or_create("counter", "k").increment(1), None)
+    assert {urlsplit(request.url).hostname for request in engine.requests} == {host}
+
+
+def test_no_endpoint_anywhere_warns_and_uses_the_local_engine(engine):
+    with pytest.warns(FutureWarning, match="explicit endpoint"):
+        run(engine, lambda client: client.get_or_create("counter", "k").increment(1), None)
+    assert {urlsplit(request.url).netloc for request in engine.requests} == {"localhost:6420"}
 
 
 def test_arguments_win_over_the_environment(engine, monkeypatch):

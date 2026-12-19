@@ -184,23 +184,19 @@ class ActorContext:
         returns the same client; it closes when the actor stops."""
         if self._client is None:
             native = self._native
-            endpoint = native.client_endpoint
-            namespace = native.client_namespace
-            pool_name = native.client_pool_name
-            for component, value in (
-                ("endpoint", endpoint),
-                ("namespace", namespace),
-                ("pool name", pool_name),
-            ):
-                if value is None:
-                    raise not_configured(f"actor client {component}")
+            if native.client_endpoint is None:
+                raise not_configured("actor client endpoint")
+            if native.client_namespace is None:
+                raise not_configured("actor client namespace")
+            if native.client_pool_name is None:
+                raise not_configured("actor client pool name")
             # These are the settings the registry reached the engine with, so a metadata lookup
             # has nothing to add, as in the Rust SDK.
             self._client = Client(
-                endpoint,  # type: ignore[arg-type]
+                native.client_endpoint,
                 token=native.client_token,
-                namespace=namespace,
-                pool_name=pool_name,
+                namespace=native.client_namespace,
+                pool_name=native.client_pool_name,
                 disable_metadata_lookup=True,
             )
         return self._client

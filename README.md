@@ -759,11 +759,11 @@ async with Client("http://127.0.0.1:6420") as client:
     count = await counter.increment(5)
 ```
 
-`Client(endpoint, *, token=None, namespace=None, pool_name=None, headers=None, encoding="cbor", disable_metadata_lookup=False, retry_budget=None, max_input_size=4096)`:
+`Client(endpoint=None, *, token=None, namespace=None, pool_name=None, headers=None, encoding="cbor", disable_metadata_lookup=False, retry_budget=None, max_input_size=4096)`:
 
 | Argument | Description |
 | --- | --- |
-| `endpoint` | The engine URL. It can carry the namespace and token as `https://namespace:token@host`. |
+| `endpoint` | The engine URL. It can carry the namespace and token as `https://namespace:token@host`. Without one, `RIVET_ENGINE`, then `RIVET_ENDPOINT`, then `http://localhost:6420` with a `FutureWarning`, as in the TypeScript client. |
 | `token` | The token, or a function that returns one. Without one, `RIVET_TOKEN`, then `default` for an engine on this machine. See [Tokens](#tokens). |
 | `namespace` | The namespace. Without one, `RIVET_NAMESPACE`, then `default`. |
 | `pool_name` | The pool that new actors run in. Without one, `RIVET_POOL`, then `default`. |

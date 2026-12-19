@@ -101,7 +101,7 @@ class Client:
 
     def __init__(
         self,
-        endpoint: str,
+        endpoint: str | None = None,
         *,
         token: str | GetToken | None = None,
         namespace: str | None = None,

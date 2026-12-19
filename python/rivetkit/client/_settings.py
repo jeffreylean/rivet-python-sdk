@@ -6,12 +6,14 @@ from __future__ import annotations
 
 import ipaddress
 import os
+import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import quote, unquote, urlencode, urlsplit, urlunsplit
 
 DEFAULT = "default"
+DEFAULT_ENDPOINT = "http://localhost:6420"
 
 
 @dataclass(frozen=True)
@@ -44,12 +46,23 @@ class Settings:
 
 
 def resolve(
-    endpoint: str, token: str | None, namespace: str | None, pool_name: str | None
+    endpoint: str | None, token: str | None, namespace: str | None, pool_name: str | None
 ) -> Settings:
-    """Credentials in the endpoint URL (`https://namespace:token@host`), then the arguments,
-    then `RIVET_TOKEN`, `RIVET_NAMESPACE` and `RIVET_POOL`, then `default`. Only an engine on
-    this machine gets the `default` token. Raises `ValueError` for an invalid endpoint or a
-    credential given both in the URL and separately."""
+    """The endpoint, or `RIVET_ENGINE`, then `RIVET_ENDPOINT`, then `DEFAULT_ENDPOINT` with a
+    `FutureWarning`. Credentials in the endpoint URL (`https://namespace:token@host`), then the
+    arguments, then `RIVET_TOKEN`, `RIVET_NAMESPACE` and `RIVET_POOL`, then `default`. Only an
+    engine on this machine gets the `default` token. Raises `ValueError` for an invalid endpoint
+    or a credential given both in the URL and separately."""
+    if endpoint is None:
+        endpoint = os.environ.get("RIVET_ENGINE") or os.environ.get("RIVET_ENDPOINT")
+    if not endpoint:
+        warnings.warn(
+            f"No endpoint given to Client. Defaulting to {DEFAULT_ENDPOINT}. TypeScript RivetKit "
+            "3.2.0 requires an explicit endpoint. Pass one, or set RIVET_ENDPOINT.",
+            FutureWarning,
+            stacklevel=3,
+        )
+        endpoint = DEFAULT_ENDPOINT
     parts = urlsplit(endpoint)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ValueError(f"invalid endpoint {endpoint!r}: expected an http or https URL")
