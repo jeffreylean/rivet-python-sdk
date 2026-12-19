@@ -4,6 +4,8 @@ Host [Rivet](https://github.com/rivet-dev/rivet) actors in a Python process. You
 
 The package has two halves. The Rust half binds `rivetkit-core`, the engine-facing runtime that Rivet's own SDKs use. The Python half runs your actor classes on `asyncio`.
 
+[docs/parity.md](docs/parity.md) compares this SDK with rivetkit 3.1.4 for TypeScript, one capability per row, and lists what it does differently and what it lacks.
+
 ## Requirements
 
 - Python 3.10 or later.
