@@ -3,37 +3,14 @@ so each case runs in a fresh process."""
 
 from __future__ import annotations
 
-import os
-import subprocess
-import sys
-
 import pytest
+from fresh_process import run
 
 EXPORT_ON = {"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://127.0.0.1:9/v1/traces"}
 EXPORT_FAILS = {**EXPORT_ON, "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "carrier-pigeon"}
 """Trace export that cannot start: the first registry logs a warning, a Rust log line that needs
 no engine."""
 WARNING = "OpenTelemetry trace export could not be initialized"
-
-
-def run(code: str, **env: str) -> str:
-    """Runs `code` after `import rivetkit` in a fresh process with `env` and none of the log
-    and OTel variables of this one. Returns its stderr; fails when it exits with an error."""
-    names = ("RIVET_LOG_LEVEL", "LOG_LEVEL", "RUST_LOG")
-    clean = {
-        name: value
-        for name, value in os.environ.items()
-        if name not in names and not name.startswith("OTEL_")
-    }
-    done = subprocess.run(
-        [sys.executable, "-c", f"import rivetkit\n{code}"],
-        env={**clean, **env},
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    assert done.returncode == 0, done.stderr
-    return done.stderr
 
 
 @pytest.mark.parametrize("level", [{}, {"RIVET_LOG_LEVEL": "silent"}])
