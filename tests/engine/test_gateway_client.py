@@ -120,3 +120,20 @@ def test_nested_values_round_trip(host, key, encoding):
     value = {"list": [1, -2, 3.5, None, True], "nested": {"text": "héllo", "empty": {}}}
     out = run(lambda client: client.get_or_create("ledger", key).echo(value), encoding)
     assert out == value
+
+
+@pytest.mark.parametrize("by_id", [False, True])
+def test_an_action_named_destroy_returns_once_the_actor_is_gone(host, key, by_id):
+    async def body(client):
+        handle = client.get_or_create("ledger", key)
+        await handle.add(1)
+        if by_id:
+            handle = client.get_for_id("ledger", await handle.resolve())
+        output = await handle.destroy()
+        with pytest.raises(RivetError) as caught:
+            await client.get("ledger", key).resolve()
+        return output, caught.value
+
+    output, error = run(body)
+    assert output == "destroying"
+    assert (error.group, error.code) == ("actor", "not_found")

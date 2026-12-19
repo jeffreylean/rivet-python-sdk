@@ -819,7 +819,7 @@ A handle names one actor. Getting a handle sends no request; each call on it is 
 | `client.get_for_id(name, actor_id, *, params=None)` | The actor with this ID. |
 | `await client.create(name, key=(), *, params=None, input=None, region=None, pool_name=None)` | Creates the actor now and returns a handle by ID. Fails when the key is taken. |
 | `await client.fork(name, actor_id, *, key=None, input=None, params=None)` | Forks the actor with this ID into a new actor and returns a handle to it by ID. See [Forking](#forking). |
-| `await handle.action(name, *args, skip_ready_wait=None)` | Calls an action and returns its output. `await handle.increment(5)` is the same as `await handle.action("increment", 5)`. |
+| `await handle.action(name, *args, skip_ready_wait=None)` | Calls an action and returns its output. `await handle.increment(5)` is the same as `await handle.action("increment", 5)`. An action named `destroy` returns once the engine no longer lists the actor, or after 1 s, so the next call does not reach the actor it destroyed. |
 | `await handle.resolve()` | The actor ID. A `get_or_create` handle creates the actor when there is none. |
 | `handle.connect(*, params=None, skip_ready_wait=None)` | Opens a connection. Call it inside a running event loop. `params`, unless `None`, replace the handle's params for this connection. |
 | `await handle.fetch(path="/", *, method="GET", headers=None, body=None, skip_ready_wait=None)` | Sends a plain HTTP request to `on_request` and returns the `Response`, whatever its status. A query in `path` reaches the actor. |

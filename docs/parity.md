@@ -276,7 +276,7 @@ Python paths are relative to this repository.
 | An action is sent up to 5 times while its actor restarts or the gateway refuses it (`ts/client/lifecycle-errors.ts:57`) | The same (`python/rivetkit/client/_retry.py:195`) | PARITY | | `tests/test_client.py::test_an_action_is_sent_again_while_its_actor_restarts` |
 | A call by key is sent again while its actor is starting, stopping or gone (`ts/client/actor-handle.ts:361`) | The same | PARITY | | `tests/test_client.py::test_get_of_a_missing_actor_is_sent_24_times_before_it_raises` |
 | A call that meets a token refusal renews the token, and a read is sent again (`ts/engine-client/mod.ts:131`) | The same | PARITY | | `tests/test_client_auth.py::test_a_refused_read_is_sent_again_with_a_new_token` |
-| An action named `destroy` waits until the actor is gone (`ts/client/actor-handle.ts:449`) | none | NOT DONE | No unit took it. Python sends `destroy` once and returns its output without waiting. | |
+| An action named `destroy` waits until the actor is gone (`ts/client/actor-handle.ts:449`) | The same wait: up to 1 s, a lookup every 25 ms, and a failed lookup raises (`python/rivetkit/client/_client.py:569`) | DIVERGENCE | Python looks a handle by key up by its key, because it sends calls by key without first resolving the ID, so it also waits after a call that skips the ready wait, where TypeScript has no ID and does not wait. | `tests/test_client.py::test_an_action_named_destroy_returns_once_the_engine_no_longer_lists_the_actor`, `tests/engine/test_gateway_client.py::test_an_action_named_destroy_returns_once_the_actor_is_gone` |
 | A stateless call whose actor failed to start reports why, from the actor's record (`ts/client/actor-query.ts:64`) | none | NOT DONE | No unit took it. Python reports why only on a connection (`python/rivetkit/client/_connection.py:427`). | |
 | `fetch(input, init)` (`ts/client/actor-handle.ts:752`) | `await handle.fetch(path, *, method, headers, body)` (`python/rivetkit/client/_client.py:572`) | DIVERGENCE | Python takes a path and keyword arguments, since it has no standard `Request` type. | `tests/test_client_raw.py::test_fetch_sends_the_method_headers_body_and_params_and_returns_the_response` |
 | A `fetch` response body streams (`ts/client/raw-utils.ts:17`) | `async with handle.stream(...)` (`python/rivetkit/client/_client.py:589`) | DIVERGENCE | `fetch` reads the whole body, and `stream` yields it as it arrives. | `tests/test_client_raw.py::test_stream_yields_the_body_as_the_actor_sends_it_and_releases_it` |
@@ -424,7 +424,6 @@ Python paths are relative to this repository.
 - `rivetMessageIndex` of a hibernatable WebSocket message.
 - Streamed request bodies for `on_request`.
 - `db.nativeMetrics()`, `sqliteProfiling`, and remote SQLite.
-- The wait after an action named `destroy`.
 - The reason an actor failed to start, on a stateless call.
 - The inspector's run action without the connection hooks (runtime I2).
 - `inspector.tabs`.

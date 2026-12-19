@@ -63,6 +63,11 @@ _STALE_ATTEMPTS: dict[type[ActorQuery], int] = {GetForId: 1, GetForKey: 24, GetO
 yet, as in the TypeScript client. An actor ID names one actor, so it is sent once."""
 _STALE_WAIT = 0.1
 """Seconds between those sends."""
+_DESTROY_WAIT = 1.0
+"""Seconds an action named `destroy` waits, at most, for the engine to stop listing its actor,
+as the TypeScript client's `waitForDestroyActionToSettle` waits."""
+_DESTROY_POLL = 0.025
+"""Seconds between the lookups of that wait."""
 _METADATA_WAIT = (0.5, 15.0)
 """The first and the longest wait, in seconds, between attempts of the metadata lookup."""
 _REQUEST_HEADERS = TRACE_CONTEXT | {RAY_ID}
@@ -428,22 +433,23 @@ class Client:
         )
         return _parse(_created_actor_id, response)
 
-    async def _actor_id_for_key(self, name: str, key: tuple[str, ...]) -> str:
+    async def _actor_record(self, query: ActorQuery) -> dict[str, Any] | None:
+        """The control plane's record of the actor `query` names, by its ID or its key, or None
+        when it lists none, as for a destroyed actor. The lookup never creates an actor."""
         settings = await self._settings()
-        response = await self._request(
-            "GET",
-            settings,
-            "/actors",
-            JSON,
-            params=[
-                ("namespace", settings.namespace),
-                ("name", name),
-                ("key", control_plane_key(key)),
-            ],
-        )
-        actor_id = _parse(_first_actor_id, response)
-        if actor_id is None:
+        params = [("namespace", settings.namespace)]
+        if isinstance(query, GetForId):
+            params.append(("actor_ids", query.actor_id))
+        else:
+            params += [("name", query.name), ("key", control_plane_key(query.key))]
+        response = await self._request("GET", settings, "/actors", JSON, params=params)
+        return _parse(_first_actor, response)
+
+    async def _actor_id_for_key(self, name: str, key: tuple[str, ...]) -> str:
+        record = await self._actor_record(GetForKey(name, key))
+        if record is None:
             raise RivetError("actor", "not_found", "The actor does not exist or was destroyed.")
+        actor_id: str = record["actor_id"]
         return actor_id
 
     async def _start_failure(self, actor_id: str) -> Any:
@@ -513,6 +519,8 @@ class ActorHandle(ActionAttributes):
         for a handle by key, while the actor is not running yet or is gone, until the key
         resolves to a running actor. An action named `destroy` is not sent again after a
         restart, and an actor being destroyed is its success, not a reason to send it again.
+        It returns once the engine no longer lists the actor, or after 1 s, so the next call
+        does not reach the actor it destroyed.
 
         From `ctx.client()` inside an action or a request, the call carries its ray ID and
         trace context, under a span of the call, so the other actor joins its trace.
@@ -545,7 +553,7 @@ class ActorHandle(ActionAttributes):
             return _parse(encoding.action_output, response)
 
         if name == "destroy":
-            sending = self._while_stale(send, destroying=False)
+            sending = self._destroy(send)
         else:
             sending = retrying(lambda: self._while_stale(send), client._tokens)
         if call is None:
@@ -556,6 +564,19 @@ class ActorHandle(ActionAttributes):
             call.finish(exc)
             raise
         call.finish(None)
+        return output
+
+    async def _destroy(self, send: Callable[[bool], Awaitable[_T]]) -> _T:
+        """Sends an action named `destroy`, then waits until the engine no longer lists the
+        actor, for up to `_DESTROY_WAIT`, as the TypeScript client's handle waits. A failed
+        lookup raises."""
+        output = await self._while_stale(send, destroying=False)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _DESTROY_WAIT
+        while loop.time() < deadline:
+            if await self._client._actor_record(self._query) is None:
+                break
+            await asyncio.sleep(_DESTROY_POLL)
         return output
 
     async def _while_stale(
@@ -883,6 +904,11 @@ def _created_actor_id(body: bytes) -> str:
     return actor_id
 
 
-def _first_actor_id(body: bytes) -> str | None:
+def _first_actor(body: bytes) -> dict[str, Any] | None:
     actors = json.loads(body)["actors"]
-    return actors[0]["actor_id"] if actors else None
+    if not actors:
+        return None
+    actor = actors[0]
+    if not isinstance(actor["actor_id"], str):
+        raise TypeError(f"actor_id is a {type(actor['actor_id']).__name__}, not a str")
+    return dict(actor)

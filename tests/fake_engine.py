@@ -131,6 +131,8 @@ class FakeEngine:
         self.raw_sockets: list[FakeRawSocket] = []
         self._ids = itertools.count(1)
         self._refusals: dict[str, list[tuple[int, RivetError]]] = {}
+        self._destroying: dict[str, int] = {}
+        """Actors being destroyed, each with how many more lookups still list it."""
 
     def refuse_next(
         self, route: str, error: RivetError, *, times: int = 1, status: int = 503
@@ -323,6 +325,11 @@ class FakeEngine:
         self.drop(actor_id, 1000, "actor.destroyed#ray")
         del self.actors[actor_id]
 
+    def destroy_later(self, actor_id: str, lookups: int) -> None:
+        """Destroys the actor once `lookups` more `GET /actors` have listed it, as the engine
+        destroys an actor some time after the actor asks."""
+        self._destroying[actor_id] = lookups
+
     async def close(self) -> None:
         self.closed = True
 
@@ -338,6 +345,13 @@ class FakeEngine:
         return actor
 
     def _actors(self, request: Request) -> Response:
+        if request.method == "GET":
+            for actor_id, lookups in list(self._destroying.items()):
+                if lookups == 0:
+                    del self._destroying[actor_id]
+                    self.destroy(actor_id)
+                else:
+                    self._destroying[actor_id] = lookups - 1
         namespace = request.query["namespace"]
         if request.method == "GET" and "actor_ids" in request.query:
             listed = [self.actors.get(id) for id in request.query["actor_ids"].split(",")]

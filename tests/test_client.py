@@ -852,6 +852,57 @@ def test_a_call_by_id_is_sent_once_and_a_destroyed_actor_is_not_found(engine):
     assert len(engine.sent_actions()) == 1
 
 
+def destroying_engine(lookups):
+    """An engine whose `room` actors have an action named `destroy` that returns `"bye"` and
+    destroys the actor once `lookups` more lookups have listed it."""
+    engine = FakeEngine()
+
+    def destroy(actor):
+        engine.destroy_later(actor.actor_id, lookups)
+        return "bye"
+
+    engine.actions = {"room": {"destroy": destroy}}
+    return engine
+
+
+@pytest.mark.parametrize("by_id", [False, True])
+def test_an_action_named_destroy_returns_once_the_engine_no_longer_lists_the_actor(by_id):
+    engine = destroying_engine(lookups=3)
+
+    async def body(client):
+        handle = client.get_or_create("room", "k")
+        actor_id = await handle.resolve()
+        if by_id:
+            handle = client.get_for_id("room", actor_id)
+        engine.requests.clear()
+        return await handle.destroy(), actor_id in engine.actors
+
+    assert run(engine, body) == ("bye", False)
+    lookups = [request for request in engine.sent("/actors") if request.method == "GET"]
+    assert len(lookups) == 4
+
+
+def test_an_action_named_destroy_waits_at_most_a_second(monkeypatch):
+    monkeypatch.setattr(_client, "_DESTROY_WAIT", 0.05)
+    engine = destroying_engine(lookups=1_000_000)
+
+    async def body(client):
+        handle = client.get_or_create("room", "k")
+        started = time.monotonic()
+        output = await handle.destroy()
+        return output, time.monotonic() - started, len(engine.actors)
+
+    output, took, actors = run(engine, body)
+    assert output == "bye"
+    assert 0.05 <= took < 0.5
+    assert actors == 1
+
+
+def test_an_action_of_another_name_does_not_wait(engine):
+    run(engine, lambda client: client.get_or_create("counter", "k").increment(1))
+    assert [request.method for request in engine.sent("/actors")] == []
+
+
 def test_fetch_by_key_is_sent_again_while_its_actor_is_stopping():
     engine = FakeEngine(on_request={"counter": lambda actor, request: Response(b"up")})
     engine.refuse_next("request", STOPPING, times=2, status=500)

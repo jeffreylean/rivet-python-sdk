@@ -58,6 +58,11 @@ class Ledger(Actor):
     def explode(self):
         raise ValueError("secret-detail-7f3a")
 
+    @action
+    def destroy(self):
+        self.ctx.destroy()
+        return "destroying"
+
 
 class Teller(Actor):
     @action
