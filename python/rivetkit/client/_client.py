@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import json
 import logging
 from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
@@ -243,9 +244,9 @@ class Client:
         if expires_in is not None:
             request["duration"] = expires_in
         response = await self._request(
-            "POST", settings, "/auth/tokens", JSON, body=JSON.dumps(request)
+            "POST", settings, "/auth/tokens", JSON, body=_control_plane_json(request)
         )
-        return _parse(lambda body: IssuedToken.from_json(JSON.loads(body)), response)
+        return _parse(lambda body: IssuedToken.from_json(json.loads(body)), response)
 
     async def _settings(self) -> Settings:
         """The settings requests go with. The first call asks `/metadata`, as often as it takes:
@@ -258,7 +259,7 @@ class Client:
                     try:
                         response = await self._request("GET", self._base, "/metadata", JSON)
                         self._resolved = _parse(
-                            lambda body: self._base.with_metadata(JSON.loads(body)), response
+                            lambda body: self._base.with_metadata(json.loads(body)), response
                         )
                     except (HttpRequestError, RivetError) as error:
                         failures += 1
@@ -403,7 +404,7 @@ class Client:
             path,
             JSON,
             params=[("namespace", settings.namespace)],
-            body=JSON.dumps(request),
+            body=_control_plane_json(request),
         )
         return _parse(_created_actor_id, response)
 
@@ -435,7 +436,7 @@ class Client:
             JSON,
             params=[("namespace", settings.namespace), ("actor_ids", actor_id)],
         )
-        actors = _parse(lambda body: JSON.loads(body)["actors"], response)
+        actors = _parse(lambda body: json.loads(body)["actors"], response)
         return actors[0].get("error") if actors else None
 
     async def _open_socket(
@@ -776,6 +777,12 @@ def _json_text(value: Any) -> str:
     return JSON.dumps(value).decode()
 
 
+def _control_plane_json(request: dict[str, Any]) -> bytes:
+    """A control-plane request body. The engine API reads plain JSON, not the value model's
+    tags, as the TypeScript client sends it with `JSON.stringify`."""
+    return json.dumps(request, separators=(",", ":")).encode()
+
+
 def _parse(read: Callable[[bytes], _T], response: Response) -> _T:
     """`read(response.body)`, with a body the client cannot read raised as `HttpRequestError`."""
     try:
@@ -800,12 +807,12 @@ def _error_of(response: Response, encoding: Encoding) -> Exception:
 
 
 def _created_actor_id(body: bytes) -> str:
-    actor_id = JSON.loads(body)["actor"]["actor_id"]
+    actor_id = json.loads(body)["actor"]["actor_id"]
     if not isinstance(actor_id, str):
         raise TypeError(f"actor_id is a {type(actor_id).__name__}, not a str")
     return actor_id
 
 
 def _first_actor_id(body: bytes) -> str | None:
-    actors = JSON.loads(body)["actors"]
+    actors = json.loads(body)["actors"]
     return actors[0]["actor_id"] if actors else None
