@@ -15,7 +15,7 @@ from . import _codec, _protocol
 from .abort import AbortSignal
 from .actor import Actor, ActorDefinition
 from .conn import Conn
-from .context import ActorContext, Invocation, invocation
+from .context import ActorContext, Invocation, _cancel_and_wait, invocation
 from .errors import RivetError, UserError, not_configured
 from .fork import fork_start
 from .http import Request, Response
@@ -121,9 +121,9 @@ class _Server:
                 tasks.add(task)
                 task.add_done_callback(functools.partial(_on_done, tasks, handler.cancelled, event))
         finally:
-            for task in list(tasks):
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
+            await _cancel_and_wait(
+                tasks, f"an event task of actor {self.definition.name!r} ({self.native.actor_id})"
+            )
 
     async def action(self, event: _protocol.ActionEvent) -> None:
         attr = self.definition.actions.get(event.name)

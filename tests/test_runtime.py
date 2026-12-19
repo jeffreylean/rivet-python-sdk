@@ -18,7 +18,7 @@ from fakes import (
 )
 
 from rivetkit import Actor, ActorOptions, Fork, ForkLink, RivetError, UserError, action
-from rivetkit import _runtime
+from rivetkit import _runtime, context
 from rivetkit._runtime import run_actor
 from rivetkit.actor import define_actor
 
@@ -415,6 +415,48 @@ def test_unfinished_actions_fail_with_actor_stopping_when_the_channel_closes():
     for kind, exc in outcomes:
         assert kind == "fail"
         assert (exc.group, exc.code, exc.message) == ("actor", "stopping", "Actor is stopping.")
+
+
+def test_a_task_that_swallows_its_cancellation_does_not_hold_the_actor_end(monkeypatch, caplog):
+    monkeypatch.setattr(context, "STOP_WAIT", 0.05)
+
+    async def main():
+        entered, release = asyncio.Event(), asyncio.Event()
+        cancelled = []
+
+        class Stubborn(Actor):
+            @action
+            async def stubborn(self):
+                self.ctx.wait_until(self._background())
+                entered.set()
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    pass
+                await release.wait()
+
+            async def _background(self):
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    cancelled.append("background")
+                    raise
+
+        async with running(Stubborn) as start:
+            event = start.events.push(FakeActionEvent("stubborn"))
+            await entered.wait()
+        # The receive loop ended and the background task was still cancelled.
+        stuck = event.outcome
+        release.set()
+        await asyncio.sleep(0)
+        return stuck, cancelled
+
+    with caplog.at_level(logging.ERROR, logger="rivetkit"):
+        stuck, cancelled = asyncio.run(main())
+    assert stuck is None
+    assert cancelled == ["background"]
+    [record] = caplog.records
+    assert "an event task of actor 'counter' (actor-1) ignored its cancellation" in record.message
 
 
 def test_constructor_failure_reaches_fail_with_its_cause_and_is_logged(caplog):

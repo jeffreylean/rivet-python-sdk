@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable, Collection, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -22,6 +22,10 @@ from .sql import Sql
 log = logging.getLogger("rivetkit")
 
 _T = TypeVar("_T")
+
+STOP_WAIT = 5.0
+"""How long the end of an actor's run waits for the tasks it cancelled. A task that swallows its
+cancellation is left behind then, so it cannot hold the end forever."""
 
 
 @dataclass(frozen=True)
@@ -186,9 +190,24 @@ class ActorContext:
     async def _close(self) -> None:
         """Ends what the actor started: cancels the background tasks still running and waits
         for them, then closes the client."""
-        tasks = list(self._background)
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await _cancel_and_wait(
+            self._background, f"a background task of actor {self.name!r} ({self.actor_id})"
+        )
         if self._client is not None:
             await self._client.close()
+
+
+async def _cancel_and_wait(tasks: Collection[asyncio.Future[Any]], what: str) -> None:
+    """Cancels `tasks` and waits for them for at most `STOP_WAIT` seconds. Logs each one still
+    running then, named by `what`."""
+    tasks = list(tasks)
+    for task in tasks:
+        task.cancel()
+    if not tasks:
+        return
+    # `gather` reads each task's exception, so asyncio reports none as never retrieved.
+    ended = asyncio.gather(*tasks, return_exceptions=True)
+    await asyncio.wait((ended,), timeout=STOP_WAIT)
+    for task in tasks:
+        if not task.done():
+            log.error("%s ignored its cancellation and is left running: %r", what, task)
