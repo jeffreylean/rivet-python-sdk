@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Literal, TypeVar
 
-from . import _codec, _protocol
+from . import _codec, _otel, _protocol
 from ._logging import ActorLog
 from .abort import AbortSignal
 from .client import Client
@@ -40,6 +40,16 @@ class Invocation:
 
 invocation: ContextVar[Invocation] = ContextVar("rivetkit_invocation", default=Invocation())
 """The runtime sets it inside each event's task, so events running at once each see their own."""
+
+
+def enter(current: Invocation) -> None:
+    """Makes `current` the invocation of the running event's task, and its span the task's
+    active OpenTelemetry span, so spans the application starts in it nest under Rivet's, as
+    `runWithActorInvocationSpan` makes them in Rivet's TypeScript runtime."""
+    invocation.set(current)
+    trace = None if current.native is None else current.native.invocation_trace_context()
+    if trace is not None:
+        _otel.activate(trace[1])
 
 
 class ActorContext:

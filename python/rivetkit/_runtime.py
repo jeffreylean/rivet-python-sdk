@@ -16,7 +16,7 @@ from . import _codec, _protocol
 from .abort import AbortSignal
 from .actor import Actor, ActorDefinition
 from .conn import Conn
-from .context import ActorContext, Invocation, _cancel_and_wait, invocation
+from .context import ActorContext, Invocation, _cancel_and_wait, enter
 from .errors import RivetError, UserError, WebSocketClosed, not_configured
 from .fork import fork_start
 from .http import Request, Response
@@ -122,7 +122,7 @@ class _Server:
             return
         # Set before `_within` starts the action's own task, which copies this context.
         fire = event.scheduled_fire
-        invocation.set(
+        enter(
             Invocation(
                 conn=None if event.conn is None else Conn(event.conn),
                 scheduled_fire=None if fire is None else fire_info(fire),
@@ -183,7 +183,7 @@ class _Server:
             event.done()
 
     async def before_connect(self, event: _protocol.BeforeConnectEvent) -> None:
-        invocation.set(Invocation(request=_connect_request(event)))
+        enter(Invocation(request=_connect_request(event)))
         try:
             params = _codec.decode_optional(event.params)
         except Exception as exc:
@@ -195,12 +195,12 @@ class _Server:
 
     async def connect(self, event: _protocol.ConnectEvent) -> None:
         conn = Conn(event.conn)
-        invocation.set(Invocation(conn=conn, request=_connect_request(event)))
+        enter(Invocation(conn=conn, request=_connect_request(event)))
         await self._guard(event, "on_connect", self.definition.options.on_connect_timeout, conn)
 
     async def subscribe(self, event: _protocol.SubscribeEvent) -> None:
         conn = Conn(event.conn)
-        invocation.set(Invocation(conn=conn))
+        enter(Invocation(conn=conn))
         # The Node adapter gives `onBeforeSubscribe` the `on_before_connect` limit.
         await self._guard(
             event,
@@ -223,7 +223,7 @@ class _Server:
         hook = "on_disconnect"
         if _overrides(self.definition, hook):
             conn = Conn(event.conn)
-            invocation.set(Invocation(conn=conn))
+            enter(Invocation(conn=conn))
             if event.at_shutdown:
                 work = _call(self.actor.on_disconnect, conn)
             else:
@@ -266,7 +266,7 @@ class _Server:
         hook = "on_request"
         body = b"" if event.method in ("GET", "HEAD") else _read_body(event)
         request = Request(event.method, event.url, event.headers, body, signal=AbortSignal(event))
-        invocation.set(Invocation(conn=conn, request=request, native=event.ctx))
+        enter(Invocation(conn=conn, request=request, native=event.ctx))
         try:
             try:
                 response = await self._within_action_timeout(_call(self.actor.on_request, request))
@@ -344,7 +344,7 @@ class _Server:
         )
         try:
             self.sockets[conn.id] = socket
-            invocation.set(Invocation(conn=conn, request=socket.request))
+            enter(Invocation(conn=conn, request=socket.request))
             event.done()
             try:
                 await _call(self.actor.on_websocket, socket)

@@ -373,6 +373,48 @@ def test_a_ray_id_in_baggage_is_sent_only_as_core_accepts_it(ray_id, sent):
     assert request.headers.get("x-rivet-ray-id") == (ray_id if sent else None)
 
 
+class Spanning(Actor):
+    @action
+    def start_span(self):
+        with tracer.start_as_current_span("app"):
+            pass
+
+    async def on_request(self, request):
+        with tracer.start_as_current_span("app"):
+            return Response(b"")
+
+
+EVENTS = {
+    "action": lambda start, handle: FakeActionEvent("start_span", ctx=handle),
+    "request": lambda start, handle: FakeRequestEvent(start, ctx=handle),
+}
+
+
+def span_started_in(kind, trace):
+    async def main():
+        start = FakeStart()
+        async with running(Spanning, start=start):
+            await start.events.push(EVENTS[kind](start, start.ctx.bound(trace=trace))).answered()
+
+    exported.clear()
+    asyncio.run(main())
+    [span] = exported.get_finished_spans()
+    return span
+
+
+@pytest.mark.parametrize("kind", EVENTS)
+def test_a_span_the_application_starts_nests_under_the_span_of_its_action_or_request(kind):
+    span = span_started_in(kind, ("ray-1", (TRACE_ID, SPAN_ID, 1, "vendor=1")))
+    assert span.parent is not None
+    assert (f"{span.context.trace_id:032x}", f"{span.parent.span_id:016x}") == (TRACE_ID, SPAN_ID)
+    assert span.context.trace_state.to_header() == "vendor=1"
+
+
+@pytest.mark.parametrize("kind", EVENTS)
+def test_a_span_the_application_starts_is_a_root_while_tracing_records_no_span(kind):
+    assert span_started_in(kind, ("ray-1", None)).parent is None
+
+
 @pytest.mark.parametrize(
     ("own", "sent"),
     [
