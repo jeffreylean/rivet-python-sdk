@@ -107,7 +107,7 @@ RIVETKIT_ENGINE_AUTO_DOWNLOAD=1 RIVETKIT_STORAGE_PATH=/tmp/rivet-demo \
 	.venv/bin/python examples/counter.py
 ```
 
-When `RIVET_ENDPOINT` is not set, the host starts a local Rivet engine and connects to it. These variables control that engine:
+When no endpoint is set, outside production, the host starts a local Rivet engine and connects to it. These variables control that engine:
 
 | Variable | Effect |
 | --- | --- |
@@ -1117,6 +1117,7 @@ await rivetkit.shutdown_telemetry()
 
 ## Not yet supported
 
+- A bundled engine binary. TypeScript's package ships the local engine; this package does not. Set `RIVETKIT_ENGINE_AUTO_DOWNLOAD=1` or `RIVET_ENGINE_BINARY_PATH` for a local engine.
 - Namespace forks, which copy a whole namespace.
 - A display name and an icon in Rivet engine 3.1.4. `ActorOptions` takes `name` and `icon`, but that engine drops them. See [Options](#options).
 - WebSockets that stay open while the actor sleeps, with Rivet engine 3.1.4. The option exists, but the engine closes every WebSocket when its actor sleeps. See [Hibernating WebSockets](#hibernating-websockets).
