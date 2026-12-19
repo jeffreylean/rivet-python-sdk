@@ -53,8 +53,12 @@ async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) ->
                     await _within(
                         limit, _call(actor.on_migrate), _callback_timed_out("on_migrate", limit)
                     )
-            if start.is_new and _overrides(definition, "on_create"):
-                await _call(actor.on_create, _codec.decode_optional(start.input))
+            if start.is_new:
+                if _overrides(definition, "on_create"):
+                    await _call(actor.on_create, _codec.decode_optional(start.input))
+                # Written now, as the Node binding writes it, so a later hook that fails the
+                # start does not make the next start run `on_create` again.
+                await start.ctx.mark_initialized()
             if start.fork is not None and _overrides(definition, "on_fork"):
                 await _within(
                     ON_FORK_TIMEOUT,

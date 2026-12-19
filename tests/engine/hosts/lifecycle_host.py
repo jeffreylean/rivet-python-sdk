@@ -10,6 +10,9 @@ from rivetkit import Actor, ActorOptions, Registry, action
 # runs in this process, so one actor can report what another recorded, even a destroyed one.
 CLEANUPS: list[list] = []
 
+# The IDs of the actors whose first `on_wake` failed.
+FAILED_WAKES: set[str] = set()
+
 
 class Lifecycle(Actor):
     async def on_migrate(self):
@@ -73,8 +76,30 @@ class Lifecycle(Actor):
         return [[hook, aborted] for seen, hook, aborted in CLEANUPS if seen == key]
 
 
+class FailsFirstWake(Actor):
+    """Inserts its one row in `on_create` with a plain INSERT, which fails if `on_create` runs
+    again, and fails its first `on_wake`."""
+
+    async def on_migrate(self):
+        await self.ctx.sql.execute("CREATE TABLE IF NOT EXISTS created (id INTEGER PRIMARY KEY)")
+
+    async def on_create(self, input):
+        await self.ctx.sql.execute("INSERT INTO created (id) VALUES (1)")
+
+    async def on_wake(self):
+        if self.ctx.actor_id not in FAILED_WAKES:
+            FAILED_WAKES.add(self.ctx.actor_id)
+            raise RuntimeError("the first on_wake fails")
+
+    @action
+    async def created(self):
+        """How many rows `on_create` inserted."""
+        return (await self.ctx.sql.execute("SELECT COUNT(*) AS n FROM created")).one()["n"]
+
+
 registry = Registry()
 registry.register("lifecycle", Lifecycle)
 registry.register("sleepy", Lifecycle, options=ActorOptions(sleep_timeout=1))
 registry.register("impatient", Lifecycle, options=ActorOptions(action_timeout=0.5))
+registry.register("fails_first_wake", FailsFirstWake)
 registry.start()

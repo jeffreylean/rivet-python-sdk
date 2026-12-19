@@ -6,7 +6,7 @@ use pyo3::types::{PyBytes, PyFloat, PyString, PyTuple};
 use rivet_error::RivetError;
 use rivetkit_core::{
 	ActorContext as CoreActorContext, ActorForkStart, ActorKey, ActorKeySegment, ActorWorkKind,
-	ActorWorkRegion, ForkLink,
+	ActorWorkRegion, ForkLink, StateDelta,
 };
 
 use crate::conn::Conn;
@@ -170,6 +170,19 @@ impl ActorContext {
 	#[getter]
 	fn cron(&self) -> Cron {
 		Cron::new(self.inner.clone())
+	}
+
+	/// Records that the actor has initialized and writes it at once, as the Node binding does
+	/// after `onCreate`: a later start of this actor is not new, even when this one fails after
+	/// this point.
+	fn mark_initialized<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+		let ctx = self.inner.clone();
+		runtime::future_into_py(py, async move {
+			ctx.set_has_initialized(true);
+			ctx.save_state(vec![StateDelta::ActorState(ctx.state())])
+				.await
+				.map_err(to_py_err)
+		})
 	}
 
 	/// True once the actor started to shut down.

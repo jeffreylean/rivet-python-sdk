@@ -9,6 +9,7 @@ from fakes import (
     FakeActionEvent,
     FakeCleanupEvent,
     FakeConn,
+    FakeContext,
     FakeFireInfo,
     FakeStart,
     on_context,
@@ -197,6 +198,28 @@ def test_an_existing_actor_skips_on_create():
 
     asyncio.run(main())
     assert order == ["init", "on_migrate", "on_wake", "ready", "ping"]
+
+
+@pytest.mark.parametrize("is_new, marked", [(True, ["initialized"]), (False, [])])
+def test_a_new_actor_is_marked_initialized_after_on_create_even_when_on_wake_fails(is_new, marked):
+    order = []
+
+    class WakeFails(Actor):
+        async def on_create(self, input):
+            order.append("on_create")
+
+        async def on_wake(self):
+            order.append("on_wake")
+            raise RuntimeError("on_wake broke")
+
+    async def main():
+        start = FakeStart(is_new=is_new, ctx=FakeContext(log=order))
+        with pytest.raises(RuntimeError, match="on_wake broke"):
+            await run_actor(define_actor("wake_fails", WakeFails), start)
+
+    asyncio.run(main())
+    created = ["on_create"] if is_new else []
+    assert order == [*created, *marked, "on_wake"]
 
 
 @pytest.mark.parametrize("is_new", [True, False])

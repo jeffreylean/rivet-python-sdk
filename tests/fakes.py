@@ -569,10 +569,15 @@ class FakeContext:
     client_token: str | None = "default"
     client_namespace: str | None = "default"
     client_pool_name: str | None = "default"
+    log: list[Any] = field(default_factory=list)
+    """`"initialized"` once the runtime marked the actor initialized."""
 
     @property
     def aborted(self) -> bool:
         return self.abort.is_set()
+
+    async def mark_initialized(self) -> None:
+        self.log.append("initialized")
 
     def conns(self) -> list[FakeConn]:
         return list(self.connections.values())
