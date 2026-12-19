@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import datetime
 
 import pytest
@@ -12,7 +13,14 @@ from fake_engine import RAY_ID, FakeEngine
 
 from rivetkit import Response, RivetError, UserError
 import rivetkit.client as client_module
-from rivetkit.client import ActorClientError, ActorSpecifier, Client, HttpRequestError
+from rivetkit.client import (
+    ActorClientError,
+    ActorSpecifier,
+    Client,
+    HttpRequestError,
+    RetryBudget,
+    _client,
+)
 from rivetkit.client._query import control_plane_key, gateway_key
 
 LOCAL = "http://127.0.0.1:6420"
@@ -59,6 +67,14 @@ ACTIONS = {
 def no_rivet_environment(monkeypatch):
     for name in ("RIVET_TOKEN", "RIVET_NAMESPACE", "RIVET_POOL"):
         monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def fast_retries(monkeypatch):
+    # The client waits 100 ms between sends to a key whose actor is not running yet, and 0.5 s
+    # and more between metadata lookups; tests wait a millisecond.
+    monkeypatch.setattr(_client, "_STALE_WAIT", 0.001)
+    monkeypatch.setattr(_client, "_METADATA_WAIT", (0.001, 0.001))
 
 
 @pytest.fixture
@@ -242,17 +258,11 @@ def test_a_disabled_metadata_lookup_sends_none(engine):
     assert engine.sent("/metadata") == []
 
 
-def test_a_failed_metadata_lookup_fails_the_call_and_the_next_call_retries(engine):
-    async def body(client):
-        handle = client.get_or_create("counter", "k")
-        with pytest.raises(HttpRequestError):
-            await handle.increment(1)
-        engine.metadata = {}
-        return await handle.increment(1)
-
-    engine.metadata = ["not", "an", "object"]
-    assert run(engine, body) == 1
-    assert len(engine.sent("/metadata")) == 2
+def test_a_failed_metadata_lookup_is_retried_until_the_engine_answers(engine):
+    # An engine that is still starting answers a later lookup, so the call waits for it.
+    engine.refuse_next("metadata", RivetError("guard", "service_unavailable", "starting"), times=3)
+    assert run(engine, lambda client: client.get_or_create("counter", "k").increment(1)) == 1
+    assert len(engine.sent("/metadata")) == 4
 
 
 # Actions
@@ -599,3 +609,138 @@ def test_gateway_key_is_the_canonical_form(key, rvt_key):
 )
 def test_control_plane_key_is_the_slash_form(key, slash):
     assert control_plane_key(key) == slash
+
+
+# Retries
+
+
+RESTARTING = RivetError("actor", "restarting", "The actor is restarting.")
+STOPPING = RivetError("actor", "stopping", "The actor is stopping.")
+SHEDDING = RivetError("guard", "service_unavailable", "Busy.", metadata={"retry_after_ms": 60})
+
+
+def test_an_action_is_sent_again_while_its_actor_restarts(engine):
+    engine.refuse_next("action", RESTARTING, times=4)
+    assert run(engine, lambda client: client.get_or_create("counter", "k").increment(1)) == 1
+    assert len(engine.sent_actions()) == 5
+
+
+def test_an_action_refused_five_times_raises_the_refusal(engine):
+    engine.refuse_next("action", RESTARTING, times=5)
+
+    async def body(client):
+        with pytest.raises(RivetError) as caught:
+            await client.get_or_create("counter", "k").increment(1)
+        return caught.value
+
+    assert (run(engine, body).code, len(engine.sent_actions())) == ("restarting", 5)
+
+
+def test_a_retry_waits_at_least_the_hint_the_refusal_carries(engine):
+    engine.refuse_next("action", SHEDDING)
+
+    async def body(client):
+        handle = await client.create("counter", "k")
+        start = time.monotonic()
+        await handle.increment(1)
+        return time.monotonic() - start
+
+    assert run(engine, body) >= 0.06
+
+
+def test_a_spent_retry_budget_raises_the_refusal_at_once(engine):
+    engine.refuse_next("action", RESTARTING)
+
+    async def body(client):
+        with pytest.raises(RivetError):
+            await client.get_or_create("counter", "k").increment(1)
+
+    run(engine, body, retry_budget=RetryBudget(percent=0, max_tokens=0))
+    assert len(engine.sent_actions()) == 1
+
+
+def test_an_error_that_is_no_lifecycle_boundary_is_not_sent_again(engine):
+    async def body(client):
+        with pytest.raises(RivetError):
+            await client.get_or_create("counter", "k").overload()
+
+    run(engine, body)
+    assert len(engine.sent_actions()) == 1
+
+
+def test_a_call_by_key_is_sent_again_until_its_actor_is_running(engine):
+    engine.refuse_next("action", STOPPING, times=10, status=500)
+    assert run(engine, lambda client: client.get_or_create("counter", "k").increment(1)) == 1
+    assert len(engine.sent_actions()) == 11
+
+
+def test_get_of_a_missing_actor_is_sent_24_times_before_it_raises(engine):
+    async def body(client):
+        with pytest.raises(RivetError) as caught:
+            await client.get("counter", "nobody").increment(1)
+        return caught.value
+
+    assert run(engine, body).code == "not_found"
+    assert len(engine.sent_actions()) == 24
+
+
+def test_a_call_by_id_is_sent_once_and_a_destroyed_actor_is_not_found(engine):
+    engine.refuse_next(
+        "action", RivetError("actor", "destroyed_while_waiting_for_ready", "gone"), status=500
+    )
+
+    async def body(client):
+        with pytest.raises(RivetError) as caught:
+            await client.get_for_id("counter", "a1").increment(1)
+        return caught.value
+
+    error = run(engine, body)
+    assert (error.code, error.status_code) == ("not_found", 404)
+    assert len(engine.sent_actions()) == 1
+
+
+def test_fetch_by_key_is_sent_again_while_its_actor_is_stopping():
+    engine = FakeEngine(on_request={"counter": lambda actor, request: Response(b"up")})
+    engine.refuse_next("request", STOPPING, times=2, status=500)
+
+    async def body(client):
+        return await client.get_or_create("counter", "k").fetch("/")
+
+    assert run(engine, body).body == b"up"
+
+
+def test_a_refused_create_with_a_hint_is_sent_again(engine):
+    engine.refuse_next(
+        "actors", RivetError("depot", "overloaded", "Busy.", metadata={"retry_after_ms": 1})
+    )
+
+    async def body(client):
+        return await (await client.create("counter", "k")).increment(1)
+
+    assert run(engine, body) == 1
+    assert len([r for r in engine.sent("/actors") if r.method == "POST"]) == 2
+
+
+def test_a_refused_create_without_a_hint_raises(engine):
+    engine.refuse_next("actors", RivetError("depot", "overloaded", "Busy."))
+
+    async def body(client):
+        with pytest.raises(RivetError):
+            await client.create("counter", "k")
+        with pytest.raises(RivetError):
+            await client.get_or_create("counter", "j").resolve()
+
+    engine.refuse_next("actors", RivetError("depot", "overloaded", "Busy."))
+    run(engine, body)
+
+
+def test_a_fork_refused_during_an_upgrade_is_sent_again(engine):
+    engine.refuse_next("fork", RivetError("actor", "fork_unavailable", "Upgrading."), times=2)
+
+    async def body(client):
+        source = await client.create("counter", "k")
+        await source.increment(4)
+        copy = await client.fork("counter", await source.resolve())
+        return await copy.increment(1)
+
+    assert run(engine, body) == 5

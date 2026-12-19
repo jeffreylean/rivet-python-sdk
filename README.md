@@ -753,7 +753,7 @@ async with Client("http://127.0.0.1:6420") as client:
     count = await counter.increment(5)
 ```
 
-`Client(endpoint, *, token=None, namespace=None, pool_name=None, headers=None, encoding="cbor", disable_metadata_lookup=False)`:
+`Client(endpoint, *, token=None, namespace=None, pool_name=None, headers=None, encoding="cbor", disable_metadata_lookup=False, retry_budget=None)`:
 
 | Argument | Description |
 | --- | --- |
@@ -763,7 +763,8 @@ async with Client("http://127.0.0.1:6420") as client:
 | `pool_name` | The pool that new actors run in. Without one, `RIVET_POOL`, then `default`. |
 | `headers` | Headers sent with every request. |
 | `encoding` | The wire encoding, `"cbor"` or `"json"`. |
-| `disable_metadata_lookup` | Skips the first request to the engine's `/metadata`, which can name another endpoint, namespace and token for clients. |
+| `disable_metadata_lookup` | Skips the first request to the engine's `/metadata`, which can name another endpoint, namespace and token for clients. Without it, the first call waits until the engine answers that request, which is asked again after 0.5 s, doubling up to 15 s. |
+| `retry_budget` | A `RetryBudget(percent=10, max_tokens=100)`, the default, that bounds retries of refused calls: each call adds `percent / 100` of a retry, up to `max_tokens`, and each retry spends one. |
 
 A handle names one actor. Getting a handle sends no request; each call on it is a request of its own. A key is a list of strings, and a single string is a one-part key.
 
@@ -780,6 +781,14 @@ A handle names one actor. Getting a handle sends no request; each call on it is 
 | `await handle.fetch(path="/", *, method="GET", headers=None, body=None)` | Sends a plain HTTP request to `on_request` and returns the `Response`, whatever its status. A query in `path` reaches the actor. |
 | `await handle.websocket(path="/", *, protocols=())` | Opens a plain WebSocket to `on_websocket` and returns an `ActorWebSocket`. `protocols` go after Rivet's own subprotocols. |
 | `await handle.gateway_url()` | The actor's URL on the gateway, with its routing and the token, for other HTTP and WebSocket clients. |
+
+A call that never reached a running actor is sent again, as the TypeScript client sends it:
+
+- An action is sent up to 5 times, 25 to 200 ms apart, while its actor restarts, while it moves in from Rivet 2, or while the gateway refuses it, such as with `guard.service_unavailable`. It waits at least the `retry_after_ms` that a refusal carries in its metadata. An action named `destroy` is not sent again.
+- A call on a `get` or `get_or_create` handle, `fetch` included, is sent again every 100 ms while the actor is starting, stopping or gone, or did not start in time: up to 24 times for `get` and 60 for `get_or_create`, which creates a destroyed actor again. A handle by ID sends once.
+- `create`, `get_or_create`'s `resolve` and `fork` are sent again when Rivet refused them before it did anything, such as a fork while an engine upgrade rolls out, after the hint Rivet gave.
+
+The retry budget bounds all of them. When it is spent, the refusal is raised.
 
 `params` reach `on_before_connect` and `conn.params`. `fetch` sends them in the `x-rivet-conn-params` header, and `websocket` in a subprotocol.
 
@@ -989,7 +998,6 @@ Rivet's `docs/general/content/tracing.mdx` describes them. Each action, each pla
 ## Not yet supported
 
 - Namespace forks, which copy a whole namespace.
-- Retries of a refused fork. While an engine upgrade rolls out, or while Rivet moves the source actor, Rivet refuses forks with a hint to retry later. The TypeScript client retries them. `client.fork` raises the `RivetError`.
 - A display name and an icon in Rivet engine 3.1.4. `ActorOptions` takes `name` and `icon`, but that engine drops them. See [Options](#options).
 - WebSockets that stay open while the actor sleeps, with Rivet engine 3.1.4. The option exists, but the engine closes every WebSocket when its actor sleeps. See [Hibernating WebSockets](#hibernating-websockets).
 - Streamed request bodies. Rivet buffers the body before `on_request` sees it.

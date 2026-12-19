@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import Callable, Mapping, Sequence
+import logging
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Literal, TypeVar
 from urllib.parse import quote
 
@@ -24,12 +25,32 @@ from ._query import (
     control_plane_key,
     gateway_target,
 )
+from ._retry import (
+    RetryBudget,
+    Tokens,
+    backoff,
+    is_create_refusal,
+    is_fork_refusal,
+    is_scheduling_error,
+    is_stale_actor,
+    retrying,
+)
 from ._settings import Settings
 from ._sugar import ActionAttributes
 from ._transport import NetworkTransport, Socket, Transport
 from ._websocket import ActorWebSocket
 
 _T = TypeVar("_T")
+
+log = logging.getLogger("rivetkit.client")
+
+_STALE_ATTEMPTS: dict[type[ActorQuery], int] = {GetForId: 1, GetForKey: 24, GetOrCreateForKey: 60}
+"""How many times a stateless call is sent while the actor its key names is gone or not running
+yet, as in the TypeScript client. An actor ID names one actor, so it is sent once."""
+_STALE_WAIT = 0.1
+"""Seconds between those sends."""
+_METADATA_WAIT = (0.5, 15.0)
+"""The first and the longest wait, in seconds, between attempts of the metadata lookup."""
 
 
 class Client:
@@ -43,7 +64,8 @@ class Client:
 
     `headers` go with every request. `encoding` is the wire encoding, `"cbor"` or `"json"`.
     Unless `disable_metadata_lookup` is set, the first request asks the engine's `/metadata`
-    for the endpoint, namespace and token clients should use.
+    for the endpoint, namespace and token clients should use, and asks again until the engine
+    answers. `retry_budget` bounds the retries of refused calls.
 
     `close()`, or leaving `async with`, closes every connection and releases the network.
     """
@@ -58,6 +80,7 @@ class Client:
         headers: Mapping[str, str] | None = None,
         encoding: Literal["cbor", "json"] = "cbor",
         disable_metadata_lookup: bool = False,
+        retry_budget: RetryBudget | None = None,
         _transport: Transport | None = None,
     ) -> None:
         if encoding not in ENCODINGS:
@@ -69,6 +92,7 @@ class Client:
         self._headers = dict(headers or {})
         self._transport: Transport = _transport or NetworkTransport()
         self._connections: set[ActorConnection] = set()
+        self._tokens = Tokens(retry_budget or RetryBudget())
         self._closed = False
 
     async def __aenter__(self) -> Client:
@@ -125,7 +149,11 @@ class Client:
     ) -> ActorHandle:
         """Creates actor `name` with `key` now and returns a handle to it by ID. Fails when an
         actor with this name and key exists."""
-        actor_id = await self._put_actor("POST", name, actor_key(key), input, region, pool_name)
+        actor_id = await retrying(
+            lambda: self._put_actor("POST", name, actor_key(key), input, region, pool_name),
+            self._tokens,
+            retryable=is_create_refusal,
+        )
         return ActorHandle(self, GetForId(name, actor_id), params)
 
     async def fork(
@@ -141,22 +169,37 @@ class Client:
         ID. The new actor starts with the source's SQLite database and runs `on_fork` with
         `input`. `key` is its key, or None for a keyless actor. Each call makes a new actor; a
         key that is taken raises `RivetError` with code `duplicate_key`, and a source that never
-        started raises one with code `fork_failed`."""
+        started raises one with code `fork_failed`. A fork Rivet refused before it did anything,
+        as during an engine upgrade, is sent again after the hint Rivet gave."""
         request = {} if key is None else {"key": control_plane_key(actor_key(key))}
-        settings = await self._settings()
-        forked = await self._write_actor(
-            "POST", settings, f"/actors/{quote(actor_id, safe='')}/fork", request, input
-        )
+
+        async def send() -> str:
+            settings = await self._settings()
+            path = f"/actors/{quote(actor_id, safe='')}/fork"
+            return await self._write_actor("POST", settings, path, request, input)
+
+        forked = await retrying(send, self._tokens, retryable=is_fork_refusal)
         return ActorHandle(self, GetForId(name, forked), params)
 
     async def _settings(self) -> Settings:
+        """The settings requests go with. The first call asks `/metadata`, as often as it takes:
+        an engine that is still starting answers a later attempt, as in the TypeScript
+        client."""
         if self._resolved is None:
             async with self._lookup:
-                if self._resolved is None:
-                    response = await self._request("GET", self._base, "/metadata", JSON)
-                    self._resolved = _parse(
-                        lambda body: self._base.with_metadata(JSON.loads(body)), response
-                    )
+                failures = 0
+                while self._resolved is None:
+                    try:
+                        response = await self._request("GET", self._base, "/metadata", JSON)
+                        self._resolved = _parse(
+                            lambda body: self._base.with_metadata(JSON.loads(body)), response
+                        )
+                    except (HttpRequestError, RivetError) as error:
+                        failures += 1
+                        if failures > 1:
+                            log.warning("metadata lookup failed, retrying: %s", error)
+                        first, most = _METADATA_WAIT
+                        await asyncio.sleep(backoff(failures, first=first, most=most))
         return self._resolved
 
     async def _target(self, query: ActorQuery) -> tuple[Settings, GatewayTarget]:
@@ -309,39 +352,91 @@ class ActorHandle(ActionAttributes):
 
     async def action(self, name: str, *args: Any) -> Any:
         """Calls action `name` with `args` and returns its output. An error the actor raised
-        arrives as `RivetError`, or `UserError` for group `user`."""
+        arrives as `RivetError`, or `UserError` for group `user`.
+
+        A call that never reached a running actor is sent again, as the TypeScript client's
+        handle sends it: up to 5 times while the actor restarts or the gateway refuses it, and,
+        for a handle by key, while the actor is not running yet or is gone, until the key
+        resolves to a running actor. An action named `destroy` is not sent again after a
+        restart, and an actor being destroyed is its success, not a reason to send it again.
+        """
         client = self._client
         encoding = client._encoding
         body = encoding.action_request(args)
-        settings, target = await client._target(self._query)
-        headers = {"x-rivet-encoding": encoding.name, **self._params_header()}
-        response = await client._request(
-            "POST",
-            settings,
-            f"{target.path}/action/{quote(name, safe='')}",
-            encoding,
-            params=target.params,
-            headers=headers,
-            body=body,
-        )
-        return _parse(encoding.action_output, response)
+
+        async def send(last: bool) -> Any:
+            settings, target = await client._target(self._query)
+            headers = {"x-rivet-encoding": encoding.name, **self._params_header()}
+            response = await client._request(
+                "POST",
+                settings,
+                f"{target.path}/action/{quote(name, safe='')}",
+                encoding,
+                params=target.params,
+                headers=headers,
+                body=body,
+            )
+            return _parse(encoding.action_output, response)
+
+        if name == "destroy":
+            return await self._while_stale(send, destroying=False)
+        return await retrying(lambda: self._while_stale(send), client._tokens)
+
+    async def _while_stale(
+        self, send: Callable[[bool], Awaitable[_T]], *, destroying: bool = True
+    ) -> _T:
+        """`send(last)`, sent again while it fails because the actor the key names is gone or
+        not running yet. `last` is whether this is the last send, which returns whatever it
+        gets."""
+        attempts = _STALE_ATTEMPTS[type(self._query)]
+        for attempt in range(attempts):
+            last = attempt == attempts - 1
+            try:
+                return await send(last)
+            except RivetError as error:
+                if not last and _actor_may_be_back(error, destroying=destroying):
+                    await asyncio.sleep(_STALE_WAIT)
+                    continue
+                if isinstance(self._query, GetForId) and (error.group, error.code) == (
+                    "actor",
+                    "destroyed_while_waiting_for_ready",
+                ):
+                    raise RivetError(
+                        "actor",
+                        "not_found",
+                        "The actor does not exist or was destroyed.",
+                        metadata=error.metadata,
+                        status_code=404,
+                        ray_id=error.ray_id,
+                        actor=error.actor,
+                    ) from error
+                raise
+        raise AssertionError("unreachable")
 
     async def resolve(self) -> str:
         """The actor's ID. A `get_or_create` handle creates the actor if it does not exist."""
         query = self._query
         if isinstance(query, GetForId):
             return query.actor_id
+        client = self._client
         if isinstance(query, GetForKey):
-            return await self._client._actor_id_for_key(query.name, query.key)
-        try:
-            return await self._client._put_actor(
-                "PUT", query.name, query.key, query.input, query.region, query.pool_name
-            )
-        except RivetError as error:
-            # Another datacenter holds the key, so the actor exists there.
-            if (error.group, error.code) != ("actor", "key_reserved_in_different_datacenter"):
-                raise
-            return await self._client._actor_id_for_key(query.name, query.key)
+            return await client._actor_id_for_key(query.name, query.key)
+
+        async def get_or_create() -> str:
+            try:
+                return await client._put_actor(
+                    "PUT", query.name, query.key, query.input, query.region, query.pool_name
+                )
+            except RivetError as error:
+                # Another datacenter holds the key, so the actor exists there.
+                if (error.group, error.code) != (
+                    "actor",
+                    "key_reserved_in_different_datacenter",
+                ):
+                    raise
+                return await client._actor_id_for_key(query.name, query.key)
+
+        return await retrying(get_or_create, client._tokens, retryable=is_create_refusal)
 
     async def fetch(
         self,
@@ -354,18 +449,32 @@ class ActorHandle(ActionAttributes):
         """Sends a plain HTTP request to the actor's `on_request`, which sees `path` with its
         query. Returns the response, whatever its status, with its body read whole. Raises
         `HttpRequestError` only when no response arrives. The handle's params go in the
-        `x-rivet-conn-params` header."""
+        `x-rivet-conn-params` header.
+
+        For a handle by key, an error answer that says the actor is not running yet or is gone
+        is not returned: the request is sent again until the key resolves to a running actor,
+        as the TypeScript client's `fetch` does."""
         client = self._client
-        settings, target = await client._target(self._query)
         sent = {**(headers or {}), **self._params_header()}
-        return await client._send(
-            method,
-            settings,
-            target.path + _route("request", path),
-            params=target.params,
-            headers=sent,
-            body=body.encode() if isinstance(body, str) else body,
-        )
+        content = body.encode() if isinstance(body, str) else body
+
+        async def send(last: bool) -> Response:
+            settings, target = await client._target(self._query)
+            response = await client._send(
+                method,
+                settings,
+                target.path + _route("request", path),
+                params=target.params,
+                headers=sent,
+                body=content,
+            )
+            if not last and not 200 <= response.status < 300:
+                error = _error_of(response, client._encoding)
+                if isinstance(error, RivetError) and _actor_may_be_back(error):
+                    raise error
+            return response
+
+        return await self._while_stale(send)
 
     async def websocket(self, path: str = "/", *, protocols: Sequence[str] = ()) -> ActorWebSocket:
         """Opens a plain WebSocket to the actor's `on_websocket`, which sees `path` with its
@@ -407,6 +516,12 @@ class ActorHandle(ActionAttributes):
         if self._params is None:
             return {}
         return {"x-rivet-conn-params": _json_text(self._params)}
+
+
+def _actor_may_be_back(error: RivetError, *, destroying: bool = True) -> bool:
+    """Whether a call by key that failed with `error` may reach a running actor if sent again:
+    the actor did not start in time, or it is not running yet or is gone."""
+    return is_scheduling_error(error) or is_stale_actor(error, destroying=destroying)
 
 
 def _route(route: str, path: str) -> str:

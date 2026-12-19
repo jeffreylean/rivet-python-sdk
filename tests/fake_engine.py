@@ -102,9 +102,33 @@ class FakeEngine:
         self.sockets: list[FakeSocket] = []
         self.raw_sockets: list[FakeRawSocket] = []
         self._ids = itertools.count(1)
+        self._refusals: dict[str, list[tuple[int, RivetError]]] = {}
+
+    def refuse_next(
+        self, route: str, error: RivetError, *, times: int = 1, status: int = 503
+    ) -> None:
+        """Answers the next `times` requests to `route` with `error` before they reach anything:
+        `metadata`, `actors` (a create), `fork`, `action`, `request`, or `connect`, whose socket
+        closes with the error as its reason and its `retry_after_ms` hint after `#`."""
+        self._refusals.setdefault(route, []).extend([(status, error)] * times)
+
+    def _refusal(self, route: str) -> tuple[int, RivetError] | None:
+        queue = self._refusals.get(route)
+        return queue.pop(0) if queue else None
+
+    def _refused(self, route: str) -> Response | None:
+        refusal = self._refusal(route)
+        if refusal is None:
+            return None
+        status, error = refusal
+        return _error(status, error.group, error.code, error.message, metadata=error.metadata)
 
     def sent(self, path: str) -> list[Request]:
         return [request for request in self.requests if request.path == path]
+
+    def sent_actions(self) -> list[Request]:
+        """The action requests the gateway received."""
+        return [request for request in self.requests if "/action/" in request.path]
 
     async def request(
         self, method: str, url: str, headers: Mapping[str, str], body: bytes | None = None
@@ -116,17 +140,22 @@ class FakeEngine:
             return _error(404, "guard", "no_route", f"no route for {method} {path}")
         path = path[len(self.base_path) :]
         if path == "/metadata" and method == "GET":
-            return _json(200, self.metadata)
+            return self._refused("metadata") or _json(200, self.metadata)
         if path == "/actors":
-            return self._actors(request)
+            refused = None if method == "GET" else self._refused("actors")
+            return refused or self._actors(request)
         route = re.fullmatch(r"/actors/([^/]+)/fork", path)
         if route and method == "POST":
-            return self._fork(request, unquote(route[1]))
+            return self._refused("fork") or self._fork(request, unquote(route[1]))
         route = re.fullmatch(r"/gateway/([^/]+)/action/([^/]+)", path)
         if route and method == "POST":
-            return self._action(request, unquote(route[1]), unquote(route[2]))
+            refused = self._refused("action")
+            return refused or self._action(request, unquote(route[1]), unquote(route[2]))
         route = re.fullmatch(r"/gateway/([^/]+)/request(/.*)?", path)
         if route:
+            refused = self._refused("request")
+            if refused is not None:
+                return refused
             actor = self._resolve(
                 request.query, unquote(route[1]), request.headers.get("x-rivet-namespace")
             )
@@ -166,6 +195,13 @@ class FakeEngine:
         actor = self._resolve(query, unquote(route[1]), dial.protocol("rivet_namespace"))
         socket = FakeSocket(self, actor, encoding == "cbor", params)
         self.sockets.append(socket)
+        refusal = self._refusal("connect")
+        if refusal is not None:
+            _, error = refusal
+            hint = (error.metadata or {}).get("retry_after_ms")
+            suffix = "ray" if hint is None else f"retry_after_ms={hint}"
+            socket.close_from_server(1011, f"{error.group}.{error.code}#{suffix}")
+            return socket
         if isinstance(actor, Response):
             socket.close_from_server(1011, "actor.not_found#ray")
             return socket
