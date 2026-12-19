@@ -5,6 +5,7 @@ import enum
 import random
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import TypeVar
 
 from ..errors import RivetError
@@ -157,16 +158,17 @@ class RetryBudget:
 
 class Tokens:
     def __init__(self, budget: RetryBudget) -> None:
-        self._budget = budget
-        self._tokens: float = budget.max_tokens
+        self._most = Fraction(budget.max_tokens)
+        self._per_call = Fraction(budget.percent) / 100
+        self._tokens = self._most
 
     def deposit(self) -> None:
-        self._tokens = min(self._budget.max_tokens, self._tokens + self._budget.percent / 100)
+        self._tokens = min(self._most, self._tokens + self._per_call)
 
     def withdraw(self) -> bool:
-        if self._tokens + 1e-9 < 1:
+        if self._tokens < 1:
             return False
-        self._tokens = max(0.0, self._tokens - 1)
+        self._tokens -= 1
         return True
 
 

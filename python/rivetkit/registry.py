@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
 import importlib.metadata
 import logging
@@ -124,7 +125,7 @@ class Registry:
         self._stopping = False
         """Set by `shutdown()`. It never goes back, because a registry serves once."""
         self._shutdown_signal: int | None = None
-        self._count_listeners: set[Callable[[int], object]] = set()
+        self._count_listeners: dict[object, Callable[[int], object]] = {}
         self._last_active_actor_count: int | None = None
         self._serving_loop: asyncio.AbstractEventLoop | None = None
 
@@ -259,20 +260,25 @@ class Registry:
         comes before `serve()` returns. Calls run on the event loop that serves, and one that
         raises is logged. A callback added while the registry serves gets the current count
         first. Returns a function that removes the callback."""
-        listener = functools.partial(callback)
-        self._count_listeners.add(listener)
+        registration = object()
+        self._count_listeners[registration] = callback
         loop, count = self._serving_loop, self._last_active_actor_count
         if loop is not None and count is not None:
-            loop.call_soon_threadsafe(self._call_count_listener, listener, count)
-        return functools.partial(self._count_listeners.discard, listener)
+            loop.call_soon_threadsafe(self._call_count_listener, registration, count)
+
+        def remove() -> None:
+            self._count_listeners.pop(registration, None)
+
+        return remove
 
     def _deliver_active_actor_count(self, count: int) -> None:
         self._last_active_actor_count = count
-        for listener in list(self._count_listeners):
-            self._call_count_listener(listener, count)
+        for registration in list(self._count_listeners):
+            self._call_count_listener(registration, count)
 
-    def _call_count_listener(self, listener: Callable[[int], object], count: int) -> None:
-        if listener not in self._count_listeners:
+    def _call_count_listener(self, registration: object, count: int) -> None:
+        listener = self._count_listeners.get(registration)
+        if listener is None:
             return
         try:
             listener(count)
@@ -356,10 +362,8 @@ def _end_with_signal(signum: int, *, at_once: bool) -> NoReturn:
     drops a signal the process does not handle, exits with that status instead: at once, or
     through `SystemExit`, which runs `atexit` hooks."""
     for stream in (sys.stdout, sys.stderr):
-        try:
+        with contextlib.suppress(OSError, ValueError):
             stream.flush()
-        except Exception:  # noqa: S110 - a closed or broken stream must not keep the process up
-            pass
     if os.getpid() == 1:
         if at_once:
             os._exit(128 + signum)

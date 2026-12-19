@@ -143,8 +143,6 @@ fn inspector_tab_entries(
 		.collect()
 }
 
-const RIVETKIT_VERSION: &str = "3.1.4";
-
 impl From<PyServeConfig> for ServeConfig {
 	fn from(config: PyServeConfig) -> Self {
 		ServeConfig {
@@ -164,7 +162,7 @@ impl From<PyServeConfig> for ServeConfig {
 				EngineSpawnMode::Never
 			},
 			engine_auto_download: config.engine_auto_download,
-			serverless_package_version: RIVETKIT_VERSION.to_owned(),
+			serverless_package_version: env!("RIVETKIT_CORE_VERSION").to_owned(),
 			serverless_validate_endpoint: true,
 			serverless_max_start_payload_bytes: 1_048_576,
 			serverless_cache_envoy: true,

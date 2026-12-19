@@ -23,6 +23,7 @@ from rivetkit.client import (
     _client,
 )
 from rivetkit.client._query import control_plane_key, gateway_key
+from rivetkit.client._retry import Tokens
 
 LOCAL = "http://127.0.0.1:6420"
 ENCODINGS = ["cbor", "json"]
@@ -796,6 +797,16 @@ def test_a_spent_retry_budget_raises_the_refusal_at_once(engine):
 
     run(engine, body, retry_budget=RetryBudget(percent=0, max_tokens=0))
     assert len(engine.sent_actions()) == 1
+
+
+def test_ten_calls_at_a_ten_percent_budget_earn_exactly_one_retry():
+    tokens = Tokens(RetryBudget(percent=10, max_tokens=1))
+    assert tokens.withdraw()
+    assert not tokens.withdraw()
+    for _ in range(10):
+        tokens.deposit()
+    assert tokens.withdraw()
+    assert not tokens.withdraw()
 
 
 def test_an_error_that_is_no_lifecycle_boundary_is_not_sent_again(engine):

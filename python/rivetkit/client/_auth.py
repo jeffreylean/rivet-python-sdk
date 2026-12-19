@@ -67,7 +67,7 @@ class TokenProvider:
             token = await token
         if not isinstance(token, str) or not token:
             raise TypeError(f"get_token must return a nonempty str, got {token!r}")
-        self._token, self._expires = token, _jwt_expiry(token)
+        self._token, self._expires = token, _unverified_jwt_expiry(token)
         return token
 
     def _done(self, pending: asyncio.Future[str]) -> None:
@@ -79,7 +79,7 @@ class TokenProvider:
             pending.exception()
 
 
-def _jwt_expiry(token: str) -> float | None:
+def _unverified_jwt_expiry(token: str) -> float | None:
     parts = token.split(".")
     if len(parts) < 2:
         return None
