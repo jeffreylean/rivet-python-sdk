@@ -1,6 +1,7 @@
 """Host for test_gateway_websocket.py: an actor that serves plain WebSockets and records the
 connection hooks they run."""
 
+import asyncio
 import json
 
 from rivetkit import Actor, Registry, UserError, action
@@ -33,6 +34,11 @@ class Echo(Actor):
         if request.path == "/close":
             await websocket.close(4000, "bye")
             return
+        if request.path == "/push":
+            # Sends without reading, until a send finds the socket closed.
+            while True:
+                await websocket.send("tick")
+                await asyncio.sleep(0.05)
         if request.path == "/info":
             # Sent before the first read.
             info = {

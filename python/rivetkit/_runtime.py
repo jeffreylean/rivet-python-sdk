@@ -16,7 +16,7 @@ from .abort import AbortSignal
 from .actor import Actor, ActorDefinition
 from .conn import Conn
 from .context import ActorContext, Invocation, _cancel_and_wait, invocation
-from .errors import RivetError, UserError, not_configured
+from .errors import RivetError, UserError, WebSocketClosed, not_configured
 from .fork import fork_start
 from .http import Request, Response
 from .schedule import fire_info
@@ -358,6 +358,9 @@ class _Server:
             event.done()
             try:
                 await _call(self.actor.on_websocket, socket)
+            except WebSocketClosed:
+                # A send after the client closed ends the handler, as the close ends it.
+                await socket.close()
             except Exception as exc:
                 self._log_failure(hook, exc)
                 if isinstance(exc, RivetError):

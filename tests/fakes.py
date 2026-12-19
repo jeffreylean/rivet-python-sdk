@@ -302,13 +302,15 @@ class FakeNativeWebSocket:
         assert self.first_close is not None
         return self.first_close
 
-    def send_text(self, text: str) -> None:
+    def send_text(self, text: str) -> tuple[int, str] | None:
         if self.first_close is None:
             self.sent.append(text)
+        return self.first_close
 
-    def send_binary(self, data: bytes) -> None:
+    def send_binary(self, data: bytes) -> tuple[int, str] | None:
         if self.first_close is None:
             self.sent.append(data)
+        return self.first_close
 
     async def close(self, code: int, reason: str) -> None:
         if self._record(code, reason):

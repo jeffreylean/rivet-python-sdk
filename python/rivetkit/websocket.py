@@ -81,6 +81,11 @@ class WebSocket(WebSocketBase):
     `request` is the request that opened it, with the path after `/websocket`. Messages wait
     for `recv`, so none is lost while the handler is busy. `conn.send` and `ctx.broadcast` do
     not reach this socket; use `send`.
+
+    The handler holds the actor awake from the moment `recv` returns, with a message or the
+    close, until it calls `recv` again or ends, as Rivet's TypeScript runtime holds it while an
+    async message listener runs. Shutdown waits for that work. A handler that only sends, such
+    as a push loop, holds nothing.
     """
 
     def __init__(
@@ -97,18 +102,25 @@ class WebSocket(WebSocketBase):
         self.restored = restored
         """True when the socket outlived the actor's sleep and `on_websocket` runs again."""
         self._busy = busy
-        self._region = busy()
+        self._region: _protocol.WorkRegion | None = None
+
+    async def send(self, data: str | bytes) -> None:
+        """Sends `data`: a text message for str, a binary one for bytes. Raises
+        `WebSocketClosed` once the socket closed, by either side."""
+        if self._closed is not None:
+            raise WebSocketClosed(*self._closed)
+        await super().send(data)
 
     async def _send(self, data: Message) -> None:
         if isinstance(data, str):
-            self._native.send_text(data)
+            closed = self._native.send_text(data)
         else:
-            self._native.send_binary(data)
+            closed = self._native.send_binary(data)
+        if closed is not None:
+            raise WebSocketClosed(*closed)
 
     async def _recv(self) -> Message | Close:
-        # The handler holds the actor awake while it works, but not while it waits here, so a
-        # socket that outlives sleep does not keep the actor awake.
-        self._region.release()
+        self._release()
         received = await self._native.recv()
         self._region = self._busy()
         return received
@@ -122,8 +134,10 @@ class WebSocket(WebSocketBase):
         await self._native.close(1000, reason)
 
     def _release(self) -> None:
-        """The handler ended: it holds the actor awake no longer."""
-        self._region.release()
+        """The handler waits or ended: it holds the actor awake no longer."""
+        if self._region is not None:
+            self._region.release()
+            self._region = None
 
     def __repr__(self) -> str:
         return f"WebSocket({self.request.url!r})"

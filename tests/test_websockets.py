@@ -166,7 +166,8 @@ def test_close_sends_its_code_once_and_ends_the_socket():
         async def on_websocket(self, websocket):
             await websocket.close(4000, "bye")
             await websocket.close(4001, "again")
-            await websocket.send("ignored")
+            with pytest.raises(WebSocketClosed):
+                await websocket.send("refused")
             seen.append((websocket.close_code, websocket.close_reason))
             with pytest.raises(WebSocketClosed) as raised:
                 await websocket.recv()
@@ -259,7 +260,7 @@ def test_a_disconnect_closes_the_socket_before_on_disconnect_runs(reason):
     assert sorted(seen) == [("closed", 1000, reason or ""), ("on_disconnect", event.conn.id)]
 
 
-def test_the_handler_holds_the_actor_awake_except_while_it_waits():
+def test_the_handler_holds_the_actor_awake_from_each_recv_until_the_next():
     start = FakeStart()
     held = []
 
@@ -271,23 +272,58 @@ def test_the_handler_holds_the_actor_awake_except_while_it_waits():
             held.append(busy())
             async for _ in websocket:
                 held.append(busy())
-            held.append("end")
+            held.append(busy())
 
     async def main():
         async with running(Worker, start=start):
             event = await open_socket(start)
-            await until(lambda: held == [1])
+            await until(lambda: held == [0])
             await asyncio.sleep(0.01)
             waiting = busy()
             event.socket.client_send("work")
-            await until(lambda: held == [1, 1])
+            await until(lambda: held == [0, 1])
             await event.client_close()
-            await until(lambda: held[-1] == "end")
+            await until(lambda: len(held) == 3)
         return waiting
 
     assert asyncio.run(main()) == 0
+    # The close also returned from `recv`, so it held the actor until the handler ended.
+    assert held == [0, 1, 1]
     assert busy() == 0
     assert {region.kind for region in start.ctx.regions} == {"websocket"}
+
+
+def test_a_push_loop_holds_nothing_and_ends_when_a_send_finds_the_socket_closed(caplog):
+    start = FakeStart()
+    held = []
+
+    ended = []
+
+    class Pusher(Actor):
+        async def on_websocket(self, websocket):
+            try:
+                while True:
+                    await websocket.send("tick")
+                    held.append(sum(region.releases == 0 for region in start.ctx.regions))
+                    await asyncio.sleep(0.001)
+            finally:
+                ended.append(True)
+
+    async def main():
+        async with running(Pusher, start=start):
+            event = await open_socket(start)
+            await until(lambda: len(held) >= 3)
+            await event.client_close(4001, "gone")
+            await until(lambda: ended)
+            await asyncio.sleep(0.01)
+        return event
+
+    with caplog.at_level(logging.ERROR, logger="rivetkit"):
+        event = asyncio.run(main())
+    assert set(held) == {0}
+    # The client closed first, so the actor sends no close of its own.
+    assert event.socket.closes == []
+    assert caplog.records == []
 
 
 def test_a_socket_of_a_connection_that_slept_is_restored():

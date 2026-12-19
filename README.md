@@ -520,19 +520,19 @@ A `WebSocket` has:
 | --- | --- |
 | `request` | The `Request` that opened the socket. `path` is the path after `/websocket`, and `signal` is `None`. |
 | `restored` | `True` when the socket stayed open through the actor's sleep and `on_websocket` runs again. See [Hibernating WebSockets](#hibernating-websockets). |
-| `await send(data)` | Sends a text message for a `str` and a binary one for `bytes`. Does nothing once the socket closed. |
+| `await send(data)` | Sends a text message for a `str` and a binary one for `bytes`. Raises `WebSocketClosed` once the socket closed, by either side. |
 | `await recv()` | The next message, `str` or `bytes`. Raises `WebSocketClosed`, with `code` and `reason`, once the socket closed. |
 | `async for message in websocket` | Reads messages until the socket closes, then ends. |
 | `await close(code=1000, reason="")` | Closes the socket. Later calls do nothing. |
 | `close_code`, `close_reason` | The first close, by either side, or `None` while the socket is open. |
 
-When `on_websocket` returns, the runtime closes the socket with code 1000 if it is still open. When it raises, the runtime logs the error and closes the socket with code 1011 and the reason `{group}.{code}`, `core.internal_error` for an exception that is not a `RivetError`. Without `on_websocket`, a socket closes at once with code 1011 and reason `actor.not_configured`.
+When `on_websocket` returns, the runtime closes the socket with code 1000 if it is still open. A `WebSocketClosed` it lets out of `send` or `recv` ends it the same way, without a log line. When it raises anything else, the runtime logs the error and closes the socket with code 1011 and the reason `{group}.{code}`, `core.internal_error` for an exception that is not a `RivetError`. Without `on_websocket`, a socket closes at once with code 1011 and reason `actor.not_configured`.
 
 The actor's close code and reason reach the client. The client's do not reach the actor with Rivet engine 3.1.4: when the client closes the socket, the actor reads code 1001 and reason `gateway disconnected`, whatever the client sent.
 
 Each socket is a connection of its own. The params come from the subprotocol `rivet_conn_params.{url-encoded JSON}`. The connection hooks run before `on_websocket`, and `self.ctx.conn` is set inside it. When the connection closes, the socket closes with code 1000: when the actor goes to sleep or is destroyed, or when `conn.disconnect()` is called. `conn.send` and `ctx.broadcast` do not reach a plain WebSocket. Send to it with `websocket.send`.
 
-The handler keeps the actor awake while it works, but not while it waits in `recv`. Messages wait for `recv`, so none is lost while the handler is busy.
+The handler holds the actor awake, and holds its shutdown, from the moment `recv` returns a message or the close until it calls `recv` again or returns. That matches Rivet's TypeScript runtime, which holds the actor while an async message listener runs. The handler holds nothing before its first `recv` and while it waits in `recv`, so a loop that only sends, such as a push loop, neither keeps the actor awake nor delays its shutdown. Its open connection still keeps the actor from going to sleep by itself, as any open connection does. Messages wait for `recv`, so none is lost while the handler is busy.
 
 ### Hibernating WebSockets
 
@@ -819,7 +819,7 @@ async with counter.stream("/events") as response:
         print(chunk.decode())
 ```
 
-Reading a streamed body raises `HttpRequestError` when the rest of it does not arrive. `stream` is sent again on the same conditions as `fetch`. An `ActorWebSocket` has `send`, `recv`, `async for`, `close`, `close_code` and `close_reason`, as an actor's `WebSocket` has, and `async with` closes it. `recv` raises `rivetkit.WebSocketClosed` with the actor's close code and reason.
+Reading a streamed body raises `HttpRequestError` when the rest of it does not arrive. `stream` is sent again on the same conditions as `fetch`. An `ActorWebSocket` has `send`, `recv`, `async for`, `close`, `close_code` and `close_reason`, as an actor's `WebSocket` has, and `async with` closes it. Its `send` does nothing once the socket closed. `recv` raises `rivetkit.WebSocketClosed` with the actor's close code and reason.
 
 `gateway_url()` returns a URL such as `http://127.0.0.1:6420/gateway/counter?rvt-namespace=default&rvt-method=getOrCreate&...&rvt-token=default`, or `http://127.0.0.1:6420/gateway/{actor_id}@{token}?rvt-namespace=default` for a handle by ID. Add `/request/{path}` or `/websocket/{path}` to the URL's path, before its query. The URL holds the token.
 

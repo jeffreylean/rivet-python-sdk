@@ -141,6 +141,14 @@ impl Closes {
 type CloseEventFuture = Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send>>;
 
 impl WebSocket {
+	fn send(&self, message: WsMessage) -> Option<CloseRecord> {
+		let first = self.0.closes.first();
+		if first.is_none() {
+			self.0.ws.send(message);
+		}
+		first
+	}
+
 	/// Takes over core's socket: from now on its messages and its close go to this socket's
 	/// channel. Core drops a message that arrives while no callback is set, so this runs
 	/// before the open is answered.
@@ -193,18 +201,15 @@ impl WebSocket {
 		})
 	}
 
-	/// Sends a text message. Does nothing once the socket closed.
-	fn send_text(&self, text: String) {
-		if self.0.closes.first().is_none() {
-			self.0.ws.send(WsMessage::Text(text));
-		}
+	/// Sends a text message. Once the socket closed, sends nothing and returns the first close.
+	fn send_text(&self, text: String) -> Option<CloseRecord> {
+		self.send(WsMessage::Text(text))
 	}
 
-	/// Sends a binary message. Does nothing once the socket closed.
-	fn send_binary(&self, data: &[u8]) {
-		if self.0.closes.first().is_none() {
-			self.0.ws.send(WsMessage::Binary(data.to_vec()));
-		}
+	/// Sends a binary message. Once the socket closed, sends nothing and returns the first
+	/// close.
+	fn send_binary(&self, data: &[u8]) -> Option<CloseRecord> {
+		self.send(WsMessage::Binary(data.to_vec()))
 	}
 
 	/// Closes the socket with `code` and `reason`, and ends `recv` even when no close comes

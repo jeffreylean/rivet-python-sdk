@@ -107,8 +107,9 @@ def received_error(
 
 
 class WebSocketClosed(Exception):
-    """`recv()` on a WebSocket that closed, in an actor or in the client. `code` and `reason`
-    are the first close, by either side; 1006 means it ended without a close frame."""
+    """`recv()` on a WebSocket that closed, in an actor or in the client, and `send()` on an
+    actor's WebSocket that closed. `code` and `reason` are the first close, by either side; 1006
+    means it ended without a close frame."""
 
     def __init__(self, code: int, reason: str) -> None:
         super().__init__(f"WebSocket closed (code: {code}, reason: {reason!r})")

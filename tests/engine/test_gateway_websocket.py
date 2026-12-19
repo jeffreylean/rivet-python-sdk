@@ -1,8 +1,10 @@
 """Plain WebSockets through the gateway to `on_websocket`."""
 
 import json
+import time
 
 from connection import RawSocket
+from websockets.exceptions import ConnectionClosed
 from gateway import call, eventually
 
 HOST_SCRIPT = "websocket_host.py"
@@ -107,3 +109,19 @@ def test_disconnecting_the_connection_from_an_action_closes_the_socket(host, key
         assert call("echo", "kick", key, conn) == (200, {"output": None})
         assert socket.closed()[0] == 1000
     assert eventually(lambda: conn in rows(key, "on_disconnect"))
+
+
+def test_a_push_loop_does_not_hold_the_actor_sleep(host, key):
+    with RawSocket("echo", key, "/push") as socket:
+        assert socket.recv() == "tick"
+        assert call("echo", "request_sleep", key) == (200, {"output": None})
+        slept = time.monotonic()
+        try:
+            while True:
+                socket.recv()
+        except ConnectionClosed:
+            pass
+    # The next call waits for the actor to stop and start again. A loop that held the actor
+    # would hold its stop until the 15 second grace period ran out.
+    hooks(key)
+    assert time.monotonic() - slept < 8

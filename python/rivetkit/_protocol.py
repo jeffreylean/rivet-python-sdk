@@ -448,11 +448,12 @@ class WebSocket(Protocol):
         either side, again on every later call."""
         ...
 
-    def send_text(self, text: str) -> None:
-        """Does nothing once the socket closed, as does `send_binary`."""
+    def send_text(self, text: str) -> tuple[int, str] | None:
+        """Sends `text`. Once the socket closed, sends nothing and returns the first close, as
+        does `send_binary`."""
         ...
 
-    def send_binary(self, data: bytes) -> None: ...
+    def send_binary(self, data: bytes) -> tuple[int, str] | None: ...
     def close(self, code: int, reason: str) -> Awaitable[None]:
         """Closes the socket and ends `recv`, even when no close comes back. Does nothing once
         the socket closed."""
