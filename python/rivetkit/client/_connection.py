@@ -8,7 +8,8 @@ or that found the actor of a key not running yet, whose actions wait for the nex
 
 The connection stops for good when the actor is destroyed, when Rivet refuses the credentials,
 and when an attempt fails with an error that a retry would meet again, such as a refusal from
-`on_before_connect` or an actor ID that does not exist.
+`on_before_connect` or an actor ID that does not exist. A token from the client's token function
+that Rivet refuses as invalid or expired is renewed, and the connection tries once more with it.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from .. import _codec
 from ..errors import (
     ActorClientError,
     ActorConnDisposed,
@@ -30,6 +32,7 @@ from ..errors import (
     RivetError,
     received_error,
 )
+from ._auth import is_invalid_token
 from ._encoding import ActionResponse, ErrorMessage, Event, Init, Message
 from ._query import ActorQuery, GetForId, GetForKey
 from ._retry import backoff, boundary, is_stale_actor, retry_after
@@ -48,7 +51,6 @@ _RETRY_FIRST = 0.25
 _RETRY_MAX = 30.0
 _CLOSE_REASON = re.compile(r"([\w-]+)\.([\w-]+)(?:#(.*))?", re.DOTALL)
 _RETRY_HINT = re.compile(r"retry_after_ms=(\d+)")
-_INVALID_TOKEN = ("invalid_token", "token_expired")
 _REOPENING_CLIENT_ERRORS = {
     "connection_open_timeout",
     "connection_open_interrupted",
@@ -57,6 +59,30 @@ _REOPENING_CLIENT_ERRORS = {
 """The client's own errors after which an attempt is made again."""
 
 Unsubscribe = Callable[[], None]
+Params = Any
+"""Connection params: a value, or a function, plain or coroutine, that returns the value for
+each connection attempt and each call."""
+
+
+async def resolve_params(params: Params) -> Any:
+    """The value of `params`: itself, or what its function returns. A function that raises, or
+    returns something outside the value model, raises `RivetError` `client.get_params_failed`."""
+    if not callable(params):
+        return params
+    try:
+        value = params()
+        if inspect.isawaitable(value):
+            value = await value
+        if value is not None:
+            _codec.check(value)
+    except Exception as error:
+        raise RivetError(
+            "client",
+            "get_params_failed",
+            f"Failed to resolve connection params: {error}",
+            metadata={"error": str(error)},
+        ) from error
+    return value
 
 
 class ConnectionStatus(enum.Enum):
@@ -119,10 +145,12 @@ class ActorConnection(ActionAttributes):
     `conn.increment(5)` is `conn.action("increment", 5)`. Leaving `async with` closes it.
     """
 
-    def __init__(self, client: Client, query: ActorQuery, params: Any) -> None:
+    def __init__(self, client: Client, query: ActorQuery, params: Params) -> None:
         self._client = client
         self._query = query
         self._params = params
+        self._auth_retry = True
+        """Whether a token Rivet refuses may still be renewed and tried. Each open resets it."""
         self._encoding = client._encoding
         self._state: _State = _Opening()
         self._changed = asyncio.Event()
@@ -318,7 +346,9 @@ class ActorConnection(ActionAttributes):
         error that ended it."""
         self._enter(_Opening())
         try:
-            socket = await self._dial()
+            socket, token = await self._client._open_socket(
+                self._query, "/connect", self._params, encoding=self._encoding.name
+            )
         except HttpRequestError as error:
             interrupted = RivetError("client", "connection_open_interrupted", str(error))
             interrupted.__cause__ = error
@@ -339,29 +369,34 @@ class ActorConnection(ActionAttributes):
                     "connection_open_timeout",
                     f"Connection did not open within {_CONNECT_TIMEOUT:g} s",
                 )
-            if not isinstance(ended, Init):
-                return False, ended
-            closing = (1000, "")
-            self._open(ended)
-            return True, await self._serve(socket)
+            opened = isinstance(ended, Init)
+            if isinstance(ended, Init):
+                closing = (1000, "")
+                self._open(ended)
+                ended = await self._serve(socket)
+            if not isinstance(ended, Closed):
+                return opened, ended
+            closed_error = _closed_error(ended, opened=opened)
+            if (
+                isinstance(closed_error, RivetError)
+                and is_invalid_token(closed_error.group, closed_error.code)
+                and not await self._client._renew_after(ended, token)
+            ):
+                self._auth_retry = False
+            return opened, closed_error
         finally:
             await socket.close(*closing)
             self._socket = None
             if not isinstance(self._state, _Closed):
                 self._enter(_Waiting())
 
-    async def _dial(self) -> Socket:
-        return await self._client._open_socket(
-            self._query, "/connect", self._params, encoding=self._encoding.name
-        )
-
-    async def _handshake(self, socket: Socket) -> Init | Exception:
-        """Reads until the actor's `Init`. Returns it, or the error that ended the attempt
-        before it: an `Error` message for the connection, or the socket's close."""
+    async def _handshake(self, socket: Socket) -> Init | Exception | Closed:
+        """Reads until the actor's `Init`. Returns it, or what ended the attempt before it: an
+        `Error` message for the connection, or the socket's close."""
         while True:
             frame = await socket.recv()
             if isinstance(frame, Closed):
-                return _closed_error(frame, opened=False)
+                return frame
             message = self._read(frame)
             if isinstance(message, Init):
                 return message
@@ -370,14 +405,14 @@ class ActorConnection(ActionAttributes):
             if message is not None:
                 self._receive(message)
 
-    async def _serve(self, socket: Socket) -> Exception:
-        """Serves an open socket until it closes, and returns the error its close means."""
+    async def _serve(self, socket: Socket) -> Closed:
+        """Serves an open socket until it closes, and returns its close."""
         writer = asyncio.get_running_loop().create_task(self._write(socket))
         try:
             while True:
                 frame = await socket.recv()
                 if isinstance(frame, Closed):
-                    return _closed_error(frame, opened=True)
+                    return frame
                 message = self._read(frame)
                 if message is not None:
                     self._receive(message)
@@ -394,6 +429,7 @@ class ActorConnection(ActionAttributes):
 
     def _open(self, init: Init) -> None:
         self._actor_id, self._connection_id = init.actor_id, init.connection_id
+        self._auth_retry = True
         # The actor forgot this connection's subscriptions with the last socket. They go before
         # the actions queued meanwhile, and before the open callbacks run, so a subscription a
         # callback makes goes out once.
@@ -460,10 +496,17 @@ class ActorConnection(ActionAttributes):
     def _ends(self, error: Exception, opened: bool) -> bool:
         """Whether every later attempt would fail the same way, or would make a destroyed actor
         again. After an open connection drops, only those errors stop it; a failed attempt
-        stops unless it may succeed when made again."""
-        if isinstance(error, RivetError) and (
-            (error.group, error.code) == ("actor", "destroyed")
-            or (error.group == "auth" and error.code in ("forbidden", *_INVALID_TOKEN))
+        stops unless it may succeed when made again. A refused token stops it once no renewed
+        token is left to try; a failed attempt tries its renewed token once."""
+        if isinstance(error, RivetError) and is_invalid_token(error.group, error.code):
+            if not self._auth_retry:
+                return True
+            if not opened:
+                self._auth_retry = False
+            return False
+        if isinstance(error, RivetError) and (error.group, error.code) in (
+            ("actor", "destroyed"),
+            ("auth", "forbidden"),
         ):
             return True
         if opened:

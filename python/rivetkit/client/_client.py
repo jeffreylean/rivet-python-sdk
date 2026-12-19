@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Literal, TypeVar
 from urllib.parse import quote
@@ -13,7 +14,17 @@ from .. import _codec
 from ..errors import ActorClientError, HttpRequestError, RivetError
 from ..http import Response
 from . import _settings
-from ._connection import ActorConnection
+from ._auth import (
+    ActorResource,
+    GetToken,
+    IssuedToken,
+    Operation,
+    TokenGrant,
+    TokenProvider,
+    actor_grants,
+    is_invalid_token,
+)
+from ._connection import ActorConnection, Params, resolve_params
 from ._encoding import ENCODINGS, JSON, Encoding
 from ._query import (
     ActorQuery,
@@ -37,7 +48,7 @@ from ._retry import (
 )
 from ._settings import Settings
 from ._sugar import ActionAttributes
-from ._transport import NetworkTransport, Socket, Transport
+from ._transport import Closed, NetworkTransport, Socket, Transport
 from ._websocket import ActorWebSocket
 
 _T = TypeVar("_T")
@@ -62,6 +73,12 @@ class Client:
     `RIVET_POOL`, then `default`. Raises `ValueError` for an invalid endpoint, or for a
     namespace or token given both in the endpoint and separately.
 
+    `token` may also be a function, plain or coroutine, that the client calls with keyword
+    `force_refresh` for a token when it needs one. The client keeps the token until 5 s before
+    the `exp` of a JWT, and asks again, with `force_refresh=True`, when Rivet refuses it as
+    invalid or expired. A request that only reads is then sent again with the new token; one
+    that may have changed something raises the refusal, and the next call gets the new token.
+
     `headers` go with every request. `encoding` is the wire encoding, `"cbor"` or `"json"`.
     Unless `disable_metadata_lookup` is set, the first request asks the engine's `/metadata`
     for the endpoint, namespace and token clients should use, and asks again until the engine
@@ -74,7 +91,7 @@ class Client:
         self,
         endpoint: str,
         *,
-        token: str | None = None,
+        token: str | GetToken | None = None,
         namespace: str | None = None,
         pool_name: str | None = None,
         headers: Mapping[str, str] | None = None,
@@ -86,7 +103,9 @@ class Client:
         if encoding not in ENCODINGS:
             raise ValueError(f"encoding must be one of {sorted(ENCODINGS)}, got {encoding!r}")
         self._encoding: Encoding = ENCODINGS[encoding]
-        self._base = _settings.resolve(endpoint, token, namespace, pool_name)
+        self._token_provider = TokenProvider(token) if callable(token) else None
+        static_token = None if callable(token) else token
+        self._base = _settings.resolve(endpoint, static_token, namespace, pool_name)
         self._resolved: Settings | None = self._base if disable_metadata_lookup else None
         self._lookup = asyncio.Lock()
         self._headers = dict(headers or {})
@@ -110,7 +129,7 @@ class Client:
         await asyncio.gather(*(conn.close() for conn in list(self._connections)))
         await self._transport.close()
 
-    def get(self, name: str, key: str | Sequence[str], *, params: Any = None) -> ActorHandle:
+    def get(self, name: str, key: str | Sequence[str], *, params: Params = None) -> ActorHandle:
         """The existing actor `name` with `key`. Calls fail when it does not exist."""
         return ActorHandle(self, GetForKey(name, actor_key(key)), params)
 
@@ -119,7 +138,7 @@ class Client:
         name: str,
         key: str | Sequence[str],
         *,
-        params: Any = None,
+        params: Params = None,
         create_with_input: Any = None,
         create_in_region: str | None = None,
         pool_name: str | None = None,
@@ -133,7 +152,7 @@ class Client:
         )
         return ActorHandle(self, query, params)
 
-    def get_for_id(self, name: str, actor_id: str, *, params: Any = None) -> ActorHandle:
+    def get_for_id(self, name: str, actor_id: str, *, params: Params = None) -> ActorHandle:
         """The actor `name` with ID `actor_id`."""
         return ActorHandle(self, GetForId(name, actor_id), params)
 
@@ -142,7 +161,7 @@ class Client:
         name: str,
         key: str | Sequence[str],
         *,
-        params: Any = None,
+        params: Params = None,
         input: Any = None,
         region: str | None = None,
         pool_name: str | None = None,
@@ -163,7 +182,7 @@ class Client:
         *,
         key: str | Sequence[str] | None = None,
         input: Any = None,
-        params: Any = None,
+        params: Params = None,
     ) -> ActorHandle:
         """Forks actor `name` with ID `actor_id` into a new actor and returns a handle to it by
         ID. The new actor starts with the source's SQLite database and runs `on_fork` with
@@ -180,6 +199,31 @@ class Client:
 
         forked = await retrying(send, self._tokens, retryable=is_fork_refusal)
         return ActorHandle(self, GetForId(name, forked), params)
+
+    async def issue_token(
+        self,
+        grants: Sequence[TokenGrant],
+        *,
+        subject: str | None = None,
+        expires_in: int | None = None,
+    ) -> IssuedToken:
+        """Has Rivet issue a token of the client's namespace that carries `grants`. `subject`
+        names whom it is for, for correlation only, and `expires_in` is its lifetime in seconds,
+        or None for the engine's default. The client's own token must be one that may issue
+        tokens, such as the admin token, so call this on a backend."""
+        settings = await self._settings()
+        request: dict[str, Any] = {
+            "namespace": settings.namespace,
+            "grants": [grant.to_json() for grant in grants],
+        }
+        if subject is not None:
+            request["subject"] = subject
+        if expires_in is not None:
+            request["duration"] = expires_in
+        response = await self._request(
+            "POST", settings, "/auth/tokens", JSON, body=JSON.dumps(request)
+        )
+        return _parse(lambda body: IssuedToken.from_json(JSON.loads(body)), response)
 
     async def _settings(self) -> Settings:
         """The settings requests go with. The first call asks `/metadata`, as often as it takes:
@@ -216,16 +260,60 @@ class Client:
         params: Any = (),
         headers: Mapping[str, str] | None = None,
         body: bytes | None = None,
+        resend: bool | None = None,
     ) -> Response:
         """Sends a request with the client's headers and credentials and returns the response,
-        whatever its status."""
+        whatever its status.
+
+        When Rivet refuses a token from the client's token function as invalid or expired, the
+        client gets a new one. With `resend`, which defaults to whether the method only reads,
+        the request goes again with it; otherwise the refusal is returned, because the request
+        may have done something."""
         if self._closed:
             raise ActorClientError("the client is closed")
-        sent = {**self._headers, **(headers or {})}
-        if settings.token is not None:
-            sent["x-rivet-token"] = settings.token
-        sent["x-rivet-namespace"] = settings.namespace
-        return await self._transport.request(method, settings.url(path, params), sent, body)
+        url = settings.url(path, params)
+
+        async def send(token: str | None) -> Response:
+            sent = {**self._headers, **(headers or {})}
+            if token is not None:
+                sent["x-rivet-token"] = token
+            sent["x-rivet-namespace"] = settings.namespace
+            return await self._transport.request(method, url, sent, body)
+
+        token = await self._credential(settings)
+        response = await send(token)
+        if self._token_provider is None or token is None or not _refuses_token(response):
+            return response
+        renewed = await self._token_provider.refresh_if_current(token)
+        if resend if resend is not None else method in ("GET", "HEAD"):
+            return await send(renewed)
+        return response
+
+    async def _credential(self, settings: Settings) -> str | None:
+        """The token a request carries: the token function's when there is one."""
+        if self._token_provider is not None:
+            return await self._token_provider.current()
+        return settings.token
+
+    async def _renew_after(self, closed: Closed, token: str | None) -> bool:
+        """Gets a new token when Rivet closed a socket that carried `token` with 1008 because the
+        token is invalid or expired. Returns whether it got one."""
+        provider = self._token_provider
+        refused = _GROUP_CODE.match(closed.reason)
+        if (
+            provider is None
+            or token is None
+            or closed.code != 1008
+            or refused is None
+            or not is_invalid_token(*refused.groups())
+        ):
+            return False
+        try:
+            await provider.refresh_if_current(token)
+        except Exception:
+            log.warning("failed to renew the token", exc_info=True)
+            return False
+        return True
 
     async def _request(
         self,
@@ -315,26 +403,29 @@ class Client:
         self,
         query: ActorQuery,
         path: str,
-        params: Any,
+        params: Params,
         *,
         encoding: str | None = None,
         protocols: Sequence[str] = (),
-    ) -> Socket:
-        """Opens a WebSocket to `path` on the actor `query` names. Its subprotocols are `rivet`,
-        the encoding, the token, the connection `params` unless None, then `protocols`."""
+    ) -> tuple[Socket, str | None]:
+        """Opens a WebSocket to `path` on the actor `query` names, and returns it with the token
+        it carried. Its subprotocols are `rivet`, the encoding, the token, the connection
+        `params` unless None, then `protocols`."""
         if self._closed:
             raise ActorClientError("the client is closed")
+        params = await resolve_params(params)
         settings, target = await self._target(query)
+        token = await self._credential(settings)
         url = "ws" + settings.url(target.path + path, target.params).removeprefix("http")
         sent = ["rivet"]
         if encoding is not None:
             sent.append(f"rivet_encoding.{encoding}")
-        if settings.token is not None:
-            sent.append(f"rivet_token.{settings.token}")
+        if token is not None:
+            sent.append(f"rivet_token.{token}")
         if params is not None:
             sent.append(f"rivet_conn_params.{quote(_json_text(params), safe='')}")
         sent.extend(protocols)
-        return await self._transport.connect(url, sent, self._headers)
+        return await self._transport.connect(url, sent, self._headers), token
 
 
 class ActorHandle(ActionAttributes):
@@ -343,8 +434,8 @@ class ActorHandle(ActionAttributes):
     `handle.increment(5)` is `handle.action("increment", 5)`.
     """
 
-    def __init__(self, client: Client, query: ActorQuery, params: Any) -> None:
-        if params is not None:
+    def __init__(self, client: Client, query: ActorQuery, params: Params) -> None:
+        if params is not None and not callable(params):
             _codec.check(params)
         self._client = client
         self._query = query
@@ -366,7 +457,7 @@ class ActorHandle(ActionAttributes):
 
         async def send(last: bool) -> Any:
             settings, target = await client._target(self._query)
-            headers = {"x-rivet-encoding": encoding.name, **self._params_header()}
+            headers = {"x-rivet-encoding": encoding.name, **await self._params_header()}
             response = await client._request(
                 "POST",
                 settings,
@@ -455,7 +546,6 @@ class ActorHandle(ActionAttributes):
         is not returned: the request is sent again until the key resolves to a running actor,
         as the TypeScript client's `fetch` does."""
         client = self._client
-        sent = {**(headers or {}), **self._params_header()}
         content = body.encode() if isinstance(body, str) else body
 
         async def send(last: bool) -> Response:
@@ -465,8 +555,10 @@ class ActorHandle(ActionAttributes):
                 settings,
                 target.path + _route("request", path),
                 params=target.params,
-                headers=sent,
+                headers={**(headers or {}), **await self._params_header()},
                 body=content,
+                # A request by key may create the actor, so it never goes twice.
+                resend=method in ("GET", "HEAD") and not isinstance(self._query, GetOrCreateForKey),
             )
             if not last and not 200 <= response.status < 300:
                 error = _error_of(response, client._encoding)
@@ -479,11 +571,15 @@ class ActorHandle(ActionAttributes):
     async def websocket(self, path: str = "/", *, protocols: Sequence[str] = ()) -> ActorWebSocket:
         """Opens a plain WebSocket to the actor's `on_websocket`, which sees `path` with its
         query. `protocols` go after Rivet's subprotocols, which carry the token and the
-        handle's params. Raises `HttpRequestError` when it does not open."""
-        socket = await self._client._open_socket(
+        handle's params. Raises `HttpRequestError` when it does not open.
+
+        When Rivet closes it because the token from the client's token function is invalid
+        or expired, the client gets a new token for the next call."""
+        client = self._client
+        socket, token = await client._open_socket(
             self._query, _route("websocket", path), self._params, protocols=protocols
         )
-        return ActorWebSocket(socket)
+        return ActorWebSocket(socket, lambda closed: client._renew_after(closed, token))
 
     async def gateway_url(self) -> str:
         """The actor's URL on the gateway, with its routing and the token, as the TypeScript
@@ -491,37 +587,73 @@ class ActorHandle(ActionAttributes):
         URL's path, before its query, to reach `on_request` or `on_websocket`. The URL holds the
         token, so keep it from anyone who should not have it."""
         settings, target = await self._client._target(self._query)
-        token = settings.token
+        token = await self._client._credential(settings)
         if isinstance(self._query, GetForId):
             at = "" if token is None else "@" + quote(token, safe="")
             return settings.url(target.path + at, target.params)
         params = [*target.params, *([] if token is None else [("rvt-token", token)])]
         return settings.url(target.path, params)
 
-    def connect(self) -> ActorConnection:
+    def connect(self, *, params: Params = None) -> ActorConnection:
         """Opens a connection to the actor in the background and returns it at once. Must be
-        called inside a running event loop."""
+        called inside a running event loop. `params`, unless None, replaces the handle's
+        params for this connection."""
         client = self._client
         if client._closed:
             raise ActorClientError("the client is closed")
-        conn = ActorConnection(client, self._query, self._params)
+        if params is not None and not callable(params):
+            _codec.check(params)
+        conn = ActorConnection(client, self._query, self._params if params is None else params)
         client._connections.add(conn)
         return conn
+
+    async def issue_token(
+        self,
+        *,
+        permissions: Mapping[ActorResource, Sequence[Operation]] | None = None,
+        subject: str | None = None,
+        expires_in: int | None = None,
+    ) -> IssuedToken:
+        """Has Rivet issue a token scoped to this actor: for each resource of `permissions`,
+        such as `{"actor_gateway": ["read", "update"]}`, its operations on this actor only.
+        None grants reading through the gateway only. A `get_or_create` handle creates the
+        actor if it does not exist. See `Client.issue_token`."""
+        actor_id = await self.resolve()
+        return await self._client.issue_token(
+            actor_grants(actor_id, permissions), subject=subject, expires_in=expires_in
+        )
 
     def __repr__(self) -> str:
         return f"ActorHandle({self._query!r})"
 
-    def _params_header(self) -> dict[str, str]:
+    async def _params_header(self) -> dict[str, str]:
         """The handle's params as a plain request carries them, if it has any."""
-        if self._params is None:
+        params = await resolve_params(self._params)
+        if params is None:
             return {}
-        return {"x-rivet-conn-params": _json_text(self._params)}
+        return {"x-rivet-conn-params": _json_text(params)}
 
 
 def _actor_may_be_back(error: RivetError, *, destroying: bool = True) -> bool:
     """Whether a call by key that failed with `error` may reach a running actor if sent again:
     the actor did not start in time, or it is not running yet or is gone."""
     return is_scheduling_error(error) or is_stale_actor(error, destroying=destroying)
+
+
+_GROUP_CODE = re.compile(r"([\w-]+)\.([\w-]+)")
+
+
+def _refuses_token(response: Response) -> bool:
+    """Whether Rivet answered 401 because the token is invalid or expired. The gateway names
+    the error in `x-rivet-error`; the control plane in its JSON body."""
+    if response.status != 401:
+        return False
+    named = response.headers.get("x-rivet-error")
+    if named is not None:
+        refused = _GROUP_CODE.fullmatch(named)
+        return refused is not None and is_invalid_token(*refused.groups())
+    error = _error_of(response, JSON)
+    return isinstance(error, RivetError) and is_invalid_token(error.group, error.code)
 
 
 def _route(route: str, path: str) -> str:

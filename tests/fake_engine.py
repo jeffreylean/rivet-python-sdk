@@ -100,6 +100,12 @@ class FakeEngine:
         """Fail every WebSocket open."""
         self.hold_init = False
         """Leave each connection that opens without its `Init` until `release_init()`."""
+        self.accepted_tokens: set[str] | None = None
+        """When set, refuse every other token with `auth.invalid_token`, as the engine refuses
+        an expired JWT: 401 with `x-rivet-error` from the gateway, 401 from the control plane,
+        and a close with 1008 for a WebSocket."""
+        self.issued: list[Any] = []
+        """The JSON of each `POST /auth/tokens`."""
         self.held: list[FakeSocket] = []
         self.dials: list[Dial] = []
         self.sockets: list[FakeSocket] = []
@@ -142,6 +148,15 @@ class FakeEngine:
         if not path.startswith(self.base_path):
             return _error(404, "guard", "no_route", f"no route for {method} {path}")
         path = path[len(self.base_path) :]
+        if not self._accepts(request.headers.get("x-rivet-token")):
+            response = _error(401, "auth", "invalid_token", "The token is invalid.")
+            if path.startswith("/gateway/"):
+                response.headers = Headers(
+                    {**response.headers, "x-rivet-error": "auth.invalid_token"}
+                )
+            return response
+        if path == "/auth/tokens" and method == "POST":
+            return self._issue(request)
         if path == "/metadata" and method == "GET":
             return self._refused("metadata") or _json(200, self.metadata)
         if path == "/actors":
@@ -185,6 +200,9 @@ class FakeEngine:
         if route:
             raw = FakeRawSocket(dial)
             self.raw_sockets.append(raw)
+            if not self._accepts(dial.protocol("rivet_token")):
+                raw.close_from_server(1008, "auth.invalid_token#ray")
+                return raw
             raw.actor = self._resolve(query, unquote(route[1]), dial.protocol("rivet_namespace"))
             if isinstance(raw.actor, Response):
                 raw.close_from_server(1011, "actor.not_found#ray")
@@ -198,6 +216,9 @@ class FakeEngine:
         actor = self._resolve(query, unquote(route[1]), dial.protocol("rivet_namespace"))
         socket = FakeSocket(self, actor, encoding == "cbor", params)
         self.sockets.append(socket)
+        if not self._accepts(dial.protocol("rivet_token")):
+            socket.close_from_server(1008, "auth.invalid_token#ray")
+            return socket
         refusal = self._refusal("connect")
         if refusal is not None:
             _, error = refusal
@@ -221,6 +242,21 @@ class FakeEngine:
         else:
             socket.push_init()
         return socket
+
+    def _accepts(self, token: str | None) -> bool:
+        return self.accepted_tokens is None or token in self.accepted_tokens
+
+    def _issue(self, request: Request) -> Response:
+        body = json.loads(request.body or b"")
+        # The engine denies unknown fields.
+        assert set(body) <= {"namespace", "duration", "subject", "grants"}, body
+        for grant in body["grants"]:
+            assert set(grant) == {"resource", "target", "operations"}, grant
+            assert grant["target"] == "any" or set(grant["target"]) == {"id"}, grant
+        self.issued.append(body)
+        return _json(
+            200, {"token": f"issued{len(self.issued)}", "issued_ts": 1000, "expires_ts": 61000}
+        )
 
     def release_init(self) -> None:
         """Sends the `Init` of every held connection that is still open."""

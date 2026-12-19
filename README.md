@@ -758,7 +758,7 @@ async with Client("http://127.0.0.1:6420") as client:
 | Argument | Description |
 | --- | --- |
 | `endpoint` | The engine URL. It can carry the namespace and token as `https://namespace:token@host`. |
-| `token` | The token. Without one, `RIVET_TOKEN`, then `default` for an engine on this machine. |
+| `token` | The token, or a function that returns one. Without one, `RIVET_TOKEN`, then `default` for an engine on this machine. See [Tokens](#tokens). |
 | `namespace` | The namespace. Without one, `RIVET_NAMESPACE`, then `default`. |
 | `pool_name` | The pool that new actors run in. Without one, `RIVET_POOL`, then `default`. |
 | `headers` | Headers sent with every request. |
@@ -777,10 +777,11 @@ A handle names one actor. Getting a handle sends no request; each call on it is 
 | `await client.fork(name, actor_id, *, key=None, input=None, params=None)` | Forks the actor with this ID into a new actor and returns a handle to it by ID. See [Forking](#forking). |
 | `await handle.action(name, *args)` | Calls an action and returns its output. `await handle.increment(5)` is the same as `await handle.action("increment", 5)`. |
 | `await handle.resolve()` | The actor ID. A `get_or_create` handle creates the actor when there is none. |
-| `handle.connect()` | Opens a connection. Call it inside a running event loop. |
+| `handle.connect(*, params=None)` | Opens a connection. Call it inside a running event loop. `params`, unless `None`, replace the handle's params for this connection. |
 | `await handle.fetch(path="/", *, method="GET", headers=None, body=None)` | Sends a plain HTTP request to `on_request` and returns the `Response`, whatever its status. A query in `path` reaches the actor. |
 | `await handle.websocket(path="/", *, protocols=())` | Opens a plain WebSocket to `on_websocket` and returns an `ActorWebSocket`. `protocols` go after Rivet's own subprotocols. |
 | `await handle.gateway_url()` | The actor's URL on the gateway, with its routing and the token, for other HTTP and WebSocket clients. |
+| `await handle.issue_token(*, permissions=None, subject=None, expires_in=None)` | Has Rivet issue a token scoped to this actor. See [Tokens](#tokens). |
 
 A call that never reached a running actor is sent again, as the TypeScript client sends it:
 
@@ -790,7 +791,21 @@ A call that never reached a running actor is sent again, as the TypeScript clien
 
 The retry budget bounds all of them. When it is spent, the refusal is raised.
 
-`params` reach `on_before_connect` and `conn.params`. `fetch` sends them in the `x-rivet-conn-params` header, and `websocket` in a subprotocol.
+`params` reach `on_before_connect` and `conn.params`. An action and `fetch` send them in the `x-rivet-conn-params` header, and `websocket` and a connection in a subprotocol. `params` can also be a function, plain or coroutine, that returns them. It is called for each call, and for each attempt of a connection to open, so it can hand out a fresh session each time. When it raises, the call raises `RivetError` with code `client.get_params_failed`, and a connection reports that error and tries again.
+
+#### Tokens
+
+`token` can be a function, plain or coroutine, that takes the keyword argument `force_refresh` and returns a token. The client calls it when it first needs a token. It calls it again when the token is a JWT with less than 5 s left before its `exp`, and with `force_refresh=True` when Rivet refuses the token with `auth.invalid_token` or `auth.token_expired`. Concurrent calls share one call of the function. After such a refusal:
+
+- A request that only reads, a `GET` or `HEAD`, is sent again with the new token. A `fetch` on a `get_or_create` handle is not, because it may create the actor.
+- Any other request raises the refusal, because it may have done something. The next call carries the new token.
+- A connection tries once more with the new token, then stops. A plain WebSocket closes, and the next call carries the new token.
+
+A token given as a string is never renewed. With a function, the `clientToken` of the `/metadata` answer is ignored.
+
+`await client.issue_token(grants, *, subject=None, expires_in=None)` has Rivet issue a token of the client's namespace and returns an `IssuedToken` with `token`, `issued_at` and `expires_at`. Each `TokenGrant(resource, operations, target=None)` allows `operations`, such as `"read"`, on `resource`, such as `"actor_gateway"`, for the resource with ID `target`, or for all of them. `subject` names whom the token is for, and `expires_in` is its lifetime in seconds; without it, the engine's default. The client's own token must be allowed to issue tokens, as the admin token is, so call it on a backend and hand the issued token to a browser or another client.
+
+`await handle.issue_token(*, permissions=None, subject=None, expires_in=None)` issues a token for one actor. `permissions` maps resources to operations, such as `{"actor_gateway": ["read", "update"]}`, each scoped to this actor. Without it, the token can read through the gateway only.
 
 `fetch` reads the whole body before it returns, so `response.body` is `bytes`, with `text()` and `json()`. It raises `HttpRequestError` only when no response arrives. An `ActorWebSocket` has `send`, `recv`, `async for`, `close`, `close_code` and `close_reason`, as an actor's `WebSocket` has, and `async with` closes it. `recv` raises `rivetkit.WebSocketClosed` with the actor's close code and reason.
 

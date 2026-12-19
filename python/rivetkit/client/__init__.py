@@ -17,6 +17,7 @@ from ..errors import (
     UserError,
     WebSocketClosed,
 )
+from ._auth import GetToken, IssuedToken, TokenGrant
 from ._client import ActorHandle, Client
 from ._connection import ActorConnection, ConnectionStatus
 from ._retry import RetryBudget
@@ -31,9 +32,12 @@ __all__ = [
     "ActorWebSocket",
     "Client",
     "ConnectionStatus",
+    "GetToken",
     "HttpRequestError",
+    "IssuedToken",
     "RetryBudget",
     "RivetError",
+    "TokenGrant",
     "UserError",
     "WebSocketClosed",
 ]
