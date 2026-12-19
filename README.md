@@ -795,7 +795,7 @@ async with Client("http://127.0.0.1:6420") as client:
     count = await counter.increment(5)
 ```
 
-`Client(endpoint=None, *, token=None, namespace=None, pool_name=None, headers=None, encoding="cbor", disable_metadata_lookup=False, retry_budget=None, max_input_size=4096)`:
+`Client(endpoint=None, *, token=None, namespace=None, pool_name=None, headers=None, encoding="cbor", disable_metadata_lookup=False, retry_budget=None, max_input_size=4096, skip_ready_wait=False)`:
 
 | Argument | Description |
 | --- | --- |
@@ -808,6 +808,7 @@ async with Client("http://127.0.0.1:6420") as client:
 | `disable_metadata_lookup` | Skips the first request to the engine's `/metadata`, which can name another endpoint, namespace and token for clients. Without it, the first call waits until the engine answers that request, which is asked again after 0.5 s, doubling up to 15 s. |
 | `retry_budget` | A `RetryBudget(percent=10, max_tokens=100)`, the default, that bounds retries of refused calls: each call adds `percent / 100` of a retry, up to `max_tokens`, and each retry spends one. |
 | `max_input_size` | The largest `create_with_input` of a `get_or_create` handle, in bytes of CBOR. The gateway request carries it in its URL. A larger one raises `ValueError`. |
+| `skip_ready_wait` | Asks the gateway to forward each request as soon as it finds the actor, instead of holding it until the actor is ready, so a health check reaches `on_request` while the actor starts or is in its sleep grace period. A call's own `skip_ready_wait` replaces it. Rivet engine 3.1.4 accepts the flag but does not act on it yet. |
 
 A handle names one actor. Getting a handle sends no request; each call on it is a request of its own. A key is a list of strings, and a single string is a one-part key. Without a key, a handle names the actor of the empty key.
 
@@ -818,12 +819,12 @@ A handle names one actor. Getting a handle sends no request; each call on it is 
 | `client.get_for_id(name, actor_id, *, params=None)` | The actor with this ID. |
 | `await client.create(name, key=(), *, params=None, input=None, region=None, pool_name=None)` | Creates the actor now and returns a handle by ID. Fails when the key is taken. |
 | `await client.fork(name, actor_id, *, key=None, input=None, params=None)` | Forks the actor with this ID into a new actor and returns a handle to it by ID. See [Forking](#forking). |
-| `await handle.action(name, *args)` | Calls an action and returns its output. `await handle.increment(5)` is the same as `await handle.action("increment", 5)`. |
+| `await handle.action(name, *args, skip_ready_wait=None)` | Calls an action and returns its output. `await handle.increment(5)` is the same as `await handle.action("increment", 5)`. |
 | `await handle.resolve()` | The actor ID. A `get_or_create` handle creates the actor when there is none. |
-| `handle.connect(*, params=None)` | Opens a connection. Call it inside a running event loop. `params`, unless `None`, replace the handle's params for this connection. |
-| `await handle.fetch(path="/", *, method="GET", headers=None, body=None)` | Sends a plain HTTP request to `on_request` and returns the `Response`, whatever its status. A query in `path` reaches the actor. |
-| `async with handle.stream(path="/", *, method="GET", headers=None, body=None) as response` | Sends a plain HTTP request as `fetch` does, and yields the `Response` once its head arrives. `response.body` is an async iterator of the body's bytes as they arrive. Leaving the block releases the response. |
-| `await handle.websocket(path="/", *, protocols=())` | Opens a plain WebSocket to `on_websocket` and returns an `ActorWebSocket`. `protocols` go after Rivet's own subprotocols. |
+| `handle.connect(*, params=None, skip_ready_wait=None)` | Opens a connection. Call it inside a running event loop. `params`, unless `None`, replace the handle's params for this connection. |
+| `await handle.fetch(path="/", *, method="GET", headers=None, body=None, skip_ready_wait=None)` | Sends a plain HTTP request to `on_request` and returns the `Response`, whatever its status. A query in `path` reaches the actor. |
+| `async with handle.stream(path="/", *, method="GET", headers=None, body=None, skip_ready_wait=None) as response` | Sends a plain HTTP request as `fetch` does, and yields the `Response` once its head arrives. `response.body` is an async iterator of the body's bytes as they arrive. Leaving the block releases the response. |
+| `await handle.websocket(path="/", *, protocols=(), skip_ready_wait=None)` | Opens a plain WebSocket to `on_websocket` and returns an `ActorWebSocket`. `protocols` go after Rivet's own subprotocols. |
 | `await handle.gateway_url()` | The actor's URL on the gateway, with its routing and the token, for other HTTP and WebSocket clients. |
 | `await handle.issue_token(*, permissions=None, subject=None, expires_in=None)` | Has Rivet issue a token scoped to this actor. See [Tokens](#tokens). |
 

@@ -60,12 +60,30 @@ class GatewayTarget:
     """`/gateway/{actor}`: the actor ID, or the actor name to resolve with `params`."""
     params: tuple[tuple[str, str], ...]
     """The `rvt-*` query parameters."""
+    skip_ready_wait: bool = False
+    """Whether the gateway forwards the request once it finds the actor, instead of holding it
+    until the actor is ready."""
+
+    @property
+    def headers(self) -> dict[str, str]:
+        """The headers an HTTP request to the target carries besides the client's."""
+        return {"x-rivet-skip-ready-wait": "1"} if self.skip_ready_wait else {}
+
+    @property
+    def protocols(self) -> tuple[str, ...]:
+        """The subprotocols a WebSocket to the target carries besides the client's."""
+        return ("rivet_skip_ready_wait",) if self.skip_ready_wait else ()
 
 
-def gateway_target(query: ActorQuery, namespace: str, pool_name: str) -> GatewayTarget:
+def gateway_target(
+    query: ActorQuery, namespace: str, pool_name: str, *, skip_ready_wait: bool = False
+) -> GatewayTarget:
     """Where a gateway request for the actor `query` names goes, as
     `docs/api/content/actor-routing.mdx` in Rivet's repository describes. `pool_name` is the
-    client's pool, for a query that sets none.
+    client's pool, for a query that sets none. `skip_ready_wait` goes in the headers or
+    subprotocols of every request, and in the query of a request by key, as the TypeScript
+    client's `buildGuardHeaders`, `buildWebSocketProtocols` and `buildActorQueryGatewayUrl`
+    send it.
 
     Every target names its namespace, an actor ID too: the gateway resolves an ID within the
     namespace the request names, and otherwise within the token's, or `default` for the admin
@@ -73,7 +91,8 @@ def gateway_target(query: ActorQuery, namespace: str, pool_name: str) -> Gateway
     to name one, as in the TypeScript client's `buildActorGatewayUrl`."""
     params = [("rvt-namespace", namespace)]
     if isinstance(query, GetForId):
-        return GatewayTarget(f"/gateway/{quote(query.actor_id, safe='')}", tuple(params))
+        path = f"/gateway/{quote(query.actor_id, safe='')}"
+        return GatewayTarget(path, tuple(params), skip_ready_wait)
     if isinstance(query, GetForKey):
         params.append(("rvt-method", "get"))
     else:
@@ -86,7 +105,9 @@ def gateway_target(query: ActorQuery, namespace: str, pool_name: str) -> Gateway
             params.append(("rvt-region", query.region))
     if query.key:
         params.append(("rvt-key", gateway_key(query.key)))
-    return GatewayTarget(f"/gateway/{quote(query.name, safe='')}", tuple(params))
+    if skip_ready_wait:
+        params.append(("rvt-skip-ready-wait", "true"))
+    return GatewayTarget(f"/gateway/{quote(query.name, safe='')}", tuple(params), skip_ready_wait)
 
 
 def gateway_key(key: Key) -> str:

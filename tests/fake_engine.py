@@ -39,6 +39,20 @@ OnRequest = Callable[[Any, "Request"], Response]
 NO_REPLY = object()
 RAY_ID = "ray-fake"
 """The ray ID of every error answer."""
+RESERVED_QUERY_PARAMS = {
+    "rvt-namespace",
+    "rvt-runner",
+    "rvt-pool",
+    "rvt-crash-policy",
+    "rvt-method",
+    "rvt-key",
+    "rvt-input",
+    "rvt-token",
+    "rvt-region",
+    "rvt-skip-ready-wait",
+}
+"""The `rvt-*` parameters the gateway reads, as its `RESERVED_QUERY_PARAMS` lists them. It
+answers any other with 400."""
 
 
 @dataclass
@@ -417,6 +431,11 @@ class FakeEngine:
         `request_namespace` resolve it: in the namespace of `rvt-namespace` or of the request's
         transport, `x-rivet-namespace` or the `rivet_namespace.` subprotocol. A request that
         names none resolves in `default`, as the admin token's requests do."""
+        unknown = sorted(
+            name for name in query if name.startswith("rvt-") and name not in RESERVED_QUERY_PARAMS
+        )
+        if unknown:
+            return _error(400, "guard", "query_invalid_params", f"unknown {unknown}")
         queried = query.get("rvt-namespace") or None
         transport = transport_namespace or None
         if queried and transport and queried != transport:

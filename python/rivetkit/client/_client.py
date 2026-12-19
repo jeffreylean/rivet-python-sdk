@@ -95,6 +95,11 @@ class Client:
     for the endpoint, namespace and token clients should use, and asks again until the engine
     answers. `retry_budget` bounds the retries of refused calls.
 
+    By default the gateway holds a request until its actor is ready: started, and not in its
+    sleep grace period. With `skip_ready_wait`, it forwards each request as soon as it finds the
+    actor, so a health check reaches `on_request` while the actor starts or shuts down. A call's
+    own `skip_ready_wait` overrides the client's.
+
     `close()`, or leaving `async with`, closes every connection and releases the network.
     """
 
@@ -110,6 +115,7 @@ class Client:
         disable_metadata_lookup: bool = False,
         retry_budget: RetryBudget | None = None,
         max_input_size: int = 4096,
+        skip_ready_wait: bool = False,
         _transport: Transport | None = None,
         _caller: Callable[[], Caller] | None = None,
     ) -> None:
@@ -126,6 +132,7 @@ class Client:
         self._connections: set[ActorConnection] = set()
         self._tokens = Tokens(retry_budget or RetryBudget())
         self._max_input_size = max_input_size
+        self._skip_ready_wait = skip_ready_wait
         self._caller = _caller
         """The invocation a call is made from, for `ctx.client()`'s client."""
         self._closed = False
@@ -275,10 +282,17 @@ class Client:
                         await asyncio.sleep(backoff(failures, first=first, most=most))
         return self._resolved
 
-    async def _target(self, query: ActorQuery) -> tuple[Settings, GatewayTarget]:
-        """The settings, and where a gateway request for the actor `query` names goes."""
+    async def _target(
+        self, query: ActorQuery, skip_ready_wait: bool | None = None
+    ) -> tuple[Settings, GatewayTarget]:
+        """The settings, and where a gateway request for the actor `query` names goes.
+        `skip_ready_wait` is a call's own, or None for the client's."""
         settings = await self._settings()
-        return settings, gateway_target(query, settings.namespace, settings.pool_name)
+        skips = self._skip_ready_wait if skip_ready_wait is None else skip_ready_wait
+        target = gateway_target(
+            query, settings.namespace, settings.pool_name, skip_ready_wait=skips
+        )
+        return settings, target
 
     async def _send(
         self,
@@ -453,14 +467,15 @@ class Client:
         *,
         encoding: str | None = None,
         protocols: Sequence[str] = (),
+        skip_ready_wait: bool | None = None,
     ) -> tuple[Socket, str | None]:
         """Opens a WebSocket to `path` on the actor `query` names, and returns it with the token
-        it carried. Its subprotocols are `rivet`, the encoding, the token, the connection
-        `params` unless None, then `protocols`."""
+        it carried. Its subprotocols are `rivet`, the encoding, the token, the target's, the
+        connection `params` unless None, then `protocols`."""
         if self._closed:
             raise ActorClientError("the client is closed")
         params = await resolve_params(params)
-        settings, target = await self._target(query)
+        settings, target = await self._target(query, skip_ready_wait)
         token = await self._credential(settings)
         url = "ws" + settings.url(target.path + path, target.params).removeprefix("http")
         sent = ["rivet"]
@@ -468,6 +483,7 @@ class Client:
             sent.append(f"rivet_encoding.{encoding}")
         if token is not None:
             sent.append(f"rivet_token.{token}")
+        sent.extend(target.protocols)
         if params is not None:
             sent.append(f"rivet_conn_params.{quote(_json_text(params), safe='')}")
         sent.extend(protocols)
@@ -487,9 +503,10 @@ class ActorHandle(ActionAttributes):
         self._query = query
         self._params = params
 
-    async def action(self, name: str, *args: Any) -> Any:
+    async def action(self, name: str, *args: Any, skip_ready_wait: bool | None = None) -> Any:
         """Calls action `name` with `args` and returns its output. An error the actor raised
-        arrives as `RivetError`, or `UserError` for group `user`.
+        arrives as `RivetError`, or `UserError` for group `user`. `skip_ready_wait`, unless
+        None, replaces the client's for this call.
 
         A call that never reached a running actor is sent again, as the TypeScript client's
         handle sends it: up to 5 times while the actor restarts or the gateway refuses it, and,
@@ -509,9 +526,10 @@ class ActorHandle(ActionAttributes):
         call_span = None if call is None else call.span
 
         async def send(last: bool) -> Any:
-            settings, target = await client._target(self._query)
+            settings, target = await client._target(self._query, skip_ready_wait)
             headers = {
                 "x-rivet-encoding": encoding.name,
+                **target.headers,
                 **outbound_headers(caller, call_span),
                 **await self._params_header(),
             }
@@ -603,12 +621,16 @@ class ActorHandle(ActionAttributes):
         method: str = "GET",
         headers: Mapping[str, str] | None = None,
         body: bytes | str | None = None,
+        skip_ready_wait: bool | None = None,
     ) -> Response:
         """Sends a plain HTTP request to the actor's `on_request`, which sees `path` with its
         query. Returns the response, whatever its status, with its body read whole. Raises
         `HttpRequestError` only when no response arrives. The handle's params go in the
-        `x-rivet-conn-params` header. See `stream` for when the request is sent again."""
-        async with self.stream(path, method=method, headers=headers, body=body) as response:
+        `x-rivet-conn-params` header. `skip_ready_wait`, unless None, replaces the client's for
+        this request. See `stream` for when the request is sent again."""
+        async with self.stream(
+            path, method=method, headers=headers, body=body, skip_ready_wait=skip_ready_wait
+        ) as response:
             content = await _read(response)
         return Response(content, status=response.status, headers=response.headers)
 
@@ -620,6 +642,7 @@ class ActorHandle(ActionAttributes):
         method: str = "GET",
         headers: Mapping[str, str] | None = None,
         body: bytes | str | None = None,
+        skip_ready_wait: bool | None = None,
     ) -> AsyncIterator[Response]:
         """Sends a plain HTTP request as `fetch` does, and yields the response once its head
         arrives. Its `body` is an async iterator of the bytes as they arrive:
@@ -645,13 +668,13 @@ class ActorHandle(ActionAttributes):
         async def send(last: bool) -> tuple[Response, AsyncExitStack]:
             streamed = AsyncExitStack()
             try:
-                settings, target = await client._target(self._query)
+                settings, target = await client._target(self._query, skip_ready_wait)
                 response = await client._send(
                     method,
                     settings,
                     target.path + _route("request", path),
                     params=target.params,
-                    headers={**headers, **await self._params_header()},
+                    headers={**headers, **target.headers, **await self._params_header()},
                     body=content,
                     # A request by key may create the actor, so it never goes twice.
                     resend=method in ("GET", "HEAD")
@@ -676,16 +699,27 @@ class ActorHandle(ActionAttributes):
         async with streamed:
             yield response
 
-    async def websocket(self, path: str = "/", *, protocols: Sequence[str] = ()) -> ActorWebSocket:
+    async def websocket(
+        self,
+        path: str = "/",
+        *,
+        protocols: Sequence[str] = (),
+        skip_ready_wait: bool | None = None,
+    ) -> ActorWebSocket:
         """Opens a plain WebSocket to the actor's `on_websocket`, which sees `path` with its
         query. `protocols` go after Rivet's subprotocols, which carry the token and the
-        handle's params. Raises `HttpRequestError` when it does not open.
+        handle's params. `skip_ready_wait`, unless None, replaces the client's for this
+        WebSocket. Raises `HttpRequestError` when it does not open.
 
         When Rivet closes it because the token from the client's token function is invalid
         or expired, the client gets a new token for the next call."""
         client = self._client
         socket, token = await client._open_socket(
-            self._query, _route("websocket", path), self._params, protocols=protocols
+            self._query,
+            _route("websocket", path),
+            self._params,
+            protocols=protocols,
+            skip_ready_wait=skip_ready_wait,
         )
         return ActorWebSocket(socket, lambda closed: client._renew_after(closed, token))
 
@@ -702,16 +736,20 @@ class ActorHandle(ActionAttributes):
         params = [*target.params, *([] if token is None else [("rvt-token", token)])]
         return settings.url(target.path, params)
 
-    def connect(self, *, params: Params = None) -> ActorConnection:
+    def connect(
+        self, *, params: Params = None, skip_ready_wait: bool | None = None
+    ) -> ActorConnection:
         """Opens a connection to the actor in the background and returns it at once. Must be
-        called inside a running event loop. `params`, unless None, replaces the handle's
-        params for this connection."""
+        called inside a running event loop. `params` and `skip_ready_wait`, unless None,
+        replace the handle's params and the client's `skip_ready_wait` for this connection."""
         client = self._client
         if client._closed:
             raise ActorClientError("the client is closed")
         if params is not None and not callable(params):
             _codec.check(params)
-        conn = ActorConnection(client, self._query, self._params if params is None else params)
+        conn = ActorConnection(
+            client, self._query, self._params if params is None else params, skip_ready_wait
+        )
         client._connections.add(conn)
         return conn
 

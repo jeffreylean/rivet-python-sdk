@@ -7,7 +7,7 @@ import asyncio
 import json
 import time
 from datetime import datetime
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 from fake_engine import RAY_ID, FakeEngine
@@ -318,6 +318,80 @@ def test_a_failed_metadata_lookup_is_retried_until_the_engine_answers(engine):
     engine.refuse_next("metadata", RivetError("guard", "service_unavailable", "starting"), times=3)
     assert run(engine, lambda client: client.get_or_create("counter", "k").increment(1)) == 1
     assert len(engine.sent("/metadata")) == 4
+
+
+async def every_kind_of_call(handle, **options):
+    """Sends an action, a `fetch`, a WebSocket and a connection to `handle`'s actor, each with
+    `options`."""
+    await handle.action("increment", 1, **options)
+    await handle.fetch("/", **options)
+    async with await handle.websocket("/", **options):
+        pass
+    async with handle.connect(**options) as conn:
+        await conn.wait_open()
+
+
+def skips_seen(engine):
+    """For each gateway request and WebSocket the engine got: its `rvt-skip-ready-wait` query
+    parameter, and whether its header or subprotocol asked to skip the ready wait."""
+    requests = [
+        (request.query.get("rvt-skip-ready-wait"), "x-rivet-skip-ready-wait" in request.headers)
+        for request in engine.requests
+        if request.path.startswith("/gateway/")
+    ]
+    sockets = [
+        (
+            dict(parse_qsl(urlsplit(dial.url).query)).get("rvt-skip-ready-wait"),
+            "rivet_skip_ready_wait" in dial.protocols,
+        )
+        for dial in engine.dials
+    ]
+    return requests + sockets
+
+
+def test_skip_ready_wait_reaches_the_gateway_on_every_kind_of_call(engine):
+    async def body(client):
+        handle = client.get_or_create("counter", "k")
+        await every_kind_of_call(handle)
+        by_key = skips_seen(engine)
+        engine.requests.clear()
+        engine.dials.clear()
+        await every_kind_of_call(client.get_for_id("counter", await handle.resolve()))
+        return by_key, skips_seen(engine)
+
+    by_key, by_id = run(engine, body, skip_ready_wait=True)
+    # A request by key names it in its query too, which only a request by key can carry.
+    assert by_key == [("true", True)] * 4
+    assert by_id == [(None, True)] * 4
+    request = engine.sent_actions()[-1]
+    assert request.headers["x-rivet-skip-ready-wait"] == "1"
+
+
+def test_a_calls_skip_ready_wait_replaces_the_clients(engine):
+    def calls(clients, **calls):
+        """What the gateway saw of every kind of call, with the client's `clients` and the
+        calls' `calls`."""
+
+        async def body(client):
+            await every_kind_of_call(client.get_or_create("counter", "k"), **calls)
+            return skips_seen(engine)
+
+        engine.requests.clear()
+        engine.dials.clear()
+        return run(engine, body, skip_ready_wait=clients)
+
+    assert calls(False) == [(None, False)] * 4
+    assert calls(False, skip_ready_wait=True) == [("true", True)] * 4
+    assert calls(True, skip_ready_wait=False) == [(None, False)] * 4
+
+
+def test_gateway_url_carries_the_clients_skip_ready_wait(engine):
+    async def body(client):
+        return await client.get_or_create("counter", "k").gateway_url()
+
+    query = dict(parse_qsl(urlsplit(run(engine, body, skip_ready_wait=True)).query))
+    assert query["rvt-skip-ready-wait"] == "true"
+    assert "rvt-skip-ready-wait" not in run(engine, body)
 
 
 # Actions

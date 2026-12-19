@@ -148,10 +148,14 @@ class ActorConnection(ActionAttributes):
     `conn.increment(5)` is `conn.action("increment", 5)`. Leaving `async with` closes it.
     """
 
-    def __init__(self, client: Client, query: ActorQuery, params: Params) -> None:
+    def __init__(
+        self, client: Client, query: ActorQuery, params: Params, skip_ready_wait: bool | None
+    ) -> None:
         self._client = client
         self._query = query
         self._params = params
+        self._skip_ready_wait = skip_ready_wait
+        """The connection's own, or None for the client's."""
         self._auth_retry = True
         """Whether a token Rivet refuses may still be renewed and tried. Each open resets it."""
         self._encoding = client._encoding
@@ -350,7 +354,11 @@ class ActorConnection(ActionAttributes):
         self._enter(_Opening())
         try:
             socket, token = await self._client._open_socket(
-                self._query, "/connect", self._params, encoding=self._encoding.name
+                self._query,
+                "/connect",
+                self._params,
+                encoding=self._encoding.name,
+                skip_ready_wait=self._skip_ready_wait,
             )
         except HttpRequestError as error:
             interrupted = RivetError("client", "connection_open_interrupted", str(error))

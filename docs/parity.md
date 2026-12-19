@@ -241,7 +241,7 @@ Python paths are relative to this repository.
 | `retryBudget` (`ts/client/retry-budget.ts:19`) | `retry_budget=RetryBudget(...)` (`python/rivetkit/client/_retry.py:158`) | PARITY | | `tests/test_client.py::test_a_spent_retry_budget_raises_the_refusal_at_once` |
 | `disableMetadataLookup` (`ts/client/config.ts:106`) | `disable_metadata_lookup` | PARITY | | `tests/test_client.py::test_a_disabled_metadata_lookup_sends_none` |
 | `maxInputSize` (`ts/client/config.ts:113`) | `max_input_size` | PARITY | | `tests/test_client.py::test_an_input_larger_than_max_input_size_raises_value_error` |
-| `gateway.skipReadyWait`, and the same option on a call (`ts/client/config.ts:78`) | none | NOT DONE | No unit took it. Every call waits until its actor is ready. | |
+| `gateway.skipReadyWait`, and the same option on a call (`ts/client/config.ts:78`) | `Client(skip_ready_wait=...)`, and `skip_ready_wait` on `action`, `fetch`, `stream`, `websocket` and `connect` (`python/rivetkit/client/_query.py:78`) | DIVERGENCE | Both send `rvt-skip-ready-wait`, `x-rivet-skip-ready-wait` and `rivet_skip_ready_wait` in the same places, but a `fetch`, WebSocket or connection by ID that skips stays on `/gateway/{id}`, where TypeScript sends it to `/` with `x-rivet-target` (`ts/engine-client/mod.ts:593`). Engine 3.1.4 routes both the same, and it accepts the flag without acting on it (`pegboard-gateway/src/routes.rs:49` in Rivet's engine). | `tests/test_client.py::test_skip_ready_wait_reaches_the_gateway_on_every_kind_of_call`, `tests/engine/test_gateway_client_raw.py::test_every_kind_of_call_that_skips_the_ready_wait_reaches_the_actor` |
 | `fetch`, to replace the HTTP client (`ts/client/config.ts:103`) | none | DIVERGENCE | `httpx` takes proxy and TLS settings from the environment, so the client keeps its transport private. | `python/rivetkit/client/_transport.py:119` |
 | The SDK's `User-Agent` header (`ts/client/utils.ts:158`) | `httpx`'s `User-Agent` | DIVERGENCE | The client sends the default header of its HTTP library. | `python/rivetkit/client/_transport.py:119` |
 | The metadata lookup, which can name another endpoint, namespace and token (`ts/engine-client/mod.ts:96`) | The same | PARITY | | `tests/test_client.py::test_the_metadata_lookup_redirects_later_requests` |
@@ -424,7 +424,6 @@ Python paths are relative to this repository.
 - `rivetMessageIndex` of a hibernatable WebSocket message.
 - Streamed request bodies for `on_request`.
 - `db.nativeMetrics()`, `sqliteProfiling`, and remote SQLite.
-- `gateway.skipReadyWait` in the client.
 - The wait after an action named `destroy`.
 - The reason an actor failed to start, on a stateless call.
 - The inspector's run action without the connection hooks (runtime I2).
