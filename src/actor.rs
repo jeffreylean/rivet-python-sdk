@@ -3,7 +3,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyTuple};
-use pyo3_async_runtimes::TaskLocals;
 use rivet_error::RivetError;
 use rivetkit_core::{
 	ActorContext as CoreActorContext, ActorForkStart, ActorInvocationSpanContext, ActorKey,
@@ -217,7 +216,7 @@ impl ActorContext {
 	fn run_migration<'py>(&self, migration: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
 		let py = migration.py();
 		let ctx = self.inner.clone();
-		let migration = task::run_task(&current_locals(py)?, migration)?;
+		let migration = task::run_task(&task::current_locals(py)?, migration)?;
 		runtime::future_into_py(py, async move {
 			let migration = async move { migration.await.map(drop).map_err(anyhow::Error::new) };
 			// The Node binding hands these tokens to `onMigrate` to stop it; a Python task is
@@ -250,7 +249,7 @@ impl ActorContext {
 		};
 		let py = work.py();
 		let ctx = self.inner.clone();
-		let work = task::run_task(&current_locals(py)?, work)?;
+		let work = task::run_task(&task::current_locals(py)?, work)?;
 		runtime::future_into_py(py, async move {
 			ctx.time_runtime_callback(callback, work).await
 		})
@@ -262,7 +261,7 @@ impl ActorContext {
 	) -> PyResult<Bound<'py, PyAny>> {
 		let py = on_destroy.py();
 		let ctx = self.inner.clone();
-		let locals = current_locals(py)?;
+		let locals = task::current_locals(py)?;
 		let on_destroy = on_destroy.unbind();
 		runtime::future_into_py(py, async move {
 			ctx.run_destroy_after_migration_abort(async move {
@@ -360,10 +359,6 @@ fn span_context(span: ActorInvocationSpanContext) -> SpanContext {
 /// One fork as `(actor_id, key, forked_at)`: the source actor and when the fork was made, in Unix
 /// milliseconds.
 type Link<'py> = (String, Bound<'py, PyTuple>, i64);
-
-fn current_locals(py: Python<'_>) -> PyResult<TaskLocals> {
-	TaskLocals::with_running_loop(py)?.copy_context(py)
-}
 
 fn link<'py>(py: Python<'py>, fork: &ForkLink) -> PyResult<Link<'py>> {
 	Ok((fork.actor_id.clone(), key(py, &fork.key)?, fork.forked_at))

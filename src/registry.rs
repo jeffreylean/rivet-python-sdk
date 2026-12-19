@@ -307,7 +307,7 @@ impl Registry {
 		config: PyServeConfig,
 		on_active_actor_count: Py<PyAny>,
 	) -> PyResult<Bound<'py, PyAny>> {
-		let locals = TaskLocals::with_running_loop(py)?.copy_context(py)?;
+		let locals = task::current_locals(py)?;
 		let event_loop = locals.event_loop(py).unbind();
 		let registry = self.inner.take().ok_or_else(began_serving)?;
 		let _ = self.locals.set(locals);

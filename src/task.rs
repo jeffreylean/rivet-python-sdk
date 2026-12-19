@@ -14,6 +14,10 @@ enum TaskState {
 	Over,
 }
 
+pub(crate) fn current_locals(py: Python<'_>) -> PyResult<TaskLocals> {
+	TaskLocals::with_running_loop(py)?.copy_context(py)
+}
+
 pub(crate) fn run_task(
 	locals: &TaskLocals,
 	awaitable: Bound<'_, PyAny>,
