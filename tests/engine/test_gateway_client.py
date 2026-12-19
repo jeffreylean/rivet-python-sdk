@@ -6,7 +6,7 @@ import pytest
 from gateway import BASE_URL
 
 from rivetkit import RivetError, UserError
-from rivetkit.client import Client
+from rivetkit.client import Client, TokenGrant
 
 HOST_SCRIPT = "client_host.py"
 ENCODINGS = ["cbor", "json"]
@@ -137,3 +137,31 @@ def test_an_action_named_destroy_returns_once_the_actor_is_gone(host, key, by_id
     output, error = run(body)
     assert output == "destroying"
     assert (error.group, error.code) == ("actor", "not_found")
+
+
+def test_an_issued_actor_token_reaches_that_actor_by_id_and_no_other(host, key):
+    async def main():
+        async with Client(BASE_URL) as admin:
+            ledger = admin.get_or_create("ledger", key)
+            issued = await ledger.issue_token(subject="tester", expires_in=60)
+            actor_id = await ledger.resolve()
+            async with Client(BASE_URL, token=issued.token) as scoped:
+                total = await scoped.get_for_id("ledger", actor_id).add(3)
+                with pytest.raises(RivetError) as refused:
+                    await scoped.get_or_create("ledger", f"{key}-other").add(3)
+        return issued, total, refused.value
+
+    issued, total, refused = asyncio.run(main())
+    assert (issued.expires_at - issued.issued_at).total_seconds() == 60
+    assert total == 3
+    assert (refused.group, refused.code) == ("auth", "insufficient_permissions")
+
+
+def test_the_client_issues_a_namespace_token(host):
+    async def main():
+        async with Client(BASE_URL) as admin:
+            return await admin.issue_token([TokenGrant("namespace", ["read"])], expires_in=60)
+
+    issued = asyncio.run(main())
+    assert issued.token
+    assert (issued.expires_at - issued.issued_at).total_seconds() == 60
