@@ -17,11 +17,15 @@ use crate::error::{client_disconnect, to_core_error, to_py_err};
 use crate::reply::OnceReply;
 use crate::runtime;
 
+/// The TypeScript client sends this header and the Node binding drops it before user code runs.
+const ORIGINAL_REQUEST_URL: &str = "x-rivet-internal-original-request-url";
+
 /// A request's headers as Python reads them: lowercase names, one value each.
 pub(crate) fn headers(request: &Request) -> HashMap<String, String> {
 	request
 		.headers()
 		.iter()
+		.filter(|(name, _)| name.as_str() != ORIGINAL_REQUEST_URL)
 		.map(|(name, value)| {
 			let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
 			(name.to_string(), value)
@@ -328,6 +332,21 @@ mod tests {
 			.build()
 			.unwrap()
 			.block_on(future)
+	}
+
+	#[test]
+	fn python_never_sees_the_original_url_header_of_the_typescript_client() {
+		let sent = [
+			(ORIGINAL_REQUEST_URL, "https://h.example/a?b=1"),
+			("x-one", "1"),
+		];
+		let sent = sent.map(|(name, value)| (name.to_owned(), value.to_owned()));
+		let request =
+			Request::from_parts("GET", "/a?b=1", HashMap::from(sent), Vec::new()).unwrap();
+		assert_eq!(
+			headers(&request),
+			HashMap::from([("x-one".to_owned(), "1".to_owned())])
+		);
 	}
 
 	#[test]
