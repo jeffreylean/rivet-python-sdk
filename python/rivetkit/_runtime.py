@@ -420,17 +420,15 @@ class _Handler:
     """Answers the event of a cancelled task, which may have been cancelled before it ran."""
 
 
-def _fail_with(code: str, message: str) -> Callable[[Any], None]:
-    return lambda event: event.fail(RivetError("actor", code, message))
-
-
 def _done(event: Any) -> None:
     event.done()
 
 
-# An action, connection hook or subscription still running when the loop ends fails as the
-# Node adapter fails one when its abort token fires.
-_stopping = _fail_with("stopping", "Actor is stopping.")
+def _stopping(event: Any) -> None:
+    """Fails an action, connection hook or subscription still running when the loop ends, as
+    the Node adapter fails one when its abort token fires."""
+    event.fail(RivetError("actor", "stopping", "Actor is stopping."))
+
 
 _HANDLERS: dict[str, _Handler] = {
     "action": _Handler(_Server.action, _stopping),
