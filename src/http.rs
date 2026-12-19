@@ -3,7 +3,6 @@ use std::sync::{Arc, PoisonError};
 
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
-use pyo3::types::PyBytes;
 use rivetkit_core::{
 	ActorContext as CoreActorContext, ActorHttpResponse, HTTP_BODY_MAX_CHUNK_SIZE,
 	HTTP_BODY_STREAM_CHANNEL_CAPACITY, HttpRequestBodyStream, Reply, Request, Response,
@@ -85,12 +84,7 @@ impl RequestEvent {
 
 	fn read_body<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 		let body = self.body.clone();
-		runtime::future_into_py(py, async move {
-			match body.read().await {
-				Ok(chunk) => Ok(chunk.map(BodyChunk)),
-				Err(error) => Err(error.into()),
-			}
-		})
+		runtime::future_into_py(py, async move { Ok(body.read().await?) })
 	}
 
 	fn close_body(&self) {
@@ -230,18 +224,6 @@ impl RequestBody {
 		if let Ok(mut rest) = self.rest.try_lock() {
 			rest.take();
 		}
-	}
-}
-
-struct BodyChunk(Vec<u8>);
-
-impl<'py> IntoPyObject<'py> for BodyChunk {
-	type Target = PyBytes;
-	type Output = Bound<'py, PyBytes>;
-	type Error = PyErr;
-
-	fn into_pyobject(self, py: Python<'py>) -> PyResult<Self::Output> {
-		Ok(PyBytes::new(py, &self.0))
 	}
 }
 
