@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Collection, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Literal, TypeVar, cast
+from typing import Any, Literal, TypeVar
 
 from . import _codec, _protocol
 from ._logging import ActorLog
@@ -50,11 +50,11 @@ class ActorContext:
 
     def __init__(self, native: _protocol.ActorContext) -> None:
         self._native = native
-        self.sql = Sql(cast(_protocol.Database, _TaskPart(self, "sql")))
+        self.sql = Sql(lambda: self._task_native().sql)
         """The actor's SQLite database, its only durable storage."""
-        self.schedule = Schedule(cast(_protocol.Schedule, _TaskPart(self, "schedule")))
+        self.schedule = Schedule(lambda: self._task_native().schedule)
         """One-shot schedules: an action of this actor that runs once, later."""
-        self.cron = Cron(cast(_protocol.Cron, _TaskPart(self, "cron")))
+        self.cron = Cron(lambda: self._task_native().cron)
         """Recurring jobs: an action of this actor that runs again and again."""
         self.abort_signal = AbortSignal(native)
         self.log = ActorLog(
@@ -237,18 +237,6 @@ class ActorContext:
         )
         if self._client is not None:
             await self._client.close()
-
-
-class _TaskPart:
-    """The part `name` of the actor's native handle, its database, schedules or cron jobs,
-    taken from `ActorContext._task_native` on each call."""
-
-    def __init__(self, ctx: ActorContext, name: str) -> None:
-        self._ctx = ctx
-        self._name = name
-
-    def __getattr__(self, method: str) -> Any:
-        return getattr(getattr(self._ctx._task_native(), self._name), method)
 
 
 async def _cancel_and_wait(tasks: Collection[asyncio.Future[Any]], what: str) -> None:

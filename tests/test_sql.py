@@ -15,7 +15,7 @@ def with_table(fn):
     async def main():
         db = FakeDatabase()
         db.conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, name TEXT, data BLOB)")
-        return await fn(Sql(db), db)
+        return await fn(Sql(lambda: db), db)
 
     return asyncio.run(main())
 
@@ -76,7 +76,8 @@ def sent(sql_text, *params):
             calls.append((sql, values))
             return [], [], 0, None
 
-    asyncio.run(Sql(Native()).execute(sql_text, *params))
+    native = Native()
+    asyncio.run(Sql(lambda: native).execute(sql_text, *params))
     [(sql, values)] = calls
     assert sql == sql_text
     return values

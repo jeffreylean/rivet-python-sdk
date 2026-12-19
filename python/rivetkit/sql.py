@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import re
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import timedelta
@@ -69,7 +69,8 @@ class SqlResult(Sequence[dict[str, Any]]):
 class Sql:
     """Runs SQL on the actor's database, available as `self.ctx.sql`."""
 
-    def __init__(self, native: _protocol.Database) -> None:
+    def __init__(self, native: Callable[[], _protocol.Database]) -> None:
+        # The database handle of the invocation the calling task serves, taken on each call.
         self._native = native
 
     @overload
@@ -104,7 +105,7 @@ class Sql:
     def _target(self) -> _protocol.Database | _protocol.Transaction:
         """The transaction this `Sql` has open in the current context, else the database."""
         active = _active.get()
-        return active[1] if active is not None and active[0] is self else self._native
+        return active[1] if active is not None and active[0] is self else self._native()
 
     @contextlib.asynccontextmanager
     async def transaction(
@@ -119,7 +120,7 @@ class Sql:
             raise RuntimeError("a transaction is already open in this context")
         if timeout is not None and not _protocol.seconds(timeout) > 0:
             raise ValueError("transaction timeout must be greater than zero")
-        tx = await self._native.begin(name, _protocol.milliseconds(timeout))
+        tx = await self._native().begin(name, _protocol.milliseconds(timeout))
         token = _active.set((self, tx))
         try:
             yield

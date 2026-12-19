@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Literal
@@ -74,7 +74,8 @@ class Schedule:
     """One-shot schedules, available as `self.ctx.schedule`. Each runs an action of this actor
     once, with the arguments given here. A run that fails is not retried."""
 
-    def __init__(self, native: _protocol.Schedule) -> None:
+    def __init__(self, native: Callable[[], _protocol.Schedule]) -> None:
+        # The schedule handle of the invocation the calling task serves, taken on each call.
         self._native = native
 
     async def after(self, delay: float | timedelta, action: str, *args: Any) -> str:
@@ -82,7 +83,7 @@ class Schedule:
         secs = _protocol.seconds(delay)
         if not (math.isfinite(secs) and secs >= 0):
             raise ValueError(f"delay must be a finite number of seconds, zero or more: {delay}")
-        return await self._native.after(
+        return await self._native().after(
             _protocol.milliseconds(secs), action, _codec.encode_args(args)
         )
 
@@ -95,20 +96,22 @@ class Schedule:
             when = when.timestamp()
         if not math.isfinite(when):
             raise ValueError(f"when must be a finite Unix time in seconds: {when}")
-        return await self._native.at(_protocol.milliseconds(when), action, _codec.encode_args(args))
+        return await self._native().at(
+            _protocol.milliseconds(when), action, _codec.encode_args(args)
+        )
 
     async def get(self, id: str) -> ScheduledEventInfo | None:
         """The pending schedule with `id`, or None once it ran or was cancelled."""
-        event = await self._native.get(id)
+        event = await self._native().get(id)
         return None if event is None else _event_info(event)
 
     async def list(self) -> list[ScheduledEventInfo]:
         """Every pending one-shot schedule."""
-        return [_event_info(event) for event in await self._native.list()]
+        return [_event_info(event) for event in await self._native().list()]
 
     async def cancel(self, id: str) -> bool:
         """Cancels the schedule with `id`. False when no pending schedule has it."""
-        return await self._native.cancel(id)
+        return await self._native().cancel(id)
 
 
 class Cron:
@@ -117,7 +120,8 @@ class Cron:
     it; a new cadence gives it a new next run. A run that fails is not retried, and a job whose
     action no longer exists is deleted at its next run."""
 
-    def __init__(self, native: _protocol.Cron) -> None:
+    def __init__(self, native: Callable[[], _protocol.Cron]) -> None:
+        # The cron handle of the invocation the calling task serves, taken on each call.
         self._native = native
 
     async def set(
@@ -132,7 +136,7 @@ class Cron:
     ) -> None:
         """Runs `action` with `args` on a five-field cron `expression`, in `timezone` (UTC by
         default). `max_history` runs are kept, 100 by default."""
-        await self._native.set(
+        await self._native().set(
             name, expression, timezone, action, _codec.encode_args(args), max_history
         )
 
@@ -152,25 +156,25 @@ class Cron:
             raise ValueError(
                 f"interval must be a finite number of seconds greater than zero: {interval}"
             )
-        await self._native.every(
+        await self._native().every(
             name, _protocol.milliseconds(secs), action, _codec.encode_args(args), max_history
         )
 
     async def get(self, name: str) -> CronJobInfo | None:
-        job = await self._native.get(name)
+        job = await self._native().get(name)
         return None if job is None else _job_info(job)
 
     async def delete(self, name: str) -> bool:
         """Deletes the job and its history. False when there was no such job."""
-        return await self._native.delete(name)
+        return await self._native().delete(name)
 
     async def history(self, name: str, limit: int | None = None) -> list[CronFire]:
         """The job's last `limit` runs, 20 by default, newest first."""
-        return [_cron_fire(fire) for fire in await self._native.history(name, limit)]
+        return [_cron_fire(fire) for fire in await self._native().history(name, limit)]
 
     async def list(self) -> list[CronJobInfo]:
         """Every recurring job."""
-        return [_job_info(job) for job in await self._native.list()]
+        return [_job_info(job) for job in await self._native().list()]
 
 
 def fire_info(native: _protocol.ScheduledFireInfo) -> ScheduledFireInfo:
