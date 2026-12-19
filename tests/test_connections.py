@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import logging
 
+import cbor2
 import pytest
 from fakes import (
     FakeActionEvent,
@@ -78,6 +79,17 @@ def test_on_before_connect_gets_none_when_the_client_sent_no_params(raw_params):
 
     asyncio.run(main())
     assert order == [("on_before_connect", None, [])]
+
+
+def test_params_that_do_not_decode_fail_the_connection_at_once_and_are_logged(caplog):
+    event = FakeBeforeConnectEvent(raw_params=cbor2.dumps(["$Foo", 1]))
+    with caplog.at_level(logging.ERROR, logger="rivetkit"):
+        asyncio.run(asyncio.wait_for(serve(Actor, event), 2))
+    kind, error = event.outcome
+    assert kind == "fail"
+    assert isinstance(error, ValueError)
+    assert "unknown tagged value '$Foo'" in str(error)
+    assert "decoding connection params" in caplog.text
 
 
 def test_connection_events_are_done_when_the_hooks_are_not_overridden():

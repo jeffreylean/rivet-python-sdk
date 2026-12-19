@@ -196,30 +196,48 @@ def _cbor_tag(tag: cbor2.CBORTag, _immutable: bool) -> Any:
 
 def _revived(value: Any) -> Any:
     try:
-        return _revive(value)
+        return _revive(value, {})
     except TypeError as error:
         raise ValueError(f"a set item or map key is not hashable: {error}") from error
+    except RecursionError:
+        raise ValueError("the value nests too deeply or holds itself as a key") from None
 
 
-def _revive(value: Any) -> Any:
+def _revive(value: Any, revived: dict[int, Any]) -> Any:
     if isinstance(value, float):
         if value.is_integer() and _UINT32_END <= abs(value) <= _MAX_SAFE_INTEGER:
             return int(value)
         return value
-    if isinstance(value, (list, tuple)):
-        if len(value) == 2 and isinstance(value[0], str) and value[0].startswith("$"):
-            return _tagged(value[0], value[1])
-        return [_revive(item) for item in value]
-    if isinstance(value, Mapping):
-        return {_frozen(_revive(key)): _revive(item) for key, item in value.items()}
-    if isinstance(value, (set, frozenset)):
-        return _set(_revive(item) for item in value)
     if value is cbor2.undefined:
         return None
-    return value
+    if not isinstance(value, (list, tuple, Mapping, set, frozenset)):
+        return value
+    # CBOR shared references (tags 28 and 29) put one object in many places, so a few bytes can
+    # stand for an exponential tree or a cycle. As in TypeScript's reviver, each object is walked
+    # once and recorded before its children. Python shares one empty tuple among all places, so
+    # an empty container is never looked up.
+    if value and id(value) in revived:
+        return revived[id(value)]
+    if isinstance(value, Mapping):
+        entries: dict[Any, Any] = {}
+        revived[id(value)] = entries
+        for key, item in value.items():
+            entries[_frozen(_revive(key, revived))] = _revive(item, revived)
+        return entries
+    if isinstance(value, (set, frozenset)):
+        revived[id(value)] = members = _set(_revive(item, revived) for item in value)
+        return members
+    if len(value) == 2 and isinstance(value[0], str) and value[0].startswith("$"):
+        revived[id(value)] = tagged = _tagged(value, revived)
+        return tagged
+    items: list[Any] = []
+    revived[id(value)] = items
+    items.extend(_revive(item, revived) for item in value)
+    return items
 
 
-def _tagged(name: str, payload: Any) -> Any:
+def _tagged(pair: list[Any] | tuple[Any, ...], revived: dict[int, Any]) -> Any:
+    name, payload = pair
     try:
         if name == _BIGINT:
             return int(payload)
@@ -230,11 +248,14 @@ def _tagged(name: str, payload: Any) -> Any:
         if name == _SET:
             if not isinstance(payload, (list, tuple)):
                 raise TypeError(f"its items are a {type(payload).__name__}, not a list")
-            return _set(_revive(item) for item in payload)
+            return _set(_revive(item, revived) for item in payload)
     except (TypeError, ValueError) as error:
         raise ValueError(f"malformed {name} value: {error}") from error
     if name.startswith("$$"):
-        return [name[1:], _revive(payload)]
+        escaped = [name[1:]]
+        revived[id(pair)] = escaped
+        escaped.append(_revive(payload, revived))
+        return escaped
     raise ValueError(f"unknown tagged value {name!r}")
 
 

@@ -10,6 +10,10 @@ class Mirror(Actor):
             "params": self.ctx.conn.params,
         }
 
+    @action
+    def count(self, *values):
+        return len(values)
+
 
 registry = Registry()
 registry.register("mirror", Mirror)

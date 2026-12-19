@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import math
 import re
+import time
 from datetime import datetime, timedelta, timezone
 
 import cbor2
@@ -260,3 +261,41 @@ def test_decode_args_follows_decode_positional(value, args):
 
 def test_decode_args_of_empty_bytes_is_no_arguments():
     assert _codec.decode_args(b"") == []
+
+
+def _shared(depth: int, pair) -> bytes:
+    value: list = [0]
+    for _ in range(depth):
+        value = pair(value)
+    return cbor2.dumps(value, value_sharing=True)
+
+
+@pytest.mark.parametrize(
+    "pair", [lambda v: [v, v], lambda v: ["$Set", [v, v]], lambda v: ["$$x", [v, v]]]
+)
+def test_shared_references_decode_in_time_linear_in_the_bytes(pair):
+    data = _shared(60, pair)
+    assert len(data) < 2000
+    timer = time.perf_counter()
+    _codec.decode(data)
+    assert time.perf_counter() - timer < 0.5
+
+
+def test_a_cyclic_value_decodes_to_a_cyclic_value():
+    cyclic: list = []
+    cyclic.append(cyclic)
+    value = _codec.decode(cbor2.dumps(cyclic, value_sharing=True))
+    assert value[0] is value
+
+
+def test_a_set_that_holds_a_cycle_raises_value_error():
+    cyclic: list = []
+    cyclic.append(cyclic)
+    with pytest.raises(ValueError, match="holds itself"):
+        _codec.decode(cbor2.dumps(["$Set", [cyclic]], value_sharing=True))
+
+
+def test_empty_containers_of_a_map_are_separate_lists():
+    value = _codec.decode(cbor2.dumps(cbor2.CBORTag(259, {1: [], 2: []})))
+    assert value == {1: [], 2: []}
+    assert value[1] is not value[2]

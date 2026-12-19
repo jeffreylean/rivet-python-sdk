@@ -184,11 +184,13 @@ class _Server:
 
     async def before_connect(self, event: _protocol.BeforeConnectEvent) -> None:
         invocation.set(Invocation(request=_connect_request(event)))
+        try:
+            params = _codec.decode_optional(event.params)
+        except Exception as exc:
+            self._reject(event, exc, "decoding connection params")
+            return
         await self._guard(
-            event,
-            "on_before_connect",
-            self.definition.options.on_before_connect_timeout,
-            _codec.decode_optional(event.params),
+            event, "on_before_connect", self.definition.options.on_before_connect_timeout, params
         )
 
     async def connect(self, event: _protocol.ConnectEvent) -> None:

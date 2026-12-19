@@ -1,8 +1,11 @@
 import asyncio
+import time
+import urllib.request
 from datetime import datetime, timezone
 
+import cbor2
 import pytest
-from gateway import BASE_URL
+from gateway import BASE_URL, TOKEN, call, query
 
 from rivetkit.client import Client
 
@@ -53,3 +56,29 @@ def test_a_connection_carries_values_beyond_json_both_ways(host, key, encoding):
             return await conn.reflect(*values)
 
     assert run(body, encoding) == {"types": types, "values": values, "params": PARAMS}
+
+
+def test_shared_cbor_references_in_action_args_decode_at_once(host, key):
+    value: list = [0]
+    for _ in range(40):
+        value = [value, value]
+    args = cbor2.dumps([value], value_sharing=True)
+    assert len(args) < 500
+    request = urllib.request.Request(
+        f"{BASE_URL}/gateway/mirror/action/count?{query(key)}",
+        data=b"\xa1\x64args" + args,
+        headers={"x-rivet-token": TOKEN, "x-rivet-encoding": "cbor"},
+        method="POST",
+    )
+    started = time.monotonic()
+    with urllib.request.urlopen(request, timeout=30) as response:
+        assert cbor2.loads(response.read()) == {"output": 1}
+    assert time.monotonic() - started < 5
+
+
+def test_connection_params_that_do_not_decode_fail_the_call_at_once(host, key):
+    started = time.monotonic()
+    status, body = call("mirror", "reflect", key, params=["$Foo", 1])
+    assert time.monotonic() - started < 5
+    assert status == 500
+    assert (body["group"], body["code"]) == ("core", "internal_error")
