@@ -149,15 +149,32 @@ class FakeSubscribeEvent(FakeHookEvent):
 
 
 class FakeDisconnectEvent(Once):
+    """`log` records `"close"` when the runtime closes the transport at shutdown, and
+    `close_error` is what that close raises."""
+
     kind = "disconnect"
 
     def __init__(
-        self, conn: FakeConn, *, at_shutdown: bool = False, reason: str | None = None
+        self,
+        conn: FakeConn,
+        *,
+        at_shutdown: bool = False,
+        reason: str | None = None,
+        log: list[Any] | None = None,
+        close_error: Exception | None = None,
     ) -> None:
         super().__init__()
         self.conn = conn
         self.at_shutdown = at_shutdown
         self.reason = reason
+        self.log = [] if log is None else log
+        self.close_error = close_error
+
+    async def close(self) -> None:
+        if self.at_shutdown:
+            if self.close_error is not None:
+                raise self.close_error
+            self.log.append("close")
 
     def done(self) -> None:
         self.settle("done")

@@ -356,7 +356,8 @@ class ConnectEvent(Protocol):
 
 
 class DisconnectEvent(Protocol):
-    """A connection closed. Core keeps the actor awake, and shutdown waits, until `done`."""
+    """A connection closed, or core closes it at shutdown. Core keeps the actor awake, and
+    shutdown waits, until `done`."""
 
     @property
     def kind(self) -> Literal["disconnect"]: ...
@@ -370,6 +371,11 @@ class DisconnectEvent(Protocol):
     @property
     def reason(self) -> str | None:
         """Core's close reason, such as `actor.destroyed`, or None."""
+        ...
+
+    def close(self) -> Awaitable[None]:
+        """Closes the transport with `reason` when core closes the connection at shutdown; does
+        nothing for one that closed by itself."""
         ...
 
     def done(self) -> None: ...

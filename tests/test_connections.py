@@ -223,6 +223,46 @@ def test_on_disconnect_at_shutdown_runs_past_on_connect_timeout(caplog):
     assert caplog.records == []
 
 
+@pytest.mark.parametrize("at_shutdown, closed", [(True, ["close"]), (False, [])])
+def test_the_transport_of_a_connection_closed_at_shutdown_closes_before_on_disconnect(
+    at_shutdown, closed
+):
+    order = []
+
+    class Recorder(Actor):
+        async def on_disconnect(self, conn):
+            order.append("on_disconnect")
+
+    async def main():
+        event = FakeDisconnectEvent(FakeConn(), at_shutdown=at_shutdown, log=order)
+        await serve(Recorder, event)
+        return event.outcome
+
+    assert asyncio.run(main()) == ("done", None)
+    assert order == [*closed, "on_disconnect"]
+
+
+def test_a_transport_that_fails_to_close_skips_on_disconnect_and_is_still_done(caplog):
+    ran = []
+
+    class Recorder(Actor):
+        async def on_disconnect(self, conn):
+            ran.append("on_disconnect")
+
+    async def main():
+        error = RuntimeError("the transport broke")
+        event = FakeDisconnectEvent(FakeConn(), at_shutdown=True, close_error=error)
+        await serve(Recorder, event)
+        return event.outcome
+
+    with caplog.at_level(logging.ERROR, logger="rivetkit"):
+        outcome = asyncio.run(main())
+    assert outcome == ("done", None)
+    assert ran == []
+    [record] = caplog.records
+    assert str(record.exc_info[1]) == "the transport broke"
+
+
 @pytest.mark.parametrize("error", [RuntimeError("cleanup broke"), UserError("still logged")])
 def test_a_failing_on_disconnect_is_logged_and_the_event_is_still_done(error, caplog):
     class Broken(Actor):

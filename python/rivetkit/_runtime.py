@@ -217,10 +217,17 @@ class _Server:
         )
 
     async def disconnect(self, event: _protocol.DisconnectEvent) -> None:
-        """Closes the connection's plain WebSocket, if it has one, then runs `on_disconnect`
-        with the Node adapter's limits: `on_connect_timeout`, or none for a connection closed at
-        shutdown, which runs until the actor stops. Nothing waits on its outcome, so an error is
-        only logged."""
+        """Ends a connection as the Node adapter does: closes the transport of one core closes
+        at shutdown, so the client learns the reason whatever the hook does, then the plain
+        WebSocket, if it has one, then runs `on_disconnect`. The hook has `on_connect_timeout`,
+        or no limit at shutdown, where it runs until the actor stops. A transport that fails to
+        close skips the hook. Nothing waits on the outcome, so an error is only logged."""
+        try:
+            await event.close()
+        except Exception as exc:
+            self._log_failure("closing a connection", exc)
+            event.done()
+            return
         socket = self.sockets.get(event.conn.id)
         if socket is not None:
             await socket._end(event.reason or "")

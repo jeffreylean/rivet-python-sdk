@@ -11,7 +11,7 @@ use tokio::sync::Mutex;
 
 use crate::actor::WorkRegion;
 use crate::conn::Conn;
-use crate::error::to_core_error;
+use crate::error::{to_core_error, to_py_err};
 use crate::http::RequestEvent;
 use crate::reply::OnceReply;
 use crate::runtime;
@@ -42,7 +42,7 @@ impl ActorEvents {
 		runtime::future_into_py(py, async move {
 			let mut events = inner.lock().await;
 			while let Some(event) = events.recv().await {
-				if let Some(event) = route(&ctx, event).await {
+				if let Some(event) = route(&ctx, event) {
 					return Ok(Some(event));
 				}
 			}
@@ -66,7 +66,7 @@ enum PythonEvent {
 
 /// The single place that decides which core events reach Python. Every other kind gets the
 /// Rust SDK's default reply (`handle_actor_event` and the `Actor` trait defaults) here.
-async fn route(ctx: &CoreActorContext, event: ActorEvent) -> Option<PythonEvent> {
+fn route(ctx: &CoreActorContext, event: ActorEvent) -> Option<PythonEvent> {
 	match event {
 		ActorEvent::Action {
 			name,
@@ -110,9 +110,10 @@ async fn route(ctx: &CoreActorContext, event: ActorEvent) -> Option<PythonEvent>
 				ctx, conn, None, None,
 			)));
 		}
-		// Core sends this for each connection at shutdown. It closes only the transport and
-		// sends no `ConnectionClosed`, so this is the connection's one disconnect event, as the
-		// Node adapter handles it.
+		// Core sends this for each connection at shutdown and sends no `ConnectionClosed`, so
+		// this is the connection's one disconnect event, as the Node adapter handles it. The
+		// runtime closes the transport, in the event's own task, so one slow close does not
+		// hold the events behind it.
 		ActorEvent::DisconnectConn {
 			conn_id,
 			reason,
@@ -123,11 +124,12 @@ async fn route(ctx: &CoreActorContext, event: ActorEvent) -> Option<PythonEvent>
 				reply.send(Ok(()));
 				return None;
 			};
-			let event = DisconnectEvent::new(ctx, conn, reason, Some(reply));
-			match ctx.disconnect_conn_with_reason(conn_id, reason).await {
-				Ok(()) => return Some(PythonEvent::Disconnect(event)),
-				Err(error) => event.reply.send_if_pending(Err(error)),
-			}
+			return Some(PythonEvent::Disconnect(DisconnectEvent::new(
+				ctx,
+				conn,
+				reason,
+				Some(reply),
+			)));
 		}
 		ActorEvent::SubscribeRequest {
 			conn,
@@ -330,10 +332,12 @@ impl SubscribeEvent {
 	}
 }
 
-/// A connection closed. Until `done()`, or until Python drops the event, core counts it as
-/// disconnect work: the actor does not go to sleep, and shutdown waits for it.
+/// A connection closed, or core closes it at shutdown. Until `done()`, or until Python drops
+/// the event, core counts it as disconnect work: the actor does not go to sleep, and shutdown
+/// waits for it.
 #[pyclass(frozen, name = "DisconnectEvent", module = "rivetkit._native")]
 pub(crate) struct DisconnectEvent {
+	ctx: CoreActorContext,
 	conn: ConnHandle,
 	/// Core closed the connection because the actor is going to sleep or being destroyed.
 	#[pyo3(get)]
@@ -354,6 +358,7 @@ impl DisconnectEvent {
 		reply: Option<Reply<()>>,
 	) -> Self {
 		Self {
+			ctx: ctx.clone(),
 			conn,
 			at_shutdown: reply.is_some(),
 			reason,
@@ -373,6 +378,23 @@ impl DisconnectEvent {
 	#[getter]
 	fn conn(&self) -> Conn {
 		Conn::from(self.conn.clone())
+	}
+
+	/// Closes the transport of a connection core closes at shutdown, with core's reason. Does
+	/// nothing for a connection that closed by itself.
+	fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+		let close = self
+			.at_shutdown
+			.then(|| (self.ctx.clone(), self.conn.id().to_owned(), self.reason));
+		runtime::future_into_py(py, async move {
+			match close {
+				Some((ctx, conn_id, reason)) => ctx
+					.disconnect_conn_with_reason(conn_id, reason)
+					.await
+					.map_err(to_py_err),
+				None => Ok(()),
+			}
+		})
 	}
 
 	/// Ends the event. Later calls do nothing.
