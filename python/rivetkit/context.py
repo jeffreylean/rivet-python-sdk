@@ -203,6 +203,7 @@ class ActorContext:
                 namespace=native.client_namespace,
                 pool_name=native.client_pool_name,
                 disable_metadata_lookup=True,
+                _caller=self._task_native,
             )
         return self._client
 

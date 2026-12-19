@@ -1,6 +1,6 @@
 """Host for test_gateway_tracing.py: actions, each with a span of its own, an action and a plain
-request that run SQL and make a schedule, and an action that logs. The test sets the OTel
-variables that turn trace export on."""
+request that run SQL and make a schedule, an action that logs, and one that calls another actor.
+The test sets the OTel variables that turn trace export on."""
 
 import logging
 
@@ -45,6 +45,10 @@ class Traced(Actor):
         # Above the default level of `RIVET_LOG_LEVEL`, so the record is made.
         self.ctx.log.warning("logged")
         return {name: getattr(Kept.record, name, None) for name in TRACE_FIELDS}
+
+    @action
+    async def relay(self, key):
+        return await self.ctx.client().get_or_create("traced", [key]).first()
 
     async def on_request(self, request):
         await self.ctx.sql.execute("SELECT count(*) FROM notes")

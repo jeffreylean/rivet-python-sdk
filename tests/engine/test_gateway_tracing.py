@@ -1,5 +1,6 @@
 """Trace export against a real engine: the spans of actions reach an OTLP collector, the work of
-an action or a request belongs to its span, and its log records carry the span's IDs."""
+an action or a request belongs to its span, its log records carry the span's IDs, and the actor
+it calls joins its trace."""
 
 import contextlib
 import json
@@ -163,3 +164,17 @@ def test_a_log_record_of_an_action_carries_its_ray_trace_and_span_ids(collector,
         logged = eventually(lambda: collector.actor_span("traced/logged", key))
     assert logged.attributes["rivet.ray.id"] == ray_id
     assert fields == {"ray_id": ray_id, "trace_id": logged.trace_id, "span_id": logged.span_id}
+
+
+def test_an_actor_called_from_an_action_joins_its_trace_under_a_span_of_the_call(collector, key):
+    callee_key = f"{key}-callee"
+    ray_id = f"ray-{key[:20]}"
+    with exporting(collector, every_ms=200):
+        relayed = call("traced", "relay", key, callee_key, headers={"x-rivet-ray-id": ray_id})
+        assert output(relayed) == "first"
+        relay = eventually(lambda: collector.actor_span("traced/relay", key))
+        [call_span] = eventually(lambda: collector.children(relay))
+        callee = eventually(lambda: collector.actor_span("traced/first", callee_key))
+    assert (call_span.name, call_span.trace_id) == ("traced/first", relay.trace_id)
+    assert (callee.trace_id, callee.parent_id) == (relay.trace_id, call_span.span_id)
+    assert callee.attributes["rivet.ray.id"] == ray_id

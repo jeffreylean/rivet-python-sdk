@@ -50,6 +50,7 @@ from ._retry import (
 )
 from ._settings import Settings
 from ._sugar import ActionAttributes
+from ._telemetry import RAY_ID, TRACE_CONTEXT, Caller, outbound_headers, with_outbound
 from ._transport import Closed, NetworkTransport, Socket, Transport
 from ._websocket import ActorWebSocket
 
@@ -64,9 +65,7 @@ _STALE_WAIT = 0.1
 """Seconds between those sends."""
 _METADATA_WAIT = (0.5, 15.0)
 """The first and the longest wait, in seconds, between attempts of the metadata lookup."""
-_TRACE_CONTEXT = frozenset({"traceparent", "tracestate"})
-"""Headers the client's `headers` never set, because they would pin every call to one trace."""
-_REQUEST_HEADERS = _TRACE_CONTEXT | {"x-rivet-ray-id"}
+_REQUEST_HEADERS = TRACE_CONTEXT | {RAY_ID}
 """Headers in which a request's own value wins over the client's `headers`."""
 
 
@@ -112,6 +111,7 @@ class Client:
         retry_budget: RetryBudget | None = None,
         max_input_size: int = 4096,
         _transport: Transport | None = None,
+        _caller: Callable[[], Caller] | None = None,
     ) -> None:
         if encoding not in ENCODINGS:
             raise ValueError(f"encoding must be one of {sorted(ENCODINGS)}, got {encoding!r}")
@@ -126,6 +126,8 @@ class Client:
         self._connections: set[ActorConnection] = set()
         self._tokens = Tokens(retry_budget or RetryBudget())
         self._max_input_size = max_input_size
+        self._caller = _caller
+        """The invocation a call is made from, for `ctx.client()`'s client."""
         self._closed = False
 
     async def __aenter__(self) -> Client:
@@ -247,6 +249,10 @@ class Client:
             "POST", settings, "/auth/tokens", JSON, body=_control_plane_json(request)
         )
         return _parse(lambda body: IssuedToken.from_json(json.loads(body)), response)
+
+    def _calling(self) -> Caller | None:
+        """The invocation a call is made from now, for `ctx.client()`'s client."""
+        return None if self._caller is None else self._caller()
 
     async def _settings(self) -> Settings:
         """The settings requests go with. The first call asks `/metadata`, as often as it takes:
@@ -490,14 +496,25 @@ class ActorHandle(ActionAttributes):
         for a handle by key, while the actor is not running yet or is gone, until the key
         resolves to a running actor. An action named `destroy` is not sent again after a
         restart, and an actor being destroyed is its success, not a reason to send it again.
+
+        From `ctx.client()` inside an action or a request, the call carries its ray ID and
+        trace context, under a span of the call, so the other actor joins its trace.
         """
         client = self._client
         encoding = client._encoding
         body = encoding.action_request(args)
+        caller = client._calling()
+        # Opened before the first send, so every send of the call is under one span.
+        call = None if caller is None else caller.start_call_span(self._query.name, name)
+        call_span = None if call is None else call.span
 
         async def send(last: bool) -> Any:
             settings, target = await client._target(self._query)
-            headers = {"x-rivet-encoding": encoding.name, **await self._params_header()}
+            headers = {
+                "x-rivet-encoding": encoding.name,
+                **outbound_headers(caller, call_span),
+                **await self._params_header(),
+            }
             response = await client._request(
                 "POST",
                 settings,
@@ -510,8 +527,18 @@ class ActorHandle(ActionAttributes):
             return _parse(encoding.action_output, response)
 
         if name == "destroy":
-            return await self._while_stale(send, destroying=False)
-        return await retrying(lambda: self._while_stale(send), client._tokens)
+            sending = self._while_stale(send, destroying=False)
+        else:
+            sending = retrying(lambda: self._while_stale(send), client._tokens)
+        if call is None:
+            return await sending
+        try:
+            output = await sending
+        except Exception as exc:
+            call.finish(exc)
+            raise
+        call.finish(None)
+        return output
 
     async def _while_stale(
         self, send: Callable[[bool], Awaitable[_T]], *, destroying: bool = True
@@ -606,9 +633,14 @@ class ActorHandle(ActionAttributes):
 
         For a handle by key, an error answer that says the actor is not running yet or is gone
         is not returned: the request is sent again until the key resolves to a running actor,
-        as the TypeScript client's `fetch` does."""
+        as the TypeScript client's `fetch` does.
+
+        From `ctx.client()` inside an action or a request, the request carries its ray ID and
+        trace context, unless `headers` set them: a `traceparent` or `tracestate` there keeps
+        both out."""
         client = self._client
         content = body.encode() if isinstance(body, str) else body
+        headers = with_outbound(headers or {}, outbound_headers(client._calling()))
 
         async def send(last: bool) -> tuple[Response, AsyncExitStack]:
             streamed = AsyncExitStack()
@@ -619,7 +651,7 @@ class ActorHandle(ActionAttributes):
                     settings,
                     target.path + _route("request", path),
                     params=target.params,
-                    headers={**(headers or {}), **await self._params_header()},
+                    headers={**headers, **await self._params_header()},
                     body=content,
                     # A request by key may create the actor, so it never goes twice.
                     resend=method in ("GET", "HEAD")
@@ -749,7 +781,7 @@ def _merged(request: Mapping[str, str], client: Mapping[str, str]) -> dict[str, 
     sent = {
         name: value
         for name, value in client.items()
-        if name.lower() not in kept and name.lower() not in _TRACE_CONTEXT
+        if name.lower() not in kept and name.lower() not in TRACE_CONTEXT
     }
     replaced = {name.lower() for name in sent}
     merged = {name: value for name, value in request.items() if name.lower() not in replaced}
@@ -797,7 +829,7 @@ def _error_of(response: Response, encoding: Encoding) -> Exception:
     # Errors from the gateway itself are JSON whatever the request's encoding.
     content_type = response.headers.get("content-type", "")
     answered = JSON if "application/json" in content_type else encoding
-    ray_id = response.headers.get("x-rivet-ray-id")
+    ray_id = response.headers.get(RAY_ID)
     try:
         return answered.error(response._bytes(), status_code=response.status, ray_id=ray_id)
     except ValueError:

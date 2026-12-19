@@ -576,6 +576,20 @@ class FakeCron:
 
 
 @dataclass
+class FakeCall:
+    """The span of one call to another actor. `outcome` is what `finish` got: None, or the error
+    the call failed with; `"open"` until then."""
+
+    actor: str
+    action: str
+    span: tuple[str, str, int, str | None]
+    outcome: Any = "open"
+
+    def finish(self, error: BaseException | None) -> None:
+        self.outcome = error
+
+
+@dataclass
 class FakeWorkRegion:
     """`releases` counts the calls of `release`, which core takes once and then ignores."""
 
@@ -622,6 +636,9 @@ class FakeContext:
     """For a handle bound to an invocation, the actor's own handle."""
     trace: tuple[str | None, tuple[str, str, int, str | None] | None] | None = None
     """The invocation's native trace context: `(ray_id, (trace_id, span_id, flags, tracestate))`."""
+    call_span: tuple[str, str, int, str | None] | None = None
+    """The span each call to another actor gets; None opens none, as when tracing is off."""
+    calls: list[FakeCall] = field(default_factory=list)
 
     def bound(self, **fields: Any) -> FakeContext:
         """A handle of this actor bound to an invocation, as core gives one with an action or a
@@ -633,6 +650,12 @@ class FakeContext:
 
     def invocation_trace_context(self):
         return self.trace
+
+    def start_call_span(self, actor_name: str, action_name: str) -> FakeCall | None:
+        if self.call_span is None:
+            return None
+        self.calls.append(FakeCall(actor_name, action_name, self.call_span))
+        return self.calls[-1]
 
     @property
     def aborted(self) -> bool:

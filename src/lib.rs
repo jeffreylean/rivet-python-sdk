@@ -22,6 +22,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	m.add_class::<registry::Registry>()?;
 	m.add_class::<actor::ActorStart>()?;
 	m.add_class::<actor::ActorContext>()?;
+	m.add_class::<actor::OutboundCall>()?;
 	m.add_class::<actor::WorkRegion>()?;
 	m.add_class::<events::ActorEvents>()?;
 	m.add_class::<events::ActionEvent>()?;

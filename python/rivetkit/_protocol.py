@@ -201,6 +201,19 @@ TraceContext = tuple[Union[str, None], Union[SpanContext, None]]
 tracing records one."""
 
 
+class OutboundCall(Protocol):
+    """The span of one call from an invocation out to another actor, open until `finish`."""
+
+    @property
+    def span(self) -> SpanContext | None:
+        """The call's span, for the callee to parent to; None when the call is not sampled."""
+        ...
+
+    def finish(self, error: BaseException | None) -> None:
+        """Records how the call ended: `error` is what it failed with, or None."""
+        ...
+
+
 class WorkRegion(Protocol):
     def release(self) -> None:
         """Ends the work. Later calls do nothing."""
@@ -294,6 +307,11 @@ class ActorContext(Protocol):
     def invocation_trace_context(self) -> TraceContext | None:
         """The trace context of the invocation this handle serves, while it runs. None for the
         actor's own handle."""
+        ...
+
+    def start_call_span(self, actor_name: str, action_name: str) -> OutboundCall | None:
+        """Opens the span of one call from the invocation this handle serves to another actor.
+        None for the actor's own handle, and when tracing records nothing."""
         ...
 
 

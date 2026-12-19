@@ -1,14 +1,18 @@
 """Tracing: the work of an action or a plain request goes through the handle core bound to its
-invocation, so it belongs to that invocation in traces, and its log records carry the
-invocation's ray, trace and span IDs. Driven through the fakes."""
+invocation, so it belongs to that invocation in traces, its log records carry the invocation's
+ray, trace and span IDs, and its calls to other actors carry them on. Driven through the fakes,
+with calls to a gateway stand-in."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 
+import pytest
 from fakes import (
     FakeActionEvent,
+    FakeCall,
+    FakeContext,
     FakeCron,
     FakeDatabase,
     FakeRequestEvent,
@@ -16,9 +20,11 @@ from fakes import (
     FakeStart,
     running,
     serve,
+    until,
 )
+from loopback import http_gateway
 
-from rivetkit import Actor, Response, action
+from rivetkit import Actor, Response, UserError, _codec, action
 
 
 class Worker(Actor):
@@ -200,3 +206,118 @@ def test_the_callers_extra_wins_over_the_trace_fields(caplog):
         asyncio.run(main())
     [record] = caplog.records
     assert trace_fields(record) == {"ray_id": "own", "trace_id": TRACE_ID, "span_id": SPAN_ID}
+
+
+CALL_SPAN = (TRACE_ID, "b7ad6b7169203331", 1, "vendor=1")
+"""The span core opens for a call to another actor."""
+
+
+class Caller(Actor):
+    """Calls actor `echo` through `ctx.client()`: action `name`, or a plain request. With
+    `calls_on_wake`, `on_wake` calls `echo` too, in the background."""
+
+    calls_on_wake = False
+
+    @action
+    async def call(self, name, *args):
+        return await self.ctx.client().get_or_create("echo", ["k"]).action(name, *args)
+
+    @action
+    async def fetch(self, headers=None):
+        response = await self.ctx.client().get_or_create("echo", ["k"]).fetch(headers=headers)
+        return response.status
+
+    def on_wake(self):
+        if Caller.calls_on_wake:
+            self.ctx.wait_until(self.call("echo"))
+
+
+def calls_through_the_gateway(event_of=None, *, on_wake=False):
+    """Runs a `Caller` start whose client reaches a gateway stand-in, with the event
+    `event_of(start)` gives, until the gateway saw one request. Returns the start, the outcome of
+    the event and that request."""
+
+    async def main(endpoint, seen):
+        start = FakeStart(ctx=FakeContext(client_endpoint=endpoint))
+        event = None if event_of is None else event_of(start)
+        async with running(Caller, start=start):
+            if event is not None:
+                await start.events.push(event).answered()
+            await until(lambda: seen)
+        return start, None if event is None else event.outcome
+
+    Caller.calls_on_wake = on_wake
+    with http_gateway() as (endpoint, seen):
+        start, outcome = asyncio.run(main(endpoint, seen))
+    [request] = seen
+    return start, outcome, request
+
+
+def telemetry(request):
+    names = ("x-rivet-ray-id", "traceparent", "tracestate")
+    return {name: request.headers[name] for name in names if name in request.headers}
+
+
+def test_an_action_call_carries_the_ray_id_and_the_trace_context_of_its_call_span():
+    def event(start):
+        handle = start.ctx.bound(trace=TRACED, call_span=CALL_SPAN)
+        return FakeActionEvent("call", "echo", 1, ctx=handle)
+
+    start, outcome, request = calls_through_the_gateway(event)
+    assert outcome == ("reply", _codec.encode([1]))
+    assert telemetry(request) == {
+        "x-rivet-ray-id": "ray-1",
+        "traceparent": f"00-{TRACE_ID}-b7ad6b7169203331-01",
+        "tracestate": "vendor=1",
+    }
+    assert start.ctx.calls == [FakeCall("echo", "echo", CALL_SPAN, outcome=None)]
+
+
+def test_a_call_that_fails_finishes_its_span_with_the_error():
+    def event(start):
+        handle = start.ctx.bound(trace=TRACED, call_span=CALL_SPAN)
+        return FakeActionEvent("call", "refuse", ctx=handle)
+
+    start, (kind, error), _ = calls_through_the_gateway(event)
+    assert kind == "fail" and isinstance(error, UserError)
+    assert [call.outcome for call in start.ctx.calls] == [error]
+
+
+def test_a_call_without_a_span_of_its_own_carries_the_invocations_span():
+    def event(start):
+        return FakeActionEvent("call", "echo", ctx=start.ctx.bound(trace=TRACED))
+
+    _, _, request = calls_through_the_gateway(event)
+    assert telemetry(request) == {
+        "x-rivet-ray-id": "ray-1",
+        "traceparent": f"00-{TRACE_ID}-{SPAN_ID}-01",
+    }
+
+
+def test_a_call_outside_an_invocation_carries_no_trace():
+    _, _, request = calls_through_the_gateway(on_wake=True)
+    assert telemetry(request) == {}
+
+
+@pytest.mark.parametrize(
+    ("own", "sent"),
+    [
+        ({}, {"x-rivet-ray-id": "ray-1", "traceparent": f"00-{TRACE_ID}-{SPAN_ID}-01"}),
+        # The request's own trace context describes one span, so none of the action's joins it.
+        ({"TraceState": "mine=1"}, {"x-rivet-ray-id": "ray-1", "tracestate": "mine=1"}),
+        (
+            {"X-Rivet-Ray-Id": "own"},
+            {"x-rivet-ray-id": "own", "traceparent": f"00-{TRACE_ID}-{SPAN_ID}-01"},
+        ),
+    ],
+)
+def test_a_plain_request_carries_the_trace_unless_its_own_headers_set_it(own, sent):
+    def event(start):
+        handle = start.ctx.bound(trace=TRACED, call_span=CALL_SPAN)
+        return FakeActionEvent("fetch", own, ctx=handle)
+
+    start, outcome, request = calls_through_the_gateway(event)
+    assert outcome == ("reply", _codec.encode(418))
+    assert telemetry(request) == sent
+    # A plain request gets no span of its own, as in the TypeScript client.
+    assert start.ctx.calls == []

@@ -7,7 +7,7 @@ use pyo3_async_runtimes::TaskLocals;
 use rivet_error::RivetError;
 use rivetkit_core::{
 	ActorContext as CoreActorContext, ActorForkStart, ActorInvocationSpanContext, ActorKey,
-	ActorKeySegment, ActorWorkKind, ActorWorkRegion, ForkLink, StateDelta,
+	ActorKeySegment, ActorWorkKind, ActorWorkRegion, ForkLink, OutboundCallInvocation, StateDelta,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -126,6 +126,18 @@ impl ActorContext {
 		self.inner
 			.invocation_trace_context()
 			.map(|trace| (trace.ray_id, trace.span.map(span_context)))
+	}
+
+	/// Opens the span of one call from the invocation this handle serves to action
+	/// `action_name` of actor `actor_name`. None for the actor's own handle, and when tracing
+	/// records nothing.
+	fn start_call_span(&self, actor_name: &str, action_name: &str) -> Option<OutboundCall> {
+		self.inner
+			.start_call_span(actor_name, action_name)
+			.map(|call| OutboundCall {
+				span: call.span_context().map(span_context),
+				call: Mutex::new(Some(call)),
+			})
 	}
 
 	#[getter]
@@ -385,6 +397,37 @@ fn js_number(value: f64) -> String {
 	match written.split_once('e') {
 		Some((digits, exponent)) if !exponent.starts_with('-') => format!("{digits}e+{exponent}"),
 		_ => written,
+	}
+}
+
+/// The span of one call from an invocation out to another actor, open until `finish`. A call
+/// dropped unfinished is recorded as abandoned.
+#[pyclass(frozen, name = "OutboundCall", module = "rivetkit._native")]
+pub(crate) struct OutboundCall {
+	span: Option<SpanContext>,
+	call: Mutex<Option<OutboundCallInvocation>>,
+}
+
+#[pymethods]
+impl OutboundCall {
+	/// The `SpanContext` of the call's span, for the callee to parent to; None when the call is
+	/// not sampled.
+	#[getter]
+	fn span(&self) -> Option<SpanContext> {
+		self.span.clone()
+	}
+
+	/// Records how the call ended: `error` is what it failed with, or None. Later calls do
+	/// nothing.
+	fn finish(&self, error: Option<&Bound<'_, PyAny>>) {
+		let call = self
+			.call
+			.lock()
+			.unwrap_or_else(PoisonError::into_inner)
+			.take();
+		if let Some(call) = call {
+			call.finish(error.map(to_core_error).as_ref());
+		}
 	}
 }
 

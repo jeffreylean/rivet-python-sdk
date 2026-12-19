@@ -883,6 +883,8 @@ class Teller(Actor):
 
 An error the other actor raises arrives as a `RivetError` or `UserError`. When the action does not catch a `UserError`, the original caller gets the same code, message and metadata.
 
+A call made in an action or a plain HTTP request continues its trace, as in Rivet's TypeScript runtime. An action call sends the ray ID the caller came with as `x-rivet-ray-id`, and while [tracing](#tracing) records it, gets a span of its own, named `{actor}/{action}` under the caller's span, and sends that span as `traceparent` and `tracestate`. The span records whether the call failed. `fetch` and `stream` send the caller's ray ID and span, but a header you pass wins: your `traceparent` or `tracestate` keeps both out. Calls made elsewhere, such as in `on_wake`, send none of them.
+
 ### Forking
 
 A fork is a new actor that starts with everything another actor had saved: its SQLite database, and with it the schedules and cron jobs that Rivet keeps there. The fork gets its own ID and key, starts at once, and then runs on its own. Writes to one actor never reach the other. Both actors run the copied schedules and cron jobs, unless the fork's `on_fork` cancels them.
@@ -1029,7 +1031,7 @@ OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
 
 Rivet's `docs/general/content/tracing.mdx` describes them. Each action, each plain HTTP request and each scheduled run gets a span. An action's span is named `{actor}/{action}`, such as `counter/increment`, and a plain request's `{actor}/onRequest`. The host sends spans in the background, so a slow or unreachable collector does not hold up actors. When export cannot start, for example with an unknown protocol, the host logs a warning and runs without it.
 
-The work an action or a plain request does belongs to its span, as in Rivet's TypeScript runtime. Each SQL statement and transaction step gets a span under it, such as `rivet.sqlite.execute`, and the run of a schedule or a cron job it makes links back to it. Work outside them, such as in `on_wake`, gets no SQL spans.
+The work an action or a plain request does belongs to its span, as in Rivet's TypeScript runtime. Each SQL statement and transaction step gets a span under it, such as `rivet.sqlite.execute`, and the run of a schedule or a cron job it makes links back to it. Work outside them, such as in `on_wake`, gets no SQL spans. A call to another actor gets a span under it too, and the other actor's span joins the same trace. See [Calling other actors](#calling-other-actors).
 
 `registry.start()` exports the spans still queued once serving ended, and waits at most 5 seconds for the collector. A process that calls `await registry.serve()` itself does not, because export belongs to the whole process, which can serve more than one registry. Such a process can lose the spans of its last seconds.
 
@@ -1042,6 +1044,5 @@ The work an action or a plain request does belongs to its span, as in Rivet's Ty
 - In the client: the BARE encoding, queues, the SSE transport, and typed clients.
 - Serverless hosts. Rivet 3.1.4 disables serverless, so a host is always a node. See [Running in production](#running-in-production).
 - Connection settings in code. The environment variables are the only way to set the endpoint, the token, the namespace and the pool.
-- Spans for calls to other actors. Rivet's Node binding records them.
 - Spans of your own code joined to Rivet's traces.
 - Platforms other than the four in [Install](#install): Linux with glibc 2.28 or later on x86_64 and aarch64, and macOS on Apple silicon and Intel. Nothing covers Windows, Linux with musl, such as Alpine, or free-threaded Python. The CI workflow that builds and tests these wheels has not run yet.
