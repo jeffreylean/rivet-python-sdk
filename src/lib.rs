@@ -11,6 +11,7 @@ mod reply;
 mod runtime;
 mod schedule;
 mod sql;
+mod task;
 mod telemetry;
 mod websocket;
 

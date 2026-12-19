@@ -14,6 +14,7 @@ use crate::actor::{ActorStart, start_error};
 use crate::error::{py_err_to_core, to_py_err};
 use crate::reply::OnceReply;
 use crate::runtime;
+use crate::task;
 
 #[pyclass(name = "Registry", module = "rivetkit._native")]
 pub(crate) struct Registry {
@@ -216,7 +217,7 @@ async fn run_entry(
 			.ok_or_else(|| PyRuntimeError::new_err("actor started before serve()"))?;
 		let start = ActorStart::new(py, start, startup)?;
 		let coro = entry.bind(py).call1((start,))?;
-		pyo3_async_runtimes::into_future_with_locals(locals, coro)
+		task::run_task(locals, coro)
 	})?;
 	future.await?;
 	Ok(())
