@@ -52,6 +52,10 @@ _LEGACY_RESTARTS = {
 
 _STALE_ACTOR_CODES = {"not_found", "starting", "stopping", "not_configured", "dropped_reply"}
 
+_ATTEMPTS = 5
+_FIRST_WAIT = 0.025
+_LONGEST_WAIT = 0.2
+
 
 def boundary(error: BaseException) -> Boundary | None:
     current: BaseException | None = error
@@ -132,11 +136,6 @@ def is_stale_actor(error: RivetError, *, destroying: bool = True) -> bool:
     )
 
 
-def delay(attempt: int, *, first: float, most: float, hint: float | None = None) -> float:
-    backoff = min(first * 2**attempt, most)
-    return max(backoff / 2 + random.random() * backoff / 2, hint or 0.0)
-
-
 @dataclass(frozen=True)
 class RetryBudget:
     """How many retries of refused calls a client may spend, as a share of its calls.
@@ -177,18 +176,17 @@ async def retrying(
     tokens: Tokens,
     *,
     retryable: Callable[[BaseException], bool] = is_request_retry,
-    attempts: int = 5,
-    first: float = 0.025,
-    most: float = 0.2,
 ) -> _T:
     tokens.deposit()
-    for attempt in range(attempts):
+    for attempt in range(1, _ATTEMPTS + 1):
         try:
             return await run()
         except Exception as error:
-            if not retryable(error) or attempt == attempts - 1 or not tokens.withdraw():
+            if not retryable(error) or attempt == _ATTEMPTS or not tokens.withdraw():
                 raise
-            await asyncio.sleep(delay(attempt, first=first, most=most, hint=retry_after(error)))
+            wait = backoff(attempt, first=_FIRST_WAIT, most=_LONGEST_WAIT)
+            jittered = wait / 2 + random.random() * wait / 2
+            await asyncio.sleep(max(jittered, retry_after(error) or 0.0))
     raise AssertionError("unreachable")
 
 
