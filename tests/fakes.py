@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import itertools
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -82,12 +83,15 @@ class FakeActionEvent(Once):
         raw_args: bytes | None = None,
         conn: FakeConn | None = None,
         scheduled_fire: FakeFireInfo | None = None,
+        ctx: FakeContext | None = None,
     ) -> None:
         super().__init__()
         self.name = name
         self.args = _codec.encode_args(args) if raw_args is None else raw_args
         self.conn = conn
         self.scheduled_fire = scheduled_fire
+        self.ctx = ctx
+        """The handle core bound to the action's invocation; None leaves the actor's own."""
 
     def reply(self, output: bytes) -> None:
         self.settle("reply", output)
@@ -244,9 +248,13 @@ class FakeRequestEvent(Once):
         url: str = "/",
         headers: dict[str, str] | None = None,
         body: bytes = b"",
+        *,
+        ctx: FakeContext | None = None,
     ) -> None:
         super().__init__()
         self.start = start
+        self.ctx = ctx
+        """The handle core bound to the request's invocation; None leaves the actor's own."""
         self.method = method
         self.url = url
         self.headers = headers or {}
@@ -610,6 +618,16 @@ class FakeContext:
     startup_stop: Literal["sleep", "destroy"] | None = None
     """Why the engine stopped the start, once `stop_start` ran."""
     startup_stopped: asyncio.Event = field(default_factory=asyncio.Event)
+    actor: FakeContext | None = None
+    """For a handle bound to an invocation, the actor's own handle."""
+
+    def bound(self, **fields: Any) -> FakeContext:
+        """A handle of this actor bound to an invocation, as core gives one with an action or a
+        request. It shares everything with this one but the `fields` given."""
+        return dataclasses.replace(self, actor=self, **fields)
+
+    def same_actor(self, other: FakeContext) -> bool:
+        return (self.actor or self) is (other.actor or other)
 
     @property
     def aborted(self) -> bool:

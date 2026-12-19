@@ -10,7 +10,7 @@ use rivetkit_core::{
 };
 use tokio::sync::Mutex;
 
-use crate::actor::WorkRegion;
+use crate::actor::{ActorContext, WorkRegion};
 use crate::conn::Conn;
 use crate::error::{to_core_error, to_py_err};
 use crate::http::{RequestEvent, headers};
@@ -74,10 +74,11 @@ fn route(ctx: &CoreActorContext, event: ActorEvent) -> Option<PythonEvent> {
 			args,
 			conn,
 			scheduled_fire,
+			invocation_telemetry,
 			reply,
-			..
 		} => {
 			return Some(PythonEvent::Action(ActionEvent {
+				ctx: ctx.clone().with_invocation_telemetry(invocation_telemetry),
 				name,
 				args,
 				conn,
@@ -156,7 +157,12 @@ fn route(ctx: &CoreActorContext, event: ActorEvent) -> Option<PythonEvent> {
 			}));
 		}
 		ActorEvent::RunWake { reply, .. } => reply.send(Ok(())),
-		ActorEvent::HttpRequest { request, reply, .. } => {
+		ActorEvent::HttpRequest {
+			request,
+			invocation_telemetry,
+			reply,
+		} => {
+			let ctx = ctx.clone().with_invocation_telemetry(invocation_telemetry);
 			return Some(PythonEvent::Request(RequestEvent::new(ctx, request, reply)));
 		}
 		ActorEvent::QueueSend { name, reply, .. } => reply.send(Err(ActorRuntime::NotFound {
@@ -204,6 +210,8 @@ fn not_configured<T>(reply: Reply<T>, component: &str) {
 
 #[pyclass(frozen, name = "ActionEvent", module = "rivetkit._native")]
 pub(crate) struct ActionEvent {
+	/// The actor's handle bound to the invocation core runs the action as.
+	ctx: CoreActorContext,
 	#[pyo3(get)]
 	name: String,
 	args: Vec<u8>,
@@ -217,6 +225,13 @@ impl ActionEvent {
 	#[classattr]
 	fn kind() -> &'static str {
 		"action"
+	}
+
+	/// The actor's handle bound to the action's invocation: SQL statements and schedules made
+	/// through it belong to the action in traces.
+	#[getter]
+	fn ctx(&self) -> ActorContext {
+		ActorContext::from(self.ctx.clone())
 	}
 
 	/// The CBOR-encoded arguments, as the client sent them.

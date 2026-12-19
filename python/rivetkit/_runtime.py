@@ -139,6 +139,7 @@ class _Server:
             Invocation(
                 conn=None if event.conn is None else Conn(event.conn),
                 scheduled_fire=None if fire is None else fire_info(fire),
+                native=event.ctx,
             )
         )
         try:
@@ -285,7 +286,7 @@ class _Server:
         request = Request(
             event.method, event.url, event.headers, event.body, signal=AbortSignal(event)
         )
-        invocation.set(Invocation(conn=conn, request=request))
+        invocation.set(Invocation(conn=conn, request=request, native=event.ctx))
         try:
             response = await self._within_action_timeout(_call(self.actor.on_request, request))
             if not isinstance(response, Response):

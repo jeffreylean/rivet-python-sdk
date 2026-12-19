@@ -11,6 +11,7 @@ use rivetkit_core::{
 };
 use tokio::sync::{Mutex, mpsc};
 
+use crate::actor::ActorContext;
 use crate::conn::Conn;
 use crate::error::{to_core_error, to_py_err};
 use crate::reply::OnceReply;
@@ -31,6 +32,7 @@ pub(crate) fn headers(request: &Request) -> HashMap<String, String> {
 /// A plain HTTP request. Core creates no connection for it; `connect` opens one.
 #[pyclass(frozen, name = "RequestEvent", module = "rivetkit._native")]
 pub(crate) struct RequestEvent {
+	/// The actor's handle bound to the invocation core runs the request as.
 	ctx: CoreActorContext,
 	request: Box<Request>,
 	reply: OnceReply<ActorHttpResponse>,
@@ -38,12 +40,12 @@ pub(crate) struct RequestEvent {
 
 impl RequestEvent {
 	pub(crate) fn new(
-		ctx: &CoreActorContext,
+		ctx: CoreActorContext,
 		request: Request,
 		reply: Reply<ActorHttpResponse>,
 	) -> Self {
 		Self {
-			ctx: ctx.clone(),
+			ctx,
 			request: Box::new(request),
 			reply: OnceReply::new(Some(reply)),
 		}
@@ -55,6 +57,12 @@ impl RequestEvent {
 	#[classattr]
 	fn kind() -> &'static str {
 		"request"
+	}
+
+	/// The actor's handle bound to the request's invocation, as `ActionEvent.ctx` is.
+	#[getter]
+	fn ctx(&self) -> ActorContext {
+		ActorContext::from(self.ctx.clone())
 	}
 
 	#[getter]

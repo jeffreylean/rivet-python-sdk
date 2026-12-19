@@ -1,15 +1,28 @@
-"""Trace export against a real engine: the spans of actions reach an OTLP collector."""
+"""Trace export against a real engine: the spans of actions reach an OTLP collector, and the
+work of an action or a request belongs to its span."""
 
 import contextlib
 import json
 import threading
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from gateway import Host, call, eventually
+from gateway import Host, call, eventually, fetch
 
 HOST_SCRIPT = Path(__file__).parent / "hosts" / "tracing_host.py"
+
+
+@dataclass(frozen=True)
+class Span:
+    name: str
+    trace_id: str
+    span_id: str
+    parent_id: str
+    attributes: dict
+    links: tuple[tuple[str, str], ...]
+    """`(trace_id, span_id)` of each linked span."""
 
 
 class Collector(ThreadingHTTPServer):
@@ -20,15 +33,42 @@ class Collector(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), _Export)
         self.bodies: list[bytes] = []
 
-    def span_names(self) -> set[str]:
-        """The names of the spans exported so far, from OTLP JSON bodies."""
-        return {
-            span["name"]
+    def spans(self) -> list[Span]:
+        """The spans exported so far, from OTLP JSON bodies."""
+        return [
+            Span(
+                name=span["name"],
+                trace_id=span["traceId"],
+                span_id=span["spanId"],
+                parent_id=span.get("parentSpanId", ""),
+                attributes={
+                    attribute["key"]: next(iter(attribute["value"].values()), None)
+                    for attribute in span.get("attributes", [])
+                },
+                links=tuple((link["traceId"], link["spanId"]) for link in span.get("links", [])),
+            )
             for body in list(self.bodies)
             for resource in json.loads(body).get("resourceSpans", [])
             for scope in resource.get("scopeSpans", [])
             for span in scope.get("spans", [])
-        }
+        ]
+
+    def span_names(self) -> set[str]:
+        return {span.name for span in self.spans()}
+
+    def actor_span(self, name: str, key: str) -> Span | None:
+        """The span `name` of the actor with `key`, once exported."""
+        return next(
+            (
+                span
+                for span in self.spans()
+                if span.name == name and span.attributes.get("rivet.actor.key") == key
+            ),
+            None,
+        )
+
+    def children(self, parent: Span) -> list[Span]:
+        return [span for span in self.spans() if span.parent_id == parent.span_id]
 
 
 class _Export(BaseHTTPRequestHandler):
@@ -95,3 +135,22 @@ def test_start_exports_the_queued_spans_before_the_host_exits(collector, key):
         assert output(call("traced", "second", key)) == "second"
         host.stop()
     assert "traced/second" in collector.span_names()
+
+
+def test_an_actions_sql_is_under_its_span_and_its_schedule_links_back_to_it(collector, key):
+    with exporting(collector, every_ms=200):
+        assert output(call("traced", "write", key)) == "write"
+        write = eventually(lambda: collector.actor_span("traced/write", key))
+        [sql] = eventually(lambda: collector.children(write))
+        scheduled = eventually(lambda: collector.actor_span("traced/scheduled", key))
+    assert (sql.name, sql.trace_id) == ("rivet.sqlite.execute", write.trace_id)
+    assert scheduled.links == ((write.trace_id, write.span_id),)
+
+
+def test_a_plain_requests_sql_is_under_its_span(collector, key):
+    with exporting(collector, every_ms=200):
+        status, _, body = fetch("traced", key, "/count")
+        assert (status, body) == (200, b"counted")
+        request = eventually(lambda: collector.actor_span("traced/onRequest", key))
+        [sql] = eventually(lambda: collector.children(request))
+    assert (sql.name, sql.trace_id) == ("rivet.sqlite.execute", request.trace_id)

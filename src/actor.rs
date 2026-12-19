@@ -48,7 +48,7 @@ impl ActorStart {
 	) -> PyResult<Self> {
 		let events = ActorEvents::new(start.ctx.clone(), start.events);
 		Ok(Self {
-			ctx: Py::new(py, ActorContext { inner: start.ctx })?,
+			ctx: Py::new(py, ActorContext::from(start.ctx))?,
 			input: start.input,
 			is_new: start.is_new,
 			events: Py::new(py, events)?,
@@ -101,13 +101,25 @@ pub(crate) fn start_error(error: &anyhow::Error) -> anyhow::Error {
 	anyhow::Error::new(RivetError::extract(error))
 }
 
+/// A handle of a running actor: the actor's own, or one core bound to an invocation of it.
 #[pyclass(frozen, name = "ActorContext", module = "rivetkit._native")]
 pub(crate) struct ActorContext {
 	inner: CoreActorContext,
 }
 
+impl From<CoreActorContext> for ActorContext {
+	fn from(inner: CoreActorContext) -> Self {
+		Self { inner }
+	}
+}
+
 #[pymethods]
 impl ActorContext {
+	/// True when `other` is a handle of the same start of the same actor.
+	fn same_actor(&self, other: &ActorContext) -> bool {
+		self.inner.is_same_instance(&other.inner)
+	}
+
 	#[getter]
 	fn actor_id(&self) -> &str {
 		self.inner.actor_id()
@@ -166,9 +178,10 @@ impl ActorContext {
 		self.inner.client_pool_name()
 	}
 
+	/// The database; on an invocation's handle, its statements belong to that invocation.
 	#[getter]
 	fn sql(&self) -> Database {
-		Database::new(self.inner.sql().clone())
+		Database::new(self.inner.invocation_sql())
 	}
 
 	#[getter]

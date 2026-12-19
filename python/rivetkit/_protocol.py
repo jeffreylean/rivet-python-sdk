@@ -199,6 +199,10 @@ class WorkRegion(Protocol):
 
 
 class ActorContext(Protocol):
+    """A handle of a running actor: the actor's own, or one core bound to an invocation of it,
+    an action or a plain request, through which the invocation's work belongs to it in
+    traces."""
+
     @property
     def actor_id(self) -> str: ...
     @property
@@ -274,6 +278,10 @@ class ActorContext(Protocol):
         `keep_awake` and `websocket` work also keep the actor from going to sleep."""
         ...
 
+    def same_actor(self, other: ActorContext) -> bool:
+        """True when `other` is a handle of the same start of the same actor."""
+        ...
+
 
 def seconds(value: float | timedelta) -> float:
     """A duration the user gave, as a number of seconds or a `timedelta`, in seconds."""
@@ -309,6 +317,11 @@ class ActionEvent(Protocol):
 
     @property
     def kind(self) -> Literal["action"]: ...
+    @property
+    def ctx(self) -> ActorContext:
+        """The actor's handle bound to the action's invocation."""
+        ...
+
     @property
     def name(self) -> str: ...
     @property
@@ -431,6 +444,11 @@ class RequestEvent(Protocol):
 
     @property
     def kind(self) -> Literal["request"]: ...
+    @property
+    def ctx(self) -> ActorContext:
+        """The actor's handle bound to the request's invocation."""
+        ...
+
     @property
     def method(self) -> str: ...
     @property

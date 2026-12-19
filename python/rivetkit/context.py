@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Collection, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal, TypeVar, cast
 
 from . import _codec, _protocol
 from ._logging import ActorLog
@@ -31,12 +31,14 @@ cancellation is left behind then, so it cannot hold the end forever."""
 
 @dataclass(frozen=True)
 class Invocation:
-    """What runs in the current task: the connection and the request behind it, and the
-    schedule that fired an action."""
+    """What runs in the current task: the connection and the request behind it, the schedule
+    that fired an action, and the native handle core bound to an action or a plain request."""
 
     conn: Conn | None = None
     request: Request | None = None
     scheduled_fire: ScheduledFireInfo | None = None
+    native: _protocol.ActorContext | None = None
+    """What the invocation does through it belongs to the invocation in traces."""
 
 
 invocation: ContextVar[Invocation] = ContextVar("rivetkit_invocation", default=Invocation())
@@ -48,11 +50,11 @@ class ActorContext:
 
     def __init__(self, native: _protocol.ActorContext) -> None:
         self._native = native
-        self.sql = Sql(native.sql)
+        self.sql = Sql(cast(_protocol.Database, _TaskPart(self, "sql")))
         """The actor's SQLite database, its only durable storage."""
-        self.schedule = Schedule(native.schedule)
+        self.schedule = Schedule(cast(_protocol.Schedule, _TaskPart(self, "schedule")))
         """One-shot schedules: an action of this actor that runs once, later."""
-        self.cron = Cron(native.cron)
+        self.cron = Cron(cast(_protocol.Cron, _TaskPart(self, "cron")))
         """Recurring jobs: an action of this actor that runs again and again."""
         self.abort_signal = AbortSignal(native)
         self.log = ActorLog(
@@ -201,6 +203,16 @@ class ActorContext:
             )
         return self._client
 
+    def _task_native(self) -> _protocol.ActorContext:
+        """The native handle the running task works through: the one core bound to the action
+        or plain request the task serves, when that is one of this actor's, else the actor's
+        own. Work through it, such as SQL and schedules, then belongs to that invocation in
+        traces, as the TypeScript runtime's `#actorContextForOperation` makes it."""
+        bound = invocation.get().native
+        if bound is not None and bound.same_actor(self._native):
+            return bound
+        return self._native
+
     async def _close(self) -> None:
         """Ends what the actor started: cancels the background tasks still running and waits
         for them, then closes the client."""
@@ -209,6 +221,18 @@ class ActorContext:
         )
         if self._client is not None:
             await self._client.close()
+
+
+class _TaskPart:
+    """The part `name` of the actor's native handle, its database, schedules or cron jobs,
+    taken from `ActorContext._task_native` on each call."""
+
+    def __init__(self, ctx: ActorContext, name: str) -> None:
+        self._ctx = ctx
+        self._name = name
+
+    def __getattr__(self, method: str) -> Any:
+        return getattr(getattr(self._ctx._task_native(), self._name), method)
 
 
 async def _cancel_and_wait(tasks: Collection[asyncio.Future[Any]], what: str) -> None:

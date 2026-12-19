@@ -1027,7 +1027,9 @@ OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | Sampling. |
 | `OTEL_SDK_DISABLED=true` | Turns export off. |
 
-Rivet's `docs/general/content/tracing.mdx` describes them. Each action, each plain HTTP request and each scheduled run gets a span. An action's span is named `{actor}/{action}`, such as `counter/increment`. The host sends spans in the background, so a slow or unreachable collector does not hold up actors. When export cannot start, for example with an unknown protocol, the host logs a warning and runs without it.
+Rivet's `docs/general/content/tracing.mdx` describes them. Each action, each plain HTTP request and each scheduled run gets a span. An action's span is named `{actor}/{action}`, such as `counter/increment`, and a plain request's `{actor}/onRequest`. The host sends spans in the background, so a slow or unreachable collector does not hold up actors. When export cannot start, for example with an unknown protocol, the host logs a warning and runs without it.
+
+The work an action or a plain request does belongs to its span, as in Rivet's TypeScript runtime. Each SQL statement and transaction step gets a span under it, such as `rivet.sqlite.execute`, and the run of a schedule or a cron job it makes links back to it. Work outside them, such as in `on_wake`, gets no SQL spans.
 
 `registry.start()` exports the spans still queued once serving ended, and waits at most 5 seconds for the collector. A process that calls `await registry.serve()` itself does not, because export belongs to the whole process, which can serve more than one registry. Such a process can lose the spans of its last seconds.
 
@@ -1040,7 +1042,7 @@ Rivet's `docs/general/content/tracing.mdx` describes them. Each action, each pla
 - In the client: the BARE encoding, queues, the SSE transport, and typed clients.
 - Serverless hosts. Rivet 3.1.4 disables serverless, so a host is always a node. See [Running in production](#running-in-production).
 - Connection settings in code. The environment variables are the only way to set the endpoint, the token, the namespace and the pool.
-- Spans for SQL statements and for calls to other actors. Rivet's Node binding records both.
+- Spans for calls to other actors. Rivet's Node binding records them.
 - Spans of your own code joined to Rivet's traces.
 - Ray IDs in log lines.
 - Platforms other than the four in [Install](#install): Linux with glibc 2.28 or later on x86_64 and aarch64, and macOS on Apple silicon and Intel. Nothing covers Windows, Linux with musl, such as Alpine, or free-threaded Python. The CI workflow that builds and tests these wheels has not run yet.
