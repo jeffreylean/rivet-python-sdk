@@ -330,6 +330,10 @@ class CleanupEvent(Protocol):
     def fail(self, exc: BaseException) -> None: ...
 
 
+RequestHead = tuple[str, str, dict[str, str]]
+"""The method, the path and query, and the headers of the request that opened a connection."""
+
+
 class BeforeConnectEvent(Protocol):
     """A client wants to connect; `fail` rejects it. Use `done` or `fail` once."""
 
@@ -338,6 +342,11 @@ class BeforeConnectEvent(Protocol):
     @property
     def params(self) -> bytes:
         """CBOR; null when the client sent no params."""
+        ...
+
+    @property
+    def request(self) -> RequestHead | None:
+        """None for a connection that came without a request."""
         ...
 
     def done(self) -> None: ...
@@ -351,6 +360,11 @@ class ConnectEvent(Protocol):
     def kind(self) -> Literal["connect"]: ...
     @property
     def conn(self) -> Conn: ...
+    @property
+    def request(self) -> RequestHead | None:
+        """None for a connection that came without a request."""
+        ...
+
     def done(self) -> None: ...
     def fail(self, exc: BaseException) -> None: ...
 

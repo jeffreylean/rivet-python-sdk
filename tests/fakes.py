@@ -123,20 +123,37 @@ class FakeCleanupEvent(FakeHookEvent):
         self.reason = reason
 
 
+CONNECT_REQUEST = ("GET", "/connect?room=1", {"x-test": "yes"})
+"""A native connect request: method, path and query, headers."""
+
+
 class FakeBeforeConnectEvent(FakeHookEvent):
     kind = "before_connect"
 
-    def __init__(self, params: Any = None, *, raw_params: bytes | None = None) -> None:
+    def __init__(
+        self,
+        params: Any = None,
+        *,
+        raw_params: bytes | None = None,
+        request: tuple[str, str, dict[str, str]] | None = CONNECT_REQUEST,
+    ) -> None:
         super().__init__()
         self.params = _codec.encode(params) if raw_params is None else raw_params
+        self.request = request
 
 
 class FakeConnectEvent(FakeHookEvent):
     kind = "connect"
 
-    def __init__(self, conn: FakeConn) -> None:
+    def __init__(
+        self,
+        conn: FakeConn,
+        *,
+        request: tuple[str, str, dict[str, str]] | None = CONNECT_REQUEST,
+    ) -> None:
         super().__init__()
         self.conn = conn
+        self.request = request
 
 
 class FakeSubscribeEvent(FakeHookEvent):

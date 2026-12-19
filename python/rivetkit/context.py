@@ -16,6 +16,7 @@ from .client import Client
 from .conn import Conn
 from .errors import not_configured
 from .fork import ForkLink, fork_link
+from .http import Request
 from .schedule import Cron, Schedule, ScheduledFireInfo
 from .sql import Sql
 
@@ -30,14 +31,16 @@ cancellation is left behind then, so it cannot hold the end forever."""
 
 @dataclass(frozen=True)
 class Invocation:
-    """What called the action that runs in the current task."""
+    """What runs in the current task: the connection and the request behind it, and the
+    schedule that fired an action."""
 
     conn: Conn | None = None
+    request: Request | None = None
     scheduled_fire: ScheduledFireInfo | None = None
 
 
 invocation: ContextVar[Invocation] = ContextVar("rivetkit_invocation", default=Invocation())
-"""The runtime sets it inside each action task, so actions running at once each see their own."""
+"""The runtime sets it inside each event's task, so events running at once each see their own."""
 
 
 class ActorContext:
@@ -96,9 +99,18 @@ class ActorContext:
 
     @property
     def conn(self) -> Conn | None:
-        """The connection that called the running action. None outside an action, and in an
-        action that came with no connection."""
+        """The connection the running code serves: the caller of an action, and the connection
+        of `on_connect`, `on_disconnect`, `on_subscribe`, `on_request` and `on_websocket`. None
+        elsewhere, as in `on_before_connect`, and in an action that came with no connection."""
         return invocation.get().conn
+
+    @property
+    def request(self) -> Request | None:
+        """The request behind the running hook: the connect request in `on_before_connect` and
+        `on_connect`, the request in `on_request`, and the one that opened the socket in
+        `on_websocket`. None elsewhere, as in actions, and for a connection that came without a
+        request."""
+        return invocation.get().request
 
     @property
     def scheduled_fire(self) -> ScheduledFireInfo | None:

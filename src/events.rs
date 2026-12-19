@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use pyo3::prelude::*;
@@ -5,14 +6,14 @@ use pyo3::types::PyBytes;
 use rivetkit_core::error::ActorRuntime;
 use rivetkit_core::{
 	ActorContext as CoreActorContext, ActorEvent, ActorEvents as CoreActorEvents, ActorWorkKind,
-	ConnHandle, Reply, ShutdownKind,
+	ConnHandle, Reply, Request, ShutdownKind,
 };
 use tokio::sync::Mutex;
 
 use crate::actor::WorkRegion;
 use crate::conn::Conn;
 use crate::error::{to_core_error, to_py_err};
-use crate::http::RequestEvent;
+use crate::http::{RequestEvent, headers};
 use crate::reply::OnceReply;
 use crate::runtime;
 use crate::schedule::ScheduledFireInfo;
@@ -93,15 +94,27 @@ fn route(ctx: &CoreActorContext, event: ActorEvent) -> Option<PythonEvent> {
 				reply: OnceReply::new(Some(reply)),
 			}));
 		}
-		ActorEvent::ConnectionPreflight { params, reply, .. } => {
+		ActorEvent::ConnectionPreflight {
+			params,
+			request,
+			reply,
+			..
+		} => {
 			return Some(PythonEvent::BeforeConnect(BeforeConnectEvent {
 				params,
+				request,
 				reply: OnceReply::new(Some(reply)),
 			}));
 		}
-		ActorEvent::ConnectionOpen { conn, reply, .. } => {
+		ActorEvent::ConnectionOpen {
+			conn,
+			request,
+			reply,
+			..
+		} => {
 			return Some(PythonEvent::Connect(ConnectEvent {
 				conn,
+				request,
 				reply: OnceReply::new(Some(reply)),
 			}));
 		}
@@ -168,6 +181,18 @@ fn route(ctx: &CoreActorContext, event: ActorEvent) -> Option<PythonEvent> {
 		}
 	}
 	None
+}
+
+/// The method, the path and query, and the headers of the request that opened a connection.
+/// The connect events give None for a connection that came without one.
+type RequestHead = (String, String, HashMap<String, String>);
+
+fn request_head(request: &Request) -> RequestHead {
+	(
+		request.method().as_str().to_owned(),
+		request.uri().to_string(),
+		headers(request),
+	)
 }
 
 fn not_configured<T>(reply: Reply<T>, component: &str) {
@@ -249,6 +274,7 @@ impl CleanupEvent {
 #[pyclass(frozen, name = "BeforeConnectEvent", module = "rivetkit._native")]
 pub(crate) struct BeforeConnectEvent {
 	params: Vec<u8>,
+	request: Option<Request>,
 	reply: OnceReply<()>,
 }
 
@@ -265,6 +291,11 @@ impl BeforeConnectEvent {
 		PyBytes::new(py, &self.params)
 	}
 
+	#[getter]
+	fn request(&self) -> Option<RequestHead> {
+		self.request.as_ref().map(request_head)
+	}
+
 	fn done(&self) -> PyResult<()> {
 		self.reply.send(Ok(()))
 	}
@@ -278,6 +309,7 @@ impl BeforeConnectEvent {
 #[pyclass(frozen, name = "ConnectEvent", module = "rivetkit._native")]
 pub(crate) struct ConnectEvent {
 	conn: ConnHandle,
+	request: Option<Request>,
 	reply: OnceReply<()>,
 }
 
@@ -291,6 +323,11 @@ impl ConnectEvent {
 	#[getter]
 	fn conn(&self) -> Conn {
 		Conn::from(self.conn.clone())
+	}
+
+	#[getter]
+	fn request(&self) -> Option<RequestHead> {
+		self.request.as_ref().map(request_head)
 	}
 
 	fn done(&self) -> PyResult<()> {

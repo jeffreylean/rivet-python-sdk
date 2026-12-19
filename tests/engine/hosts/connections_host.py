@@ -4,6 +4,10 @@ import asyncio
 
 from rivetkit import Actor, ActorOptions, Registry, UserError, action
 
+# What the connection hooks of this process saw, as `[key, hook, [method, path] or None,
+# connection id or None]`.
+REQUESTS: list[list] = []
+
 
 class Room(Actor):
     def __init__(self, ctx):
@@ -18,9 +22,27 @@ class Room(Actor):
     def on_before_connect(self, params):
         if isinstance(params, dict) and params.get("reject"):
             raise UserError("this room is closed", code="room_closed", metadata=params)
+        self._saw("on_before_connect")
 
     def on_connect(self, conn):
         self.connected.add(conn.id)
+        self._saw("on_connect")
+
+    def _saw(self, hook):
+        request, conn = self.ctx.request, self.ctx.conn
+        REQUESTS.append(
+            [
+                self.ctx.key[0],
+                hook,
+                None if request is None else [request.method, request.path],
+                None if conn is None else conn.id,
+            ]
+        )
+
+    @action
+    def requests(self):
+        """What the connection hooks of this actor saw, as `[hook, [method, path], conn id]`."""
+        return [seen[1:] for seen in REQUESTS if seen[0] == self.ctx.key[0]]
 
     async def on_disconnect(self, conn):
         # SQL, so a disconnect at shutdown is still on record after the actor wakes.

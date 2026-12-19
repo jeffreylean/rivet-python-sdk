@@ -75,3 +75,12 @@ def test_on_disconnect_runs_for_a_connection_closed_by_sleep(host, key):
         ann.closed()
     # The next call wakes the actor, and the row was written before it went to sleep.
     assert eventually(lambda: call("room", "disconnected", key, ann.id) == (200, {"output": True}))
+
+
+def test_the_connection_hooks_see_the_request_and_on_connect_the_connection(host, key):
+    status, body = call("room", "requests", key)
+    assert status == 200, body
+    request = ["POST", "/action/requests"]
+    [before, connect] = body["output"]
+    assert before == ["on_before_connect", request, None]
+    assert connect[:2] == ["on_connect", request] and connect[2] is not None

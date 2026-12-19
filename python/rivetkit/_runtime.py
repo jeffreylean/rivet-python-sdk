@@ -194,6 +194,8 @@ class _Server:
             event.done()
 
     async def before_connect(self, event: _protocol.BeforeConnectEvent) -> None:
+        # The connection does not exist yet, as in the Node adapter's `onBeforeConnect`.
+        invocation.set(Invocation(request=_connect_request(event)))
         await self._guard(
             event,
             "on_before_connect",
@@ -202,17 +204,19 @@ class _Server:
         )
 
     async def connect(self, event: _protocol.ConnectEvent) -> None:
-        await self._guard(
-            event, "on_connect", self.definition.options.on_connect_timeout, Conn(event.conn)
-        )
+        conn = Conn(event.conn)
+        invocation.set(Invocation(conn=conn, request=_connect_request(event)))
+        await self._guard(event, "on_connect", self.definition.options.on_connect_timeout, conn)
 
     async def subscribe(self, event: _protocol.SubscribeEvent) -> None:
+        conn = Conn(event.conn)
+        invocation.set(Invocation(conn=conn))
         # The Node adapter gives `onBeforeSubscribe` the `on_before_connect` limit.
         await self._guard(
             event,
             "on_subscribe",
             self.definition.options.on_before_connect_timeout,
-            Conn(event.conn),
+            conn,
             event.event_name,
         )
 
@@ -234,6 +238,7 @@ class _Server:
         hook = "on_disconnect"
         if _overrides(self.definition, hook):
             conn = Conn(event.conn)
+            invocation.set(Invocation(conn=conn))
             if event.at_shutdown:
                 work = _call(self.actor.on_disconnect, conn)
             else:
@@ -279,7 +284,7 @@ class _Server:
         request = Request(
             event.method, event.url, event.headers, event.body, signal=AbortSignal(event)
         )
-        invocation.set(Invocation(conn=conn))
+        invocation.set(Invocation(conn=conn, request=request))
         try:
             response = await self._within_action_timeout(_call(self.actor.on_request, request))
             if not isinstance(response, Response):
@@ -354,7 +359,7 @@ class _Server:
         )
         try:
             self.sockets[conn.id] = socket
-            invocation.set(Invocation(conn=conn))
+            invocation.set(Invocation(conn=conn, request=socket.request))
             event.done()
             try:
                 await _call(self.actor.on_websocket, socket)
@@ -452,6 +457,14 @@ def _on_done(
     # ran at all, so the event is answered here.
     if task.cancelled():
         cancelled(event)
+
+
+def _connect_request(
+    event: _protocol.BeforeConnectEvent | _protocol.ConnectEvent,
+) -> Request | None:
+    """The request a connection came with, as `ctx.request` gives it, or None."""
+    head = event.request
+    return None if head is None else Request(*head)
 
 
 def _conn_params(headers: dict[str, str]) -> Any:

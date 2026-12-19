@@ -440,7 +440,7 @@ Each hook runs as its own task, so a slow hook holds up no action and no other c
 
 A refused connection gets the error the hook raised. A WebSocket client receives an `Error` message, and the socket closes with code 1011 and a reason that starts with `{group}.{code}`. An HTTP call fails with the error's status, such as HTTP 400 for a `UserError`. An error from `on_disconnect` is only logged.
 
-Inside an action, `self.ctx.conn` is the `Conn` that called it. `self.ctx.conns` maps the id of each open connection to its `Conn`. A `Conn` has:
+Inside an action, `self.ctx.conn` is the `Conn` that called it. `on_connect`, `on_subscribe` and `on_disconnect` see their connection as `self.ctx.conn` too, as in Rivet's TypeScript runtime. `on_before_connect` and `on_connect` also see the request the connection came with as `self.ctx.request`, a `Request` with `method`, `url`, `path`, `query` and `headers`, or `None` for a connection without one. An HTTP action call's request has the path `/action/{name}`. `self.ctx.conns` maps the id of each open connection to its `Conn`. A `Conn` has:
 
 | Member | Description |
 | --- | --- |
@@ -492,7 +492,7 @@ A `Request` is read-only:
 - `json=value` sends `value` as JSON instead of `body`. `json=None` sends JSON `null`.
 - A `str` body gets `content-type: text/plain; charset=utf-8`, and a `json` body `application/json`, unless `headers` sets a content type.
 
-Each request is a connection of its own. `on_before_connect` gets the JSON of the `x-rivet-conn-params` header as `params`, or `None`. `on_connect` runs before `on_request`, `self.ctx.conn` is set inside it, and the connection closes when the response is complete: for a streamed body, when the body ends. A refusing hook fails the request with its error.
+Each request is a connection of its own. `on_before_connect` gets the JSON of the `x-rivet-conn-params` header as `params`, or `None`. `on_connect` runs before `on_request`, `self.ctx.conn` and `self.ctx.request` are set inside it, and the connection closes when the response is complete: for a streamed body, when the body ends. A refusing hook fails the request with its error.
 
 `on_request` has the `action_timeout` limit and fails with code `action_timed_out` past it. A streamed body has no limit. Errors reach the client as they do from an action: a `UserError` as HTTP 400, anything else as HTTP 500 with code `internal_error`. A result that is not a `Response` is a `TypeError`. When the client leaves during a streamed body, the runtime stops the body and closes it, so the `finally` block of an async generator runs. A body that raises ends the stream with an error and is logged.
 
@@ -530,7 +530,7 @@ When `on_websocket` returns, the runtime closes the socket with code 1000 if it 
 
 The actor's close code and reason reach the client. The client's do not reach the actor with Rivet engine 3.1.4: when the client closes the socket, the actor reads code 1001 and reason `gateway disconnected`, whatever the client sent.
 
-Each socket is a connection of its own. The params come from the subprotocol `rivet_conn_params.{url-encoded JSON}`. The connection hooks run before `on_websocket`, and `self.ctx.conn` is set inside it. When the connection closes, the socket closes with code 1000: when the actor goes to sleep or is destroyed, or when `conn.disconnect()` is called. `conn.send` and `ctx.broadcast` do not reach a plain WebSocket. Send to it with `websocket.send`.
+Each socket is a connection of its own. The params come from the subprotocol `rivet_conn_params.{url-encoded JSON}`. The connection hooks run before `on_websocket`, and `self.ctx.conn` and `self.ctx.request` are set inside it. When the connection closes, the socket closes with code 1000: when the actor goes to sleep or is destroyed, or when `conn.disconnect()` is called. `conn.send` and `ctx.broadcast` do not reach a plain WebSocket. Send to it with `websocket.send`.
 
 The handler holds the actor awake, and holds its shutdown, from the moment `recv` returns a message or the close until it calls `recv` again or returns. That matches Rivet's TypeScript runtime, which holds the actor while an async message listener runs. The handler holds nothing before its first `recv` and while it waits in `recv`, so a loop that only sends, such as a push loop, neither keeps the actor awake nor delays its shutdown. Its open connection still keeps the actor from going to sleep by itself, as any open connection does. Messages wait for `recv`, so none is lost while the handler is busy.
 

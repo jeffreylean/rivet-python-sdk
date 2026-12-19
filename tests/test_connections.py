@@ -320,9 +320,6 @@ class Who(Actor):
         self.arrived = 0
         self.both = asyncio.Event()
 
-    async def on_connect(self, conn):
-        self.seen_in_hook = self.ctx.conn
-
     @action
     async def who(self):
         self.arrived += 1
@@ -330,10 +327,6 @@ class Who(Actor):
             self.both.set()
         await self.both.wait()
         return None if self.ctx.conn is None else self.ctx.conn.id
-
-    @action
-    def seen_in_hook_and_outside(self):
-        return [self.seen_in_hook, self.ctx.conn]
 
 
 def test_two_actions_running_at_once_each_see_their_own_caller():
@@ -346,11 +339,88 @@ def test_two_actions_running_at_once_each_see_their_own_caller():
     assert asyncio.run(main()) == ["ann", "bob"]
 
 
-def test_ctx_conn_is_none_outside_an_action_and_in_an_action_without_a_connection():
+def test_each_connection_hook_sees_its_connection_and_request_as_in_the_node_adapter():
+    seen = {}
+
+    class Watcher(Actor):
+        def _see(self, hook):
+            conn, request = self.ctx.conn, self.ctx.request
+            seen[hook] = (
+                None if conn is None else conn.id,
+                None
+                if request is None
+                else (request.method, request.url, request.headers["x-test"]),
+            )
+
+        def on_before_connect(self, params):
+            self._see("on_before_connect")
+
+        def on_connect(self, conn):
+            self._see("on_connect")
+
+        def on_subscribe(self, conn, event_name):
+            self._see("on_subscribe")
+
+        def on_disconnect(self, conn):
+            self._see("on_disconnect")
+
+        @action
+        def act(self):
+            self._see("action")
+
     async def main():
-        async with running(Who) as start:
-            await start.events.push(FakeConnectEvent(FakeConn("ann"))).answered()
-            return await start.events.push(FakeActionEvent("seen_in_hook_and_outside")).result()
+        ann = FakeConn("ann")
+        await serve(
+            Watcher,
+            FakeBeforeConnectEvent(),
+            FakeConnectEvent(ann),
+            FakeSubscribeEvent(ann, "news"),
+            FakeActionEvent("act", conn=ann),
+            FakeDisconnectEvent(ann),
+        )
+
+    asyncio.run(main())
+    request = ("GET", "/connect?room=1", "yes")
+    assert seen == {
+        "on_before_connect": (None, request),
+        "on_connect": ("ann", request),
+        "on_subscribe": ("ann", None),
+        "action": ("ann", None),
+        "on_disconnect": ("ann", None),
+    }
+
+
+def test_ctx_request_is_none_for_a_connection_without_a_request():
+    seen = []
+
+    class Watcher(Actor):
+        def on_before_connect(self, params):
+            seen.append(self.ctx.request)
+
+        def on_connect(self, conn):
+            seen.append(self.ctx.request)
+
+    async def main():
+        await serve(
+            Watcher,
+            FakeBeforeConnectEvent(request=None),
+            FakeConnectEvent(FakeConn(), request=None),
+        )
+
+    asyncio.run(main())
+    assert seen == [None, None]
+
+
+def test_ctx_conn_and_ctx_request_are_none_in_an_action_without_a_connection():
+    class Who(Actor):
+        @action
+        def who(self):
+            return [self.ctx.conn, self.ctx.request]
+
+    async def main():
+        event = FakeActionEvent("who")
+        await serve(Who, event)
+        return await event.result()
 
     assert asyncio.run(main()) == [None, None]
 
