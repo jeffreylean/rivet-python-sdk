@@ -2044,6 +2044,8 @@ dependencies = [
  "anyhow",
  "pyo3",
  "pyo3-async-runtimes",
+ "rivet-envoy-client",
+ "rivet-envoy-protocol",
  "rivet-error",
  "rivetkit-core",
  "serde_json",

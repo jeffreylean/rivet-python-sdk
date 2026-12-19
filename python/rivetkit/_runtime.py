@@ -7,7 +7,7 @@ import functools
 import inspect
 import json
 import logging
-from collections.abc import AsyncIterable, Awaitable, Callable, Coroutine
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any, TypeVar, Union
@@ -286,14 +286,17 @@ class _Server:
 
     async def _respond(self, event: _protocol.RequestEvent, conn: Conn) -> None:
         """Answers `event` with what `on_request` returns, and then streams the body if it is
-        not bytes."""
+        not bytes. A GET or HEAD request has no body, as in the TypeScript runtime, and the
+        upload ends when `on_request` returns, read or not, as it does there."""
         hook = "on_request"
-        request = Request(
-            event.method, event.url, event.headers, event.body, signal=AbortSignal(event)
-        )
+        body = b"" if event.method in ("GET", "HEAD") else _read_body(event)
+        request = Request(event.method, event.url, event.headers, body, signal=AbortSignal(event))
         invocation.set(Invocation(conn=conn, request=request, native=event.ctx))
         try:
-            response = await self._within_action_timeout(_call(self.actor.on_request, request))
+            try:
+                response = await self._within_action_timeout(_call(self.actor.on_request, request))
+            finally:
+                event.close_body()
             if not isinstance(response, Response):
                 raise TypeError(
                     f"{hook} must return a rivetkit.Response, not {type(response).__name__}"
@@ -472,6 +475,12 @@ def _connect_request(
     """The request a connection came with, as `ctx.request` gives it, or None."""
     head = event.request
     return None if head is None else Request(*head)
+
+
+async def _read_body(event: _protocol.RequestEvent) -> AsyncIterator[bytes]:
+    """The chunks of a plain request's body as the client sends them."""
+    while (chunk := await event.read_body()) is not None:
+        yield chunk
 
 
 def _conn_params(headers: dict[str, str]) -> Any:

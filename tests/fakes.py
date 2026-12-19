@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from rivetkit import ActorOptions, RivetError, _codec
+from rivetkit import ActorOptions, ClientDisconnect, RivetError, _codec
 from rivetkit._runtime import run_actor
 from rivetkit.actor import define_actor
 from rivetkit.context import ActorContext
@@ -237,7 +237,13 @@ class FakeRequestEvent(Once):
     """A plain HTTP request to the actor that `start` runs. `connect` opens its connection as
     core does: a preflight event, the connection in core's list, then an open event. The
     outcome is `("reply", (status, headers, body))`, `("stream", (status, headers))` with the
-    body in `writer`, or `("fail", exc)`. Setting `abort` aborts the request."""
+    body in `writer`, or `("fail", exc)`. Setting `abort` aborts the request.
+
+    The body is `body`, bytes or a list of chunks, and ends there unless `more_body`; then
+    `send_body` sends the rest, and `send_body(None)` ends it. Reads behave as the native
+    reader's: a chunk that arrived wins over the abort, which then raises `ClientDisconnect`,
+    and a read after `close_body` raises `RuntimeError`. `body_closed` is set by `close_body`.
+    """
 
     kind = "request"
     _ids = itertools.count(1)
@@ -248,9 +254,10 @@ class FakeRequestEvent(Once):
         method: str = "GET",
         url: str = "/",
         headers: dict[str, str] | None = None,
-        body: bytes = b"",
+        body: bytes | list[bytes] = b"",
         *,
         ctx: FakeContext | None = None,
+        more_body: bool = False,
     ) -> None:
         super().__init__()
         self.start = start
@@ -259,10 +266,16 @@ class FakeRequestEvent(Once):
         self.method = method
         self.url = url
         self.headers = headers or {}
-        self.body = body
         self.abort = asyncio.Event()
         self.conn: FakeConn | None = None
         self.writer: FakeWriter | None = None
+        self.body_closed = asyncio.Event()
+        self._upload: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self._upload_ended = False
+        for chunk in [body] if isinstance(body, bytes) else body:
+            self.send_body(chunk)
+        if not more_body:
+            self.send_body(None)
 
     @property
     def aborted(self) -> bool:
@@ -270,6 +283,36 @@ class FakeRequestEvent(Once):
 
     async def wait_aborted(self) -> None:
         await self.abort.wait()
+
+    def send_body(self, chunk: bytes | None) -> None:
+        """The client sends `chunk` of the body, or ends it with None."""
+        if chunk != b"":
+            self._upload.put_nowait(chunk)
+
+    async def read_body(self) -> bytes | None:
+        if self.body_closed.is_set():
+            raise RuntimeError("the request body ends when on_request returns")
+        if self._upload_ended:
+            return None
+        waits = [
+            asyncio.ensure_future(self._upload.get()),
+            asyncio.ensure_future(self.abort.wait()),
+            asyncio.ensure_future(self.body_closed.wait()),
+        ]
+        _, pending = await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+        for wait in pending:
+            wait.cancel()
+        arrived, _, closed = waits
+        if closed.done():
+            raise RuntimeError("the request body ends when on_request returns")
+        if not arrived.done():
+            raise ClientDisconnect("the request was aborted before its body ended")
+        chunk = arrived.result()
+        self._upload_ended = chunk is None
+        return chunk
+
+    def close_body(self) -> None:
+        self.body_closed.set()
 
     async def connect(self, params: bytes) -> FakeConn:
         events, connections = self.start.events, self.start.ctx.connections

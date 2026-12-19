@@ -7,9 +7,20 @@ use rivet_error::{INTERNAL_ERROR, RivetError, RivetErrorKind};
 use serde_json::value::RawValue;
 
 static RIVET_ERROR: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+static CLIENT_DISCONNECT: PyOnceLock<Py<PyType>> = PyOnceLock::new();
 
 fn rivet_error_type(py: Python<'_>) -> PyResult<&Bound<'_, PyType>> {
 	RIVET_ERROR.import(py, "rivetkit.errors", "RivetError")
+}
+
+/// `rivetkit.errors.ClientDisconnect` with `message`: a plain request's body ended early.
+pub(crate) fn client_disconnect(message: String) -> PyErr {
+	Python::attach(
+		|py| match CLIENT_DISCONNECT.import(py, "rivetkit.errors", "ClientDisconnect") {
+			Ok(class) => PyErr::from_type(class.clone(), message),
+			Err(failure) => failure,
+		},
+	)
 }
 
 /// Rust to Python: any core error becomes `rivetkit.errors.RivetError`. A structured error keeps

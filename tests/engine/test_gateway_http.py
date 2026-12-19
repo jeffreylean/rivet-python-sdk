@@ -1,9 +1,11 @@
 """Plain HTTP requests through the gateway to `on_request`."""
 
+import hashlib
 import http.client
 import json
+import os
 
-from gateway import call, eventually, fetch, open_request
+from gateway import PORT, TOKEN, actor_path, call, eventually, fetch, open_request
 
 HOST_SCRIPT = "http_host.py"
 
@@ -120,3 +122,72 @@ def test_options_without_a_cors_preflight_reaches_on_request(host, key):
     status, _, body = fetch("echo", key, "/hello", method="OPTIONS")
     assert status == 200, body
     assert json.loads(body)["method"] == "OPTIONS"
+
+
+def test_a_large_body_arrives_whole(host, key):
+    data = os.urandom(1024 * 1024 + 7)
+    status, _, body = fetch("echo", key, "/whole", method="POST", body=data)
+    assert status == 200, body
+    assert json.loads(body) == {"bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def upload(key):
+    """Opens a chunked PUT to the echo's `/upload` and sends its head."""
+    connection = http.client.HTTPConnection("127.0.0.1", PORT, timeout=60)
+    connection.putrequest("PUT", actor_path("echo", key, "request", "/upload"))
+    connection.putheader("x-rivet-token", TOKEN)
+    connection.putheader("transfer-encoding", "chunked")
+    connection.endheaders()
+    return connection
+
+
+def send(connection, chunk=b""):
+    """Sends `chunk` of a chunked body. The empty chunk ends the body."""
+    connection.send(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+
+
+def uploaded_bytes(key):
+    return output(call("echo", "uploaded_bytes", key))
+
+
+def test_a_body_reaches_on_request_while_the_client_still_sends_it(host, key):
+    first, rest = os.urandom(200 * 1024), os.urandom(300 * 1024)
+    connection = upload(key)
+    try:
+        send(connection, first)
+        # More than one 64 KiB message of the gateway arrived before the body ended.
+        assert eventually(lambda: uploaded_bytes(key) == len(first))
+        send(connection, rest)
+        send(connection)
+        response = connection.getresponse()
+        assert response.status == 200
+        assert json.loads(response.read()) == {
+            "bytes": len(first) + len(rest),
+            "sha256": hashlib.sha256(first + rest).hexdigest(),
+        }
+    finally:
+        connection.close()
+
+
+def upload_cut(key):
+    return [json.loads(value) for hook, value in hooks(key) if hook == "upload_cut"]
+
+
+def test_a_client_that_goes_away_mid_body_raises_client_disconnect(host, key):
+    connection = upload(key)
+    send(connection, b"partial")
+    assert eventually(lambda: uploaded_bytes(key) == len(b"partial"))
+    connection.close()
+    assert eventually(lambda: upload_cut(key)) == [{"bytes": len(b"partial"), "aborted": True}]
+
+
+def test_an_actor_that_stops_mid_body_raises_client_disconnect(host, key):
+    connection = upload(key)
+    try:
+        send(connection, b"partial")
+        assert eventually(lambda: uploaded_bytes(key) == len(b"partial"))
+        output(call("echo", "sleep", key))
+        # `hooks` wakes the actor again; the row was written as it stopped.
+        assert eventually(lambda: upload_cut(key)) == [{"bytes": len(b"partial"), "aborted": True}]
+    finally:
+        connection.close()

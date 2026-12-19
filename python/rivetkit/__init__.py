@@ -4,7 +4,7 @@ from .abort import AbortSignal
 from .actor import Actor, ActorOptions, action
 from .conn import Conn
 from .context import ActorContext
-from .errors import RivetError, UserError, WebSocketClosed
+from .errors import ClientDisconnect, RivetError, UserError, WebSocketClosed
 from .fork import Fork, ForkLink
 from .http import Request, Response
 from .registry import Registry, shutdown_telemetry
@@ -17,6 +17,7 @@ __all__ = [
     "Actor",
     "ActorContext",
     "ActorOptions",
+    "ClientDisconnect",
     "Conn",
     "CronFire",
     "CronJobInfo",

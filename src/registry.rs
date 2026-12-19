@@ -189,7 +189,9 @@ impl Registry {
 					error
 				})
 			})
-		});
+		})
+		// Python reads a plain request's body as it arrives, as the Node binding's factory does.
+		.with_streaming_request_body();
 		registry.register(name, factory);
 		Ok(())
 	}

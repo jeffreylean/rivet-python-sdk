@@ -2,15 +2,17 @@
 connection hooks they run."""
 
 import asyncio
+import hashlib
 import json
 
-from rivetkit import Actor, ActorOptions, Registry, Response, UserError, action
+from rivetkit import Actor, ActorOptions, ClientDisconnect, Registry, Response, UserError, action
 
 
 class Echo(Actor):
     def __init__(self, ctx):
         super().__init__(ctx)
         self.released = asyncio.Event()
+        self.uploaded = 0
 
     async def on_migrate(self, is_new):
         await self.ctx.sql.execute(
@@ -48,13 +50,18 @@ class Echo(Actor):
             return Response(self._forever(), headers={"content-type": "text/event-stream"})
         if path == "/broken":
             return Response(self._broken())
+        if path == "/upload":
+            return await self._upload(request)
+        if path == "/whole":
+            body = await request.body()
+            return Response(json={"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()})
         return Response(
             json={
                 "method": request.method,
                 "path": path,
                 "query": dict(request.query),
                 "header": request.headers.get("x-test"),
-                "body": request.text(),
+                "body": await request.text(),
                 "conn": self.ctx.conn.id,
             },
             status=201 if request.method == "POST" else 200,
@@ -78,6 +85,19 @@ class Echo(Actor):
         yield "first\n"
         raise RuntimeError("the stream broke")
 
+    async def _upload(self, request):
+        """Reads the body as it arrives, counting it in `uploaded` for the test to watch."""
+        digest = hashlib.sha256()
+        try:
+            async for chunk in request.stream():
+                self.uploaded += len(chunk)
+                digest.update(chunk)
+        except ClientDisconnect:
+            cut = {"bytes": self.uploaded, "aborted": request.signal.aborted}
+            await self._record("upload_cut", json.dumps(cut))
+            return Response(status=499)
+        return Response(json={"bytes": self.uploaded, "sha256": digest.hexdigest()})
+
     async def _record(self, hook, value):
         await self.ctx.sql.execute("INSERT INTO hooks (hook, value) VALUES (?, ?)", hook, value)
 
@@ -89,6 +109,14 @@ class Echo(Actor):
     @action
     def release(self):
         self.released.set()
+
+    @action
+    def uploaded_bytes(self):
+        return self.uploaded
+
+    @action
+    def sleep(self):
+        self.ctx.sleep()
 
 
 class Plain(Actor):

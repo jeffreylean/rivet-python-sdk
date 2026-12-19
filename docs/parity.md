@@ -149,10 +149,10 @@ Python paths are relative to this repository.
 | --- | --- | --- | --- | --- |
 | `onRequest(c, request)` (`ts/actor/config.ts:1967`) | `on_request(self, request)` (`python/rivetkit/actor.py:94`) | PARITY | | `tests/engine/test_gateway_http.py::test_get_and_post_reach_on_request_and_the_response_comes_back` |
 | Without `onRequest`, a request gets HTTP 404 (`ts/registry/native.ts:5387`) | The same | PARITY | | `tests/engine/test_gateway_http.py::test_an_actor_without_on_request_answers_404` |
-| The request is a web `Request` (`ts/actor/config.ts:1967`) | `rivetkit.Request` (`python/rivetkit/http.py:42`) | DIVERGENCE | A read-only object with `url` as path and query, `path`, the decoded `query`, `headers`, and the body as `bytes`, since Python has no standard `Request` type. | `tests/test_http.py::test_a_request_splits_its_url_into_path_and_decoded_query` |
-| The answer is a web `Response` (`ts/actor/config.ts:1967`) | `rivetkit.Response(body, json=..., status=..., headers=...)` (`python/rivetkit/http.py:85`) | DIVERGENCE | As for the request, Python has no standard `Response` type. | `tests/test_http.py::test_a_response_encodes_its_body_and_sets_a_content_type_only_when_none_was_given` |
+| The request is a web `Request` (`ts/actor/config.ts:1967`) | `rivetkit.Request` (`python/rivetkit/http.py:42`) | DIVERGENCE | A read-only object with `url` as path and query, `path`, the decoded `query`, `headers`, and Starlette's async `body()`, `text()`, `json()` and `stream()`, since Python has no standard `Request` type. | `tests/test_http.py::test_a_request_splits_its_url_into_path_and_decoded_query` |
+| The answer is a web `Response` (`ts/actor/config.ts:1967`) | `rivetkit.Response(body, json=..., status=..., headers=...)` (`python/rivetkit/http.py:120`) | DIVERGENCE | As for the request, Python has no standard `Response` type. | `tests/test_http.py::test_a_response_encodes_its_body_and_sets_a_content_type_only_when_none_was_given` |
 | A response body streams as the actor writes it (`ts/registry/native-http.ts:102`) | An async iterable body | PARITY | | `tests/engine/test_gateway_http.py::test_a_streamed_reply_arrives_in_pieces` |
-| A request body streams to the actor (`ts/registry/native-http.ts:45`) | none | NOT DONE | No unit took it. The binding never asks core to stream (`core/actor/factory.rs:58`), so core buffers the body before `on_request` runs. | |
+| A request body streams to the actor (`ts/registry/native-http.ts:45`) | `request.stream()`, and `body()` for the whole body (`python/rivetkit/http.py:87`) | DIVERGENCE | A body cut off by the request's signal, as when the actor starts to shut down, raises `ClientDisconnect`, and a read after `on_request` returned raises `RuntimeError`, where TypeScript's read waits for the gateway and then ends quietly, so a cut body is never taken as whole. | `tests/engine/test_gateway_http.py::test_a_body_reaches_on_request_while_the_client_still_sends_it` |
 | `onRequest` has the action timeout (`napi/napi_actor_events.rs:562`) | The same | PARITY | | `tests/engine/test_gateway_http.py::test_on_request_past_the_action_timeout_answers_408` |
 | A request is a connection, so the connection hooks run around it (`ts/registry/native.ts:5475`) | The same | PARITY | | `tests/engine/test_gateway_http.py::test_params_reach_on_before_connect_and_the_hooks_run_once_around_the_request` |
 | A request carries an abort signal (`core/registry/http.rs:688`) | `Request.signal` | PARITY | | `tests/test_requests.py::test_request_signal_fires_when_the_request_aborts` |
@@ -324,7 +324,7 @@ Python paths are relative to this repository.
 | `ActorError` with `group`, `code`, `message` and `metadata` (`ts/actor/errors.ts:142`) | `RivetError` | PARITY | | `tests/engine/test_gateway_client.py::test_a_non_public_error_arrives_as_rivet_error_without_its_text` |
 | `rayId`, `statusCode` and `actor` on a received error (`ts/client/utils.ts:197`) | `ray_id`, `status_code`, `actor` (`python/rivetkit/errors.py:33`) | PARITY | | `tests/test_client.py::test_an_error_carries_its_status_ray_id_and_actor` |
 | An error of group `user` arrives as `ActorError` (`ts/client/utils.ts:253`) | It arrives as `UserError`, a `RivetError` | DIVERGENCE | `except UserError` catches it on the client as in the actor, and `except RivetError` still does too. | `tests/test_client.py::test_a_user_error_arrives_as_user_error_with_its_fields` |
-| `ActorClientError`, `HttpRequestError`, `ActorConnDisposed` (`ts/client/errors.ts:9`) | The same (`python/rivetkit/errors.py:127`) | PARITY | | `tests/test_client.py::test_the_client_module_exports_every_error_a_caller_catches` |
+| `ActorClientError`, `HttpRequestError`, `ActorConnDisposed` (`ts/client/errors.ts:9`) | The same (`python/rivetkit/errors.py:133`) | PARITY | | `tests/test_client.py::test_the_client_module_exports_every_error_a_caller_catches` |
 | An answer the client cannot read raises `HttpRequestError` (`ts/client/utils.ts:264`) | The same | PARITY | | `tests/test_client.py::test_an_unreadable_answer_raises_http_request_error` |
 | No answer raises `HttpRequestError` with the cause (`ts/client/utils.ts:185`) | The same | PARITY | | `tests/test_client_network.py::test_no_answer_raises_http_request_error_with_the_network_error_as_cause` |
 | `ManagerError`, `MalformedResponseMessage` (`ts/client/errors.ts:11`) | none | EXCLUDED | TypeScript exports them and never raises them. | |
@@ -422,7 +422,6 @@ Python paths are relative to this repository.
 
 - `ActorError`, another name for `RivetError`.
 - `rivetMessageIndex` of a hibernatable WebSocket message.
-- Streamed request bodies for `on_request`.
 - `db.nativeMetrics()`, `sqliteProfiling`, and remote SQLite.
 - The inspector's run action without the connection hooks (runtime I2).
 - `inspector.tabs`.

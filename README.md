@@ -474,7 +474,8 @@ from rivetkit import Actor, Response
 class Files(Actor):
     async def on_request(self, request):
         if request.method == "PUT":
-            await self.ctx.sql.execute("INSERT INTO files VALUES (?, ?)", request.path, request.body)
+            body = await request.body()
+            await self.ctx.sql.execute("INSERT INTO files VALUES (?, ?)", request.path, body)
             return Response(status=201)
         return Response(json={"path": request.path, "query": dict(request.query)})
 ```
@@ -488,8 +489,19 @@ A `Request` is read-only:
 | `path` | The path after `/request`. It always starts with `/`. |
 | `query` | The decoded query parameters, as a mapping. The last value wins for a repeated name. |
 | `headers` | The headers, as a mapping whose names are compared without case. |
-| `body` | The body, as `bytes`. `text()` decodes it as UTF-8, and `json()` parses it. |
+| `await body()` | The whole body, as `bytes`. |
+| `await text()` | The body decoded as UTF-8. |
+| `await json()` | The body parsed as JSON. |
+| `stream()` | An async iterator of the body's chunks, as the client sends them. |
 | `signal` | An `AbortSignal` that fires when the client goes away, when the actor starts to shut down, and when the request is finished. |
+
+The body arrives as the client sends it, so `on_request` can start before the upload ends. As in Starlette, the body is read once:
+
+- `body()`, `text()` and `json()` keep the body, so a later call returns it again, and `stream()` after them yields it in one chunk.
+- `stream()` keeps nothing. After it began, another `stream()` or a `body()` raises `RuntimeError`.
+- When the body ends early, because the client went away or the actor started to shut down, a read raises `rivetkit.ClientDisconnect`. `request.signal` has fired by then.
+- The upload ends when `on_request` returns, whether or not it read the body. A read after that, such as from a streamed response body, raises `RuntimeError`.
+- A `GET` or `HEAD` request has no body. Neither has the request of a WebSocket, nor `self.ctx.request` in the connection hooks.
 
 `Response(body=b"", *, json=..., status=200, headers=None)` is the answer:
 
@@ -503,7 +515,7 @@ Each request is a connection of its own. `on_before_connect` gets the JSON of th
 
 Rivet's inspector answers each request whose path starts with `/inspector/` itself, so such a request never reaches `on_request`. Most inspector routes answer HTTP 401 without the actor's inspector token.
 
-Rivet keeps one value per header name and buffers the request body before the actor sees it. The gateway answers CORS preflights itself, so only `OPTIONS` requests that are not preflights reach `on_request`. It also adds CORS headers to a response that sets none.
+Rivet keeps one value per header name. The gateway answers CORS preflights itself, so only `OPTIONS` requests that are not preflights reach `on_request`. It also adds CORS headers to a response that sets none.
 
 ### Plain WebSockets
 
@@ -1126,7 +1138,6 @@ await rivetkit.shutdown_telemetry()
 - Namespace forks, which copy a whole namespace.
 - A display name and an icon in Rivet engine 3.1.4. `ActorOptions` takes `name` and `icon`, but that engine drops them. See [Options](#options).
 - WebSockets that stay open while the actor sleeps, with Rivet engine 3.1.4. The option exists, but the engine closes every WebSocket when its actor sleeps. See [Hibernating WebSockets](#hibernating-websockets).
-- Streamed request bodies. Rivet buffers the body before `on_request` sees it.
 - In the client: the BARE encoding, queues, the SSE transport, and typed clients.
 - Serverless hosts. Rivet 3.1.4 disables serverless, so a host is always a node. See [Running in production](#running-in-production).
 - Spans of your own code joined to Rivet's traces.

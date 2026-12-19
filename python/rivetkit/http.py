@@ -4,7 +4,7 @@ also what the client's `fetch` returns."""
 from __future__ import annotations
 
 import json as _json
-from collections.abc import AsyncIterable, Iterator, Mapping
+from collections.abc import AsyncIterable, AsyncIterator, Iterator, Mapping
 from types import MappingProxyType
 from typing import Any, Union
 from urllib.parse import parse_qsl
@@ -42,7 +42,12 @@ class Headers(Mapping[str, str]):
 class Request:
     """A plain HTTP request to the actor, or the request that opened a WebSocket.
 
-    Rivet keeps one value per header name and buffers the body before the actor sees it.
+    Rivet keeps one value per header name. The body arrives as the client sends it. As in
+    Starlette, it is read once: `body()`, `text()` and `json()` keep it, so they can be called
+    again, and `stream()` after them yields the kept body. `stream()` keeps nothing, so once it
+    began, another `stream()` or a `body()` raises `RuntimeError`. A body that ends early
+    raises `ClientDisconnect`. `body` is the whole body as `bytes`, or an async iterable of its
+    chunks.
     """
 
     def __init__(
@@ -50,7 +55,7 @@ class Request:
         method: str,
         url: str,
         headers: Mapping[str, str] | None = None,
-        body: bytes = b"",
+        body: bytes | AsyncIterable[bytes] = b"",
         *,
         signal: AbortSignal | None = None,
     ) -> None:
@@ -65,18 +70,48 @@ class Request:
         )
         """The decoded query parameters. The last value wins for a repeated name."""
         self.headers = Headers(headers)
-        self.body = body
         self.signal = signal
         """For `on_request`, fires when the client went away, when the actor starts to shut
         down, and when the request is finished. None on a WebSocket's request."""
+        self._body: bytes | None = None
+        """The whole body, once known."""
+        self._chunks: AsyncIterator[bytes] | None = None
+        """The chunks of the body not read yet, until a reader takes them."""
+        if isinstance(body, (bytes, bytearray, memoryview)):
+            self._body = bytes(body)
+        elif isinstance(body, AsyncIterable):
+            self._chunks = aiter(body)
+        else:
+            raise TypeError(f"body must be bytes or an async iterable, not {type(body).__name__}")
 
-    def text(self) -> str:
+    async def body(self) -> bytes:
+        """The whole body. Reads it on the first call and keeps it."""
+        if self._body is None:
+            self._body = b"".join([chunk async for chunk in self._take_chunks()])
+        return self._body
+
+    async def text(self) -> str:
         """The body decoded as UTF-8."""
-        return self.body.decode()
+        return (await self.body()).decode()
 
-    def json(self) -> Any:
+    async def json(self) -> Any:
         """The body parsed as JSON."""
-        return _json.loads(self.body)
+        return _json.loads(await self.body())
+
+    async def stream(self) -> AsyncIterator[bytes]:
+        """The body in chunks, as they arrive. Yields the kept body after `body()`."""
+        if self._body is not None:
+            if self._body:
+                yield self._body
+            return
+        async for chunk in self._take_chunks():
+            yield chunk
+
+    def _take_chunks(self) -> AsyncIterator[bytes]:
+        chunks, self._chunks = self._chunks, None
+        if chunks is None:
+            raise RuntimeError("the request body was already streamed; stream() reads it once")
+        return chunks
 
     def __repr__(self) -> str:
         return f"Request({self.method!r}, {self.url!r})"

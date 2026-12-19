@@ -117,6 +117,12 @@ class WebSocketClosed(Exception):
         self.reason = reason
 
 
+class ClientDisconnect(Exception):
+    """A plain request's body ended before it was complete: the client went away, or the actor
+    started to shut down while the body was arriving. `request.signal` has fired by then.
+    Raised by `Request.body()`, `text()`, `json()` and `stream()`."""
+
+
 def not_configured(component: str) -> RivetError:
     """Core's `actor/not_configured` error for a capability the actor lacks."""
     return RivetError(

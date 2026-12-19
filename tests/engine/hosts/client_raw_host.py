@@ -27,7 +27,7 @@ class Echo(Actor):
                 "path": request.path,
                 "query": dict(request.query),
                 "header": request.headers.get("x-test"),
-                "body": request.text(),
+                "body": await request.text(),
             },
             headers={"x-echo": "yes"},
         )

@@ -14,7 +14,7 @@ rivetkit-core = { version = "=3.1.4", features = ["sqlite"] }
 rivet-error = "=3.1.4"
 pyo3 = { version = "0.30", features = ["abi3-py310"] }
 pyo3-async-runtimes = "0.30"
-tokio = { version = "1.44", features = ["rt-multi-thread", "sync"] }
+tokio = { version = "1.44", features = ["macros", "rt-multi-thread", "sync"] }
 tokio-util = "0.7"
 anyhow = "1"
 serde_json = { version = "1", features = ["raw_value"] }
@@ -22,3 +22,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-stackdriver = { version = "0.10", default-features = false }
 tracing-logfmt = { version = "0.3.7", features = ["ansi_logs"] }
+
+[dev-dependencies]
+rivet-envoy-client = "=3.1.4"
+rivet-envoy-protocol = "=3.1.4"

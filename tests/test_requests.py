@@ -10,7 +10,7 @@ import logging
 import pytest
 from fakes import FakeRequestEvent, FakeStart, running
 
-from rivetkit import Actor, ActorOptions, Response, RivetError, UserError
+from rivetkit import Actor, ActorOptions, ClientDisconnect, Response, RivetError, UserError
 
 
 async def answer(cls, *, method="GET", url="/", headers=None, body=b"", options=ActorOptions()):
@@ -35,7 +35,7 @@ def test_on_request_gets_the_request_and_its_response_is_sent():
         async def on_request(self, request):
             seen.append(request)
             return Response(
-                json={"path": request.path, "x": request.query["x"], "body": request.text()},
+                json={"path": request.path, "x": request.query["x"], "body": await request.text()},
                 status=201,
                 headers={"X-Echo": request.headers["X-In"]},
             )
@@ -203,6 +203,134 @@ def test_request_signal_fires_when_the_request_aborts():
 
     asyncio.run(main())
     assert states == [False, True]
+
+
+def test_the_body_streams_to_on_request_as_the_client_sends_it():
+    seen = []
+
+    class Upload(Actor):
+        async def on_request(self, request):
+            async for chunk in request.stream():
+                seen.append(chunk)
+            return Response(str(len(seen)))
+
+    async def main():
+        start = FakeStart()
+        async with running(Upload, start=start):
+            event = start.events.push(FakeRequestEvent(start, "PUT", body=[b"one"], more_body=True))
+            while seen != [b"one"]:
+                await asyncio.sleep(0)
+            assert event.outcome is None
+            event.send_body(b"two")
+            event.send_body(None)
+            await event.answered()
+            return event
+
+    event = asyncio.run(main())
+    assert seen == [b"one", b"two"]
+    assert event.outcome == ("reply", (200, {"content-type": "text/plain; charset=utf-8"}, b"2"))
+
+
+@pytest.mark.parametrize("method", ["GET", "HEAD"])
+def test_a_get_or_head_request_has_no_body(method):
+    bodies = []
+
+    class Reader(Actor):
+        async def on_request(self, request):
+            bodies.append(await request.body())
+            return Response()
+
+    event, _ = asyncio.run(answer(Reader, method=method, body=b"ignored"))
+    assert bodies == [b""]
+    assert event.outcome[0] == "reply"
+
+
+def test_a_body_cut_off_by_an_abort_raises_client_disconnect_after_the_signal():
+    seen = []
+
+    class Upload(Actor):
+        async def on_request(self, request):
+            try:
+                async for chunk in request.stream():
+                    seen.append(chunk)
+            except ClientDisconnect:
+                seen.append(("disconnect", request.signal.aborted))
+            return Response()
+
+    async def main():
+        start = FakeStart()
+        async with running(Upload, start=start):
+            event = start.events.push(
+                FakeRequestEvent(start, "POST", body=[b"part"], more_body=True)
+            )
+            while not seen:
+                await asyncio.sleep(0)
+            event.abort.set()
+            await event.answered()
+
+    asyncio.run(main())
+    assert seen == [b"part", ("disconnect", True)]
+
+
+def test_a_client_disconnect_that_escapes_on_request_fails_it_and_is_logged(caplog):
+    class Upload(Actor):
+        async def on_request(self, request):
+            await request.body()
+            return Response()
+
+    async def main():
+        start = FakeStart()
+        async with running(Upload, start=start):
+            event = start.events.push(FakeRequestEvent(start, "POST", more_body=True))
+            while event.conn is None:
+                await asyncio.sleep(0)
+            event.abort.set()
+            await event.answered()
+            return event
+
+    with caplog.at_level(logging.ERROR, logger="rivetkit"):
+        event = asyncio.run(main())
+    kind, exc = event.outcome
+    assert kind == "fail" and isinstance(exc, ClientDisconnect)
+    assert len(caplog.records) == 1
+
+
+def test_the_upload_ends_when_on_request_returns_so_a_later_read_raises():
+    reads = []
+
+    class Early(Actor):
+        def on_request(self, request):
+            async def body():
+                try:
+                    await request.body()
+                except RuntimeError as error:
+                    reads.append(str(error))
+                yield b"done"
+
+            return Response(body())
+
+    async def main():
+        start = FakeStart()
+        async with running(Early, start=start):
+            event = start.events.push(FakeRequestEvent(start, "POST", more_body=True))
+            await event.answered()
+            assert event.body_closed.is_set()
+            await asyncio.wait_for(event.writer.ended.wait(), 5)
+            return event
+
+    event = asyncio.run(main())
+    assert event.writer.chunks == [b"done"]
+    assert reads == ["the request body ends when on_request returns"]
+
+
+def test_the_upload_ends_when_on_request_fails_too():
+    class Fails(Actor):
+        def on_request(self, request):
+            raise UserError("no", code="nope")
+
+    event, _ = asyncio.run(answer(Fails, method="POST"))
+    assert event.outcome[0] == "fail"
+    assert event.body_closed.is_set()
 
 
 async def stream_through(cls, until=None):
