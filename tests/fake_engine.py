@@ -53,6 +53,8 @@ class FakeActor:
     data: dict[str, Any] = field(default_factory=dict)
     params: Any = None
     """The connection params of the call being served."""
+    error: Any = None
+    """Why the actor failed to start, as the engine records it."""
 
 
 @dataclass
@@ -323,6 +325,10 @@ class FakeEngine:
 
     def _actors(self, request: Request) -> Response:
         namespace = request.query["namespace"]
+        if request.method == "GET" and "actor_ids" in request.query:
+            listed = [self.actors.get(id) for id in request.query["actor_ids"].split(",")]
+            found = [actor for actor in listed if actor and actor.namespace == namespace]
+            return _json(200, {"actors": [_actor_json(actor) for actor in found]})
         if request.method == "GET":
             name, key = request.query["name"], _split_key(request.query["key"], "/")
             actor = self._find(namespace, name, key)
@@ -593,7 +599,10 @@ def _split_key(text: str, separator: str) -> Key:
 
 
 def _actor_json(actor: FakeActor) -> dict[str, Any]:
-    return {"actor_id": actor.actor_id, "name": actor.name, "namespace_id": actor.namespace}
+    listed = {"actor_id": actor.actor_id, "name": actor.name, "namespace_id": actor.namespace}
+    if actor.error is not None:
+        listed["error"] = actor.error
+    return listed
 
 
 def _not_found() -> Response:

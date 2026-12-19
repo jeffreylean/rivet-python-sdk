@@ -223,6 +223,37 @@ def test_client_headers_go_with_every_request(engine):
     assert all(request.headers["x-team"] == "blue" for request in engine.requests)
 
 
+def test_client_headers_win_except_for_a_requests_trace_context_and_ray_id(engine):
+    client_headers = {
+        "x-team": "blue",
+        "traceparent": "00-client-01",
+        "tracestate": "client",
+        "x-rivet-ray-id": "client-ray",
+    }
+    request_headers = {
+        "X-Team": "red",
+        "Traceparent": "00-request-01",
+        "x-rivet-ray-id": "request-ray",
+    }
+
+    async def body(client):
+        await client.get_or_create("counter", "k").fetch("/", headers=request_headers)
+        await client.get_or_create("counter", "k").fetch("/")
+
+    run(engine, body, headers=client_headers, disable_metadata_lookup=True)
+    first, second = engine.requests
+    sent = {name.lower(): value for name, value in first.headers.items()}
+    assert (sent["x-team"], sent["traceparent"], sent["x-rivet-ray-id"]) == (
+        "blue",
+        "00-request-01",
+        "request-ray",
+    )
+    assert "X-Team" not in first.headers and "tracestate" not in sent
+    # The client's own trace context never goes; its ray ID goes when a request has none.
+    assert "traceparent" not in second.headers and "tracestate" not in second.headers
+    assert second.headers["x-rivet-ray-id"] == "client-ray"
+
+
 # The metadata lookup
 
 
@@ -449,6 +480,30 @@ def test_values_outside_the_value_model_raise_type_error(engine):
 
 
 # Handles, resolve and create
+
+
+def test_a_handle_without_a_key_names_the_actor_of_the_empty_key(engine):
+    async def body(client):
+        created = await client.create("counter")
+        return (
+            await created.resolve(),
+            await client.get("counter").resolve(),
+            await client.get_or_create("counter").resolve(),
+        )
+
+    created, got, got_or_created = run(engine, body)
+    assert created == got == got_or_created
+    (actor,) = engine.actors.values()
+    assert actor.key == ()
+
+
+def test_an_input_larger_than_max_input_size_raises_value_error(engine):
+    async def body(client):
+        client.get_or_create("counter", "k", create_with_input="x" * 90)
+        with pytest.raises(ValueError, match=r"exceeds max_input_size \(\d+ > 100 bytes\)"):
+            client.get_or_create("counter", "k", create_with_input="x" * 100)
+
+    run(engine, body, max_input_size=100)
 
 
 def test_getting_a_handle_makes_no_request(engine):

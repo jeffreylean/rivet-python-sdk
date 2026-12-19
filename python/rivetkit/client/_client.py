@@ -64,6 +64,10 @@ _STALE_WAIT = 0.1
 """Seconds between those sends."""
 _METADATA_WAIT = (0.5, 15.0)
 """The first and the longest wait, in seconds, between attempts of the metadata lookup."""
+_TRACE_CONTEXT = frozenset({"traceparent", "tracestate"})
+"""Headers the client's `headers` never set, because they would pin every call to one trace."""
+_REQUEST_HEADERS = _TRACE_CONTEXT | {"x-rivet-ray-id"}
+"""Headers in which a request's own value wins over the client's `headers`."""
 
 
 class Client:
@@ -81,7 +85,13 @@ class Client:
     invalid or expired. A request that only reads is then sent again with the new token; one
     that may have changed something raises the refusal, and the next call gets the new token.
 
-    `headers` go with every request. `encoding` is the wire encoding, `"cbor"` or `"json"`.
+    A client and its handles and connections belong to the event loop of its first call. Use
+    one client per event loop.
+
+    `headers` go with every request, and replace a request's own header of the same name,
+    except its trace context and ray ID. `encoding` is the wire encoding, `"cbor"` or `"json"`.
+    `max_input_size` bounds the encoded `create_with_input` of a `get_or_create` handle, which
+    a gateway request carries in its URL.
     Unless `disable_metadata_lookup` is set, the first request asks the engine's `/metadata`
     for the endpoint, namespace and token clients should use, and asks again until the engine
     answers. `retry_budget` bounds the retries of refused calls.
@@ -100,6 +110,7 @@ class Client:
         encoding: Literal["cbor", "json"] = "cbor",
         disable_metadata_lookup: bool = False,
         retry_budget: RetryBudget | None = None,
+        max_input_size: int = 4096,
         _transport: Transport | None = None,
     ) -> None:
         if encoding not in ENCODINGS:
@@ -114,6 +125,7 @@ class Client:
         self._transport: Transport = _transport or NetworkTransport()
         self._connections: set[ActorConnection] = set()
         self._tokens = Tokens(retry_budget or RetryBudget())
+        self._max_input_size = max_input_size
         self._closed = False
 
     async def __aenter__(self) -> Client:
@@ -131,14 +143,16 @@ class Client:
         await asyncio.gather(*(conn.close() for conn in list(self._connections)))
         await self._transport.close()
 
-    def get(self, name: str, key: str | Sequence[str], *, params: Params = None) -> ActorHandle:
+    def get(
+        self, name: str, key: str | Sequence[str] = (), *, params: Params = None
+    ) -> ActorHandle:
         """The existing actor `name` with `key`. Calls fail when it does not exist."""
         return ActorHandle(self, GetForKey(name, actor_key(key)), params)
 
     def get_or_create(
         self,
         name: str,
-        key: str | Sequence[str],
+        key: str | Sequence[str] = (),
         *,
         params: Params = None,
         create_with_input: Any = None,
@@ -146,9 +160,16 @@ class Client:
         pool_name: str | None = None,
     ) -> ActorHandle:
         """The actor `name` with `key`, created on the first call if it does not exist. Its
-        `on_create` then gets `create_with_input`."""
+        `on_create` then gets `create_with_input`. Raises `ValueError` when the encoded input is
+        larger than the client's `max_input_size`."""
         if create_with_input is not None:
-            _codec.check(create_with_input)
+            size = len(_codec.encode(create_with_input))
+            if size > self._max_input_size:
+                raise ValueError(
+                    f"Actor query input exceeds max_input_size ({size} > "
+                    f"{self._max_input_size} bytes). Increase the client's max_input_size to "
+                    "allow larger query payloads."
+                )
         query = GetOrCreateForKey(
             name, actor_key(key), create_with_input, create_in_region, pool_name
         )
@@ -161,7 +182,7 @@ class Client:
     async def create(
         self,
         name: str,
-        key: str | Sequence[str],
+        key: str | Sequence[str] = (),
         *,
         params: Params = None,
         input: Any = None,
@@ -278,7 +299,7 @@ class Client:
         url = settings.url(path, params)
 
         async def send(token: str | None) -> Response:
-            sent = {**self._headers, **(headers or {})}
+            sent = _merged(headers or {}, self._headers)
             if token is not None:
                 sent["x-rivet-token"] = token
             sent["x-rivet-namespace"] = settings.namespace
@@ -406,6 +427,19 @@ class Client:
         if actor_id is None:
             raise RivetError("actor", "not_found", "The actor does not exist or was destroyed.")
         return actor_id
+
+    async def _start_failure(self, actor_id: str) -> Any:
+        """Why the actor with this ID failed to start, as Rivet records it, or None."""
+        settings = await self._settings()
+        response = await self._request(
+            "GET",
+            settings,
+            "/actors",
+            JSON,
+            params=[("namespace", settings.namespace), ("actor_ids", actor_id)],
+        )
+        actors = _parse(lambda body: JSON.loads(body)["actors"], response)
+        return actors[0].get("error") if actors else None
 
     async def _open_socket(
         self,
@@ -706,6 +740,21 @@ def _route(route: str, path: str) -> str:
     """`path`, with its query, under `/{route}`, as the Rust client's `normalize_fetch_path` and
     `normalize_raw_websocket_path` place it. Core strips `/{route}` again."""
     return f"/{route}/{path.lstrip('/')}"
+
+
+def _merged(request: Mapping[str, str], client: Mapping[str, str]) -> dict[str, str]:
+    """A request's headers with the client's in place of any of the same name, whatever its
+    case, as the TypeScript client's `buildGuardHeaders` merges them. The request's trace
+    context and ray ID stay."""
+    kept = {name.lower() for name in request if name.lower() in _REQUEST_HEADERS}
+    sent = {
+        name: value
+        for name, value in client.items()
+        if name.lower() not in kept and name.lower() not in _TRACE_CONTEXT
+    }
+    replaced = {name.lower() for name in sent}
+    merged = {name: value for name, value in request.items() if name.lower() not in replaced}
+    return {**merged, **sent}
 
 
 async def _read(response: Response) -> bytes:

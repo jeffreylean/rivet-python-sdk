@@ -743,7 +743,7 @@ registry.register("room", Room, options=ActorOptions(sleep_timeout=300, action_t
 
 ### Client
 
-`rivetkit.client.Client` calls actors through the gateway. Use it with `async with`, or call `await client.close()` when you are done.
+`rivetkit.client.Client` calls actors through the gateway. Use it with `async with`, or call `await client.close()` when you are done. A client, its handles and its connections belong to the event loop that runs them, so use one client per event loop.
 
 ```python
 from rivetkit.client import Client
@@ -753,7 +753,7 @@ async with Client("http://127.0.0.1:6420") as client:
     count = await counter.increment(5)
 ```
 
-`Client(endpoint, *, token=None, namespace=None, pool_name=None, headers=None, encoding="cbor", disable_metadata_lookup=False, retry_budget=None)`:
+`Client(endpoint, *, token=None, namespace=None, pool_name=None, headers=None, encoding="cbor", disable_metadata_lookup=False, retry_budget=None, max_input_size=4096)`:
 
 | Argument | Description |
 | --- | --- |
@@ -761,19 +761,20 @@ async with Client("http://127.0.0.1:6420") as client:
 | `token` | The token, or a function that returns one. Without one, `RIVET_TOKEN`, then `default` for an engine on this machine. See [Tokens](#tokens). |
 | `namespace` | The namespace. Without one, `RIVET_NAMESPACE`, then `default`. |
 | `pool_name` | The pool that new actors run in. Without one, `RIVET_POOL`, then `default`. |
-| `headers` | Headers sent with every request. |
+| `headers` | Headers sent with every request. They replace a request's own header of the same name, except its `traceparent`, `tracestate` and `x-rivet-ray-id`. A `traceparent` or `tracestate` here is never sent. |
 | `encoding` | The wire encoding, `"cbor"` or `"json"`. |
 | `disable_metadata_lookup` | Skips the first request to the engine's `/metadata`, which can name another endpoint, namespace and token for clients. Without it, the first call waits until the engine answers that request, which is asked again after 0.5 s, doubling up to 15 s. |
 | `retry_budget` | A `RetryBudget(percent=10, max_tokens=100)`, the default, that bounds retries of refused calls: each call adds `percent / 100` of a retry, up to `max_tokens`, and each retry spends one. |
+| `max_input_size` | The largest `create_with_input` of a `get_or_create` handle, in bytes of CBOR. The gateway request carries it in its URL. A larger one raises `ValueError`. |
 
-A handle names one actor. Getting a handle sends no request; each call on it is a request of its own. A key is a list of strings, and a single string is a one-part key.
+A handle names one actor. Getting a handle sends no request; each call on it is a request of its own. A key is a list of strings, and a single string is a one-part key. Without a key, a handle names the actor of the empty key.
 
 | Method | Description |
 | --- | --- |
-| `client.get(name, key, *, params=None)` | The existing actor. A call fails with code `not_found` when there is none. |
-| `client.get_or_create(name, key, *, params=None, create_with_input=None, create_in_region=None, pool_name=None)` | The actor, created on the first call when there is none. `on_create` then gets `create_with_input`. |
+| `client.get(name, key=(), *, params=None)` | The existing actor. A call fails with code `not_found` when there is none. |
+| `client.get_or_create(name, key=(), *, params=None, create_with_input=None, create_in_region=None, pool_name=None)` | The actor, created on the first call when there is none. `on_create` then gets `create_with_input`. |
 | `client.get_for_id(name, actor_id, *, params=None)` | The actor with this ID. |
-| `await client.create(name, key, *, params=None, input=None, region=None, pool_name=None)` | Creates the actor now and returns a handle by ID. Fails when the key is taken. |
+| `await client.create(name, key=(), *, params=None, input=None, region=None, pool_name=None)` | Creates the actor now and returns a handle by ID. Fails when the key is taken. |
 | `await client.fork(name, actor_id, *, key=None, input=None, params=None)` | Forks the actor with this ID into a new actor and returns a handle to it by ID. See [Forking](#forking). |
 | `await handle.action(name, *args)` | Calls an action and returns its output. `await handle.increment(5)` is the same as `await handle.action("increment", 5)`. |
 | `await handle.resolve()` | The actor ID. A `get_or_create` handle creates the actor when there is none. |
@@ -859,7 +860,7 @@ Errors:
 | `ActorConnDisposed` | An action on a connection after `close()`, or one still pending when it ran. |
 | `ActorClientError` | The base of the two above. A call on a closed client raises it too. |
 
-A connection that closed with a reason such as `actor.destroyed#...` fails its actions with a `RivetError` of that group and code, and one that closed without such a reason with an `ActorClientError`.
+A connection that closed with a reason such as `actor.destroyed#...` fails its actions with a `RivetError` of that group and code, and one that closed without such a reason with an `ActorClientError`. When a connection that knows its actor's ID fails because the actor did not start in time, the error's message and its metadata `details` carry why the actor failed to start, as Rivet recorded it.
 
 ### Calling other actors
 

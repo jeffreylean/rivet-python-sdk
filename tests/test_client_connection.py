@@ -732,6 +732,27 @@ def test_closing_the_client_after_a_connection_stopped_changes_nothing(engine):
     assert conn.status is IDLE
 
 
+def test_an_actor_that_failed_to_start_reports_why(engine):
+    async def body(client):
+        actor_id = await client.get_or_create("room", "k").resolve()
+        engine.actors[actor_id].error = {"crashed": {"message": "boom"}}
+        engine.refuse_next("connect", RivetError("guard", "actor_ready_timeout", "timed out"))
+        conn = client.get_for_id("room", actor_id).connect()
+        errors = []
+        conn.on_error(errors.append)
+        await until(lambda: errors)
+        await conn.close()
+        return actor_id, errors[0]
+
+    actor_id, error = run(engine, body)
+    assert (error.group, error.code) == ("guard", "actor_ready_timeout")
+    assert (
+        error.message == f'Actor failed to start ({actor_id}): {{"crashed":{{"message":"boom"}}}}'
+    )
+    assert error.metadata == {"actorId": actor_id, "details": {"crashed": {"message": "boom"}}}
+    assert error.ray_id == "ray"
+
+
 def test_not_found_stops_a_connection_by_id_or_get_but_not_get_or_create(engine):
     async def body(client):
         by_id = client.get_for_id("room", "missing").connect()

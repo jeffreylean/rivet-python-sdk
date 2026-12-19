@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import enum
 import inspect
+import json
 import logging
 import re
 from collections import deque
@@ -35,7 +36,7 @@ from ..errors import (
 from ._auth import is_invalid_token
 from ._encoding import ActionResponse, ErrorMessage, Event, Init, Message
 from ._query import ActorQuery, GetForId, GetForKey
-from ._retry import backoff, boundary, is_stale_actor, retry_after
+from ._retry import backoff, boundary, is_scheduling_error, is_stale_actor, retry_after
 from ._sugar import ActionAttributes
 from ._transport import Closed, Frame, Socket
 
@@ -375,8 +376,8 @@ class ActorConnection(ActionAttributes):
                 self._open(ended)
                 ended = await self._serve(socket)
             if not isinstance(ended, Closed):
-                return opened, ended
-            closed_error = _closed_error(ended, opened=opened)
+                return opened, await self._with_start_failure(ended)
+            closed_error = await self._with_start_failure(_closed_error(ended, opened=opened))
             if (
                 isinstance(closed_error, RivetError)
                 and is_invalid_token(closed_error.group, closed_error.code)
@@ -419,6 +420,30 @@ class ActorConnection(ActionAttributes):
         finally:
             writer.cancel()
             await asyncio.wait([writer])
+
+    async def _with_start_failure(self, error: Exception) -> Exception:
+        """`error`, with why the actor failed to start when it did not start in time and Rivet
+        recorded why, as the TypeScript client's `checkForSchedulingError` adds it. Only a
+        connection that knows its actor's ID can look."""
+        actor_id = self._actor_id
+        if not isinstance(error, RivetError) or not is_scheduling_error(error) or actor_id is None:
+            return error
+        try:
+            details = await self._client._start_failure(actor_id)
+        except (HttpRequestError, RivetError) as lookup:
+            log.warning("could not look up why actor %s failed to start: %s", actor_id, lookup)
+            return error
+        if details is None:
+            return error
+        failed = RivetError(
+            error.group,
+            error.code,
+            f"Actor failed to start ({actor_id}): {json.dumps(details, separators=(',', ':'))}",
+            metadata={"actorId": actor_id, "details": details},
+            ray_id=error.ray_id,
+        )
+        failed.__cause__ = error
+        return failed
 
     def _read(self, frame: Frame) -> Message | None:
         try:
