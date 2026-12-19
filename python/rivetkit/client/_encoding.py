@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .. import _codec
-from ..errors import RivetError, received_error
+from ..errors import ActorSpecifier, RivetError, received_error
 from ._transport import Frame
 
 
@@ -65,9 +65,9 @@ class Encoding:
     def action_output(self, body: bytes) -> Any:
         return _fields(self.loads(body), "output")[0]
 
-    def error(self, body: bytes) -> RivetError:
+    def error(self, body: bytes, *, status_code: int, ray_id: str | None) -> RivetError:
         """The error an error response carries. Raises `ValueError` when it carries none."""
-        return error_from(self.loads(body))
+        return error_from(self.loads(body), status_code=status_code, ray_id=ray_id)
 
     def action_message(self, action_id: int, name: str, args: Sequence[Any]) -> Frame:
         val = {"id": action_id, "name": name, "args": list(args)}
@@ -92,8 +92,8 @@ class Encoding:
             # Core sends the arguments as one array; anything else is a single argument.
             return Event(name, args if isinstance(args, list) else [args])
         if tag == "Error":
-            action_id = val.get("actionId")
             error = error_from(val)
+            action_id = val.get("actionId")
             return ErrorMessage(error, None if action_id is None else _action_id(action_id))
         raise ValueError(f"unknown message tag {tag!r}")
 
@@ -102,16 +102,37 @@ class Encoding:
         return data.decode() if self.text else data
 
 
-def error_from(value: Any) -> RivetError:
+def error_from(
+    value: Any, *, status_code: int | None = None, ray_id: str | None = None
+) -> RivetError:
     """The error in an error body or an `Error` message. Raises `ValueError` when `value` is
     not one."""
     group, code, message = _fields(value, "group", "code", "message")
     if not all(isinstance(part, str) for part in (group, code, message)):
         raise ValueError(f"not a Rivet error: {value!r}")
     try:
-        return received_error(group, code, message, value.get("metadata"))
+        return received_error(
+            group,
+            code,
+            message,
+            value.get("metadata"),
+            status_code=status_code,
+            ray_id=ray_id,
+            actor=_actor(value.get("actor")),
+        )
     except TypeError as error:
         raise ValueError(f"not a Rivet error: {error}") from error
+
+
+def _actor(value: Any) -> ActorSpecifier | None:
+    """The `actor` of an error, which core adds when it knows the actor. An unreadable one is
+    left out rather than hiding the error itself."""
+    if not isinstance(value, dict):
+        return None
+    actor_id, generation, key = value.get("actorId"), value.get("generation"), value.get("key")
+    if not isinstance(actor_id, str) or type(generation) is not int:
+        return None
+    return ActorSpecifier(actor_id, generation, key if isinstance(key, str) else None)
 
 
 def _action_id(value: Any) -> int:

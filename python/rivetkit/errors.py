@@ -3,7 +3,18 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from typing import Any
+
+
+@dataclass(frozen=True)
+class ActorSpecifier:
+    """The actor instance an error came from, as core names it in an error."""
+
+    actor_id: str
+    generation: int
+    """Counts the actor's starts, so it tells a restarted actor from the one that failed."""
+    key: str | None = None
 
 
 class RivetError(Exception):
@@ -12,9 +23,24 @@ class RivetError(Exception):
     Errors raised by Rivet itself arrive as this type. Clients see the message and metadata
     only for public groups such as `user`; Rivet hides the rest behind `internal_error`.
     `metadata` must be JSON-serializable.
+
+    An error the client received also carries what the TypeScript client's `ActorError` does:
+    `status_code`, the HTTP status of a failed request; `ray_id`, from its `x-rivet-ray-id`
+    header or a WebSocket close reason, which Rivet's support uses to find the request; and
+    `actor`, the actor instance core says it came from. Each is None when nothing carried it.
     """
 
-    def __init__(self, group: str, code: str, message: str, *, metadata: Any = None) -> None:
+    def __init__(
+        self,
+        group: str,
+        code: str,
+        message: str,
+        *,
+        metadata: Any = None,
+        status_code: int | None = None,
+        ray_id: str | None = None,
+        actor: ActorSpecifier | None = None,
+    ) -> None:
         if metadata is not None:
             try:
                 json.dumps(metadata, allow_nan=False)
@@ -25,6 +51,9 @@ class RivetError(Exception):
         self.code = code
         self.message = message
         self.metadata = metadata
+        self.status_code = status_code
+        self.ray_id = ray_id
+        self.actor = actor
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({self.group!r}, {self.code!r}, {self.message!r})"
@@ -33,16 +62,48 @@ class RivetError(Exception):
 class UserError(RivetError):
     """An error the client sees in full: HTTP 400 with group `user`, the code and the metadata."""
 
-    def __init__(self, message: str, *, code: str = "user_error", metadata: Any = None) -> None:
-        super().__init__("user", code, message, metadata=metadata)
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "user_error",
+        metadata: Any = None,
+        status_code: int | None = None,
+        ray_id: str | None = None,
+        actor: ActorSpecifier | None = None,
+    ) -> None:
+        super().__init__(
+            "user",
+            code,
+            message,
+            metadata=metadata,
+            status_code=status_code,
+            ray_id=ray_id,
+            actor=actor,
+        )
 
 
-def received_error(group: str, code: str, message: str, metadata: Any = None) -> RivetError:
+def received_error(
+    group: str,
+    code: str,
+    message: str,
+    metadata: Any = None,
+    *,
+    status_code: int | None = None,
+    ray_id: str | None = None,
+    actor: ActorSpecifier | None = None,
+) -> RivetError:
     """The error a client raises for one that Rivet or an actor sent. Group `user` is a
     `UserError`, so `except UserError` catches it on the client as it does in the actor."""
+    fields: dict[str, Any] = {
+        "metadata": metadata,
+        "status_code": status_code,
+        "ray_id": ray_id,
+        "actor": actor,
+    }
     if group == "user":
-        return UserError(message, code=code, metadata=metadata)
-    return RivetError(group, code, message, metadata=metadata)
+        return UserError(message, code=code, **fields)
+    return RivetError(group, code, message, **fields)
 
 
 class WebSocketClosed(Exception):

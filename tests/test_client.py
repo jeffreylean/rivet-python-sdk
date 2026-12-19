@@ -8,10 +8,11 @@ import json
 from datetime import datetime
 
 import pytest
-from fake_engine import FakeEngine
+from fake_engine import RAY_ID, FakeEngine
 
 from rivetkit import Response, RivetError, UserError
-from rivetkit.client import ActorClientError, Client, HttpRequestError
+import rivetkit.client as client_module
+from rivetkit.client import ActorClientError, ActorSpecifier, Client, HttpRequestError
 from rivetkit.client._query import control_plane_key, gateway_key
 
 LOCAL = "http://127.0.0.1:6420"
@@ -359,6 +360,23 @@ def test_a_user_error_arrives_as_user_error_with_its_fields(engine, encoding):
 
 
 @pytest.mark.parametrize("encoding", ENCODINGS)
+def test_an_error_carries_its_status_ray_id_and_actor(engine, encoding):
+    async def body(client):
+        handle = client.get_or_create("counter", "k")
+        with pytest.raises(UserError) as caught:
+            await handle.refuse(-3)
+        return caught.value, await handle.resolve()
+
+    error, actor_id = run(engine, body, encoding=encoding)
+    assert (error.status_code, error.ray_id) == (400, RAY_ID)
+    assert error.actor == ActorSpecifier(actor_id, 1)
+
+
+def test_the_client_module_exports_every_error_a_caller_catches():
+    assert (client_module.RivetError, client_module.UserError) == (RivetError, UserError)
+
+
+@pytest.mark.parametrize("encoding", ENCODINGS)
 def test_a_non_public_error_arrives_as_rivet_error(engine, encoding):
     async def body(client):
         with pytest.raises(RivetError) as caught:
@@ -385,9 +403,11 @@ def test_get_of_a_missing_actor_raises_not_found(engine, encoding):
 
 def test_an_unreadable_error_answer_raises_http_request_error():
     gateway_down = Response(
-        b"<h1>Bad Gateway</h1>", status=502, headers={"content-type": "text/html"}
+        b"<h1>Bad Gateway</h1>",
+        status=502,
+        headers={"content-type": "text/html", "x-rivet-ray-id": "r1"},
     )
-    with pytest.raises(HttpRequestError, match="HTTP 502: <h1>Bad Gateway</h1>"):
+    with pytest.raises(HttpRequestError, match=r"HTTP 502 \(Ray ID: r1\): <h1>Bad Gateway</h1>"):
         answered(gateway_down, lambda client: client.get("counter", "k").increment(1))
 
 

@@ -204,15 +204,7 @@ class Client:
         )
         if 200 <= response.status < 300:
             return response
-        # Errors from the gateway itself are JSON whatever the request's encoding.
-        content_type = response.headers.get("content-type", "")
-        answered = JSON if "application/json" in content_type else encoding
-        try:
-            error = answered.error(response._bytes())
-        except ValueError:
-            text = response._bytes().decode(errors="replace")
-            raise HttpRequestError(f"HTTP {response.status}: {text}") from None
-        raise error
+        raise _error_of(response, encoding)
 
     async def _put_actor(
         self,
@@ -434,6 +426,21 @@ def _parse(read: Callable[[bytes], _T], response: Response) -> _T:
         return read(response._bytes())
     except (ValueError, LookupError, TypeError, AttributeError) as error:
         raise HttpRequestError(f"Failed to parse response: {error}") from error
+
+
+def _error_of(response: Response, encoding: Encoding) -> Exception:
+    """The error an error response carries: the `RivetError` in its body, with its status and
+    ray ID, or `HttpRequestError` with its text when the body holds none."""
+    # Errors from the gateway itself are JSON whatever the request's encoding.
+    content_type = response.headers.get("content-type", "")
+    answered = JSON if "application/json" in content_type else encoding
+    ray_id = response.headers.get("x-rivet-ray-id")
+    try:
+        return answered.error(response._bytes(), status_code=response.status, ray_id=ray_id)
+    except ValueError:
+        text = response._bytes().decode(errors="replace")
+        ray = "" if ray_id is None else f" (Ray ID: {ray_id})"
+        return HttpRequestError(f"HTTP {response.status}{ray}: {text}")
 
 
 def _created_actor_id(body: bytes) -> str:

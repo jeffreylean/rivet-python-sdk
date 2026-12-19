@@ -23,6 +23,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 import cbor2
 
 from rivetkit import Response, RivetError
+from rivetkit.http import Headers
 from rivetkit.client import HttpRequestError
 from rivetkit.client._transport import Closed, Frame
 
@@ -35,6 +36,8 @@ BeforeConnect = Callable[[Any, Any], None]
 OnRequest = Callable[[Any, "Request"], Response]
 """`on_request(actor, request)` answers a plain request sent to the actor."""
 NO_REPLY = object()
+RAY_ID = "ray-fake"
+"""The ray ID of every error answer."""
 
 
 @dataclass
@@ -277,7 +280,9 @@ class FakeEngine:
                 404 if error.code == "action_not_found" else 400 if error.group == "user" else 500
             )
             metadata = error.metadata if error.group == "user" else None
-            return _error(status, error.group, error.code, error.message, encoding, metadata)
+            return _error(
+                status, error.group, error.code, error.message, encoding, metadata, actor=actor
+            )
         return _encoded(200, {"output": output}, encoding)
 
     def run(self, actor: FakeActor, action: str, args: list[Any], params: Any) -> Any:
@@ -458,11 +463,19 @@ def _error(
     message: str,
     encoding: str = "json",
     metadata: Any = None,
+    *,
+    actor: FakeActor | None = None,
 ) -> Response:
+    """An error answer as the gateway and core write it, with the ray ID header the gateway
+    adds and the `actor` core adds when it knows the actor."""
     body: dict[str, Any] = {"group": group, "code": code, "message": message}
     if metadata is not None:
         body["metadata"] = metadata
-    return _encoded(status, body, encoding)
+    if actor is not None:
+        body["actor"] = {"actorId": actor.actor_id, "generation": 1}
+    response = _encoded(status, body, encoding)
+    response.headers = Headers({**response.headers, "x-rivet-ray-id": RAY_ID})
+    return response
 
 
 def _encoded(status: int, value: Any, encoding: str) -> Response:

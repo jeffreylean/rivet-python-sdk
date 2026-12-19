@@ -2,13 +2,21 @@
 
 The client speaks Rivet's public gateway API: HTTP for calls, and a WebSocket for a connection
 that also receives the actor's events. `fetch` and `websocket` reach an actor's `on_request`
-and `on_websocket`. Errors an actor raises arrive as `rivetkit.RivetError`,
-or `rivetkit.UserError` for group `user`. A request that gets no answer, or an answer the client
-cannot read, raises `HttpRequestError`; an action on a closed connection raises
-`ActorConnDisposed`.
+and `on_websocket`. Errors Rivet or an actor sends arrive as `RivetError`, or `UserError` for
+group `user`. A request that gets no answer, or an answer the client cannot read, raises
+`HttpRequestError`; an action on a closed connection raises `ActorConnDisposed`. This module
+exports every error a caller catches.
 """
 
-from ..errors import ActorClientError, ActorConnDisposed, HttpRequestError, WebSocketClosed
+from ..errors import (
+    ActorClientError,
+    ActorConnDisposed,
+    ActorSpecifier,
+    HttpRequestError,
+    RivetError,
+    UserError,
+    WebSocketClosed,
+)
 from ._client import ActorHandle, Client
 from ._connection import ActorConnection, ConnectionStatus
 from ._websocket import ActorWebSocket
@@ -18,9 +26,12 @@ __all__ = [
     "ActorConnDisposed",
     "ActorConnection",
     "ActorHandle",
+    "ActorSpecifier",
     "ActorWebSocket",
     "Client",
     "ConnectionStatus",
     "HttpRequestError",
+    "RivetError",
+    "UserError",
     "WebSocketClosed",
 ]
