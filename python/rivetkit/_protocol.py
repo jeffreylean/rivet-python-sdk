@@ -29,10 +29,7 @@ class Database(Protocol):
         ...
 
     def begin(self, name: str | None, timeout_ms: int | None) -> Awaitable[Transaction]: ...
-    def metrics(self) -> dict[str, int] | None:
-        """The local SQLite engine's counters, by `SqliteNativeMetrics` field name. None with
-        remote SQLite, or once the database closed."""
-        ...
+    def metrics(self) -> dict[str, int] | None: ...
 
 
 class Conn(Protocol):
@@ -210,16 +207,10 @@ StartupHook = Literal["on_migrate", "on_create", "on_fork", "on_wake"]
 
 
 class OutboundCall(Protocol):
-    """The span of one call from an invocation out to another actor, open until `finish`."""
-
     @property
-    def span(self) -> SpanContext | None:
-        """The call's span, for the callee to parent to; None when the call is not sampled."""
-        ...
+    def span(self) -> SpanContext | None: ...
 
-    def finish(self, error: BaseException | None) -> None:
-        """Records how the call ended: `error` is what it failed with, or None."""
-        ...
+    def finish(self, error: BaseException | None) -> None: ...
 
 
 class WorkRegion(Protocol):
@@ -229,10 +220,6 @@ class WorkRegion(Protocol):
 
 
 class ActorContext(Protocol):
-    """A handle of a running actor: the actor's own, or one core bound to an invocation of it,
-    an action or a plain request, through which the invocation's work belongs to it in
-    traces."""
-
     @property
     def actor_id(self) -> str: ...
     @property
@@ -267,27 +254,15 @@ class ActorContext(Protocol):
     def client_namespace(self) -> str | None: ...
     @property
     def client_pool_name(self) -> str | None: ...
-    def mark_initialized(self) -> Awaitable[None]:
-        """Records that the actor has initialized and writes it at once, so the next start is
-        not new."""
-        ...
+    def mark_initialized(self) -> Awaitable[None]: ...
 
-    def run_migration(self, migration: Awaitable[None]) -> Awaitable[None]:
-        """Runs `migration` as a task until it ends or the engine stops the start, which cancels
-        it and raises `actor/stopping`."""
-        ...
+    def run_migration(self, migration: Awaitable[None]) -> Awaitable[None]: ...
 
-    def time_runtime_callback(self, hook: StartupHook, work: Awaitable[Any]) -> Awaitable[Any]:
-        """Runs `work`, the awaitable of startup hook `hook`, as a task, and core records how
-        long it ran under the name the Node binding gives the hook, such as `onWake`."""
-        ...
+    def time_runtime_callback(self, hook: StartupHook, work: Awaitable[Any]) -> Awaitable[Any]: ...
 
     def run_destroy_after_migration_abort(
         self, on_destroy: Callable[[], Awaitable[Any]]
-    ) -> Awaitable[None]:
-        """Runs what `on_destroy()` returns when the engine destroyed the actor during
-        `run_migration`, within the sleep grace period; does nothing otherwise."""
-        ...
+    ) -> Awaitable[None]: ...
 
     def sleep(self) -> None: ...
     def destroy(self) -> None: ...
@@ -313,23 +288,14 @@ class ActorContext(Protocol):
         `keep_awake` and `websocket` work also keep the actor from going to sleep."""
         ...
 
-    def same_actor(self, other: ActorContext) -> bool:
-        """True when `other` is a handle of the same start of the same actor."""
-        ...
+    def same_actor(self, other: ActorContext) -> bool: ...
 
-    def invocation_trace_context(self) -> TraceContext | None:
-        """The trace context of the invocation this handle serves, while it runs. None for the
-        actor's own handle."""
-        ...
+    def invocation_trace_context(self) -> TraceContext | None: ...
 
-    def start_call_span(self, actor_name: str, action_name: str) -> OutboundCall | None:
-        """Opens the span of one call from the invocation this handle serves to another actor.
-        None for the actor's own handle, and when tracing records nothing."""
-        ...
+    def start_call_span(self, actor_name: str, action_name: str) -> OutboundCall | None: ...
 
 
 def seconds(value: float | timedelta) -> float:
-    """A duration the user gave, as a number of seconds or a `timedelta`, in seconds."""
     return value.total_seconds() if isinstance(value, timedelta) else value
 
 
@@ -339,7 +305,6 @@ u32."""
 
 
 def check_whole(name: str, value: object, low: int, high: int) -> None:
-    """Raises unless `value` is an int from `low` to `high`; a bool is no int here."""
     if isinstance(value, bool) or not isinstance(value, int):
         raise TypeError(f"{name} must be an int, not {type(value).__name__}")
     if not low <= value <= high:
@@ -347,9 +312,6 @@ def check_whole(name: str, value: object, low: int, high: int) -> None:
 
 
 def check_duration(name: str, value: object, *, zero: bool = False) -> None:
-    """Raises unless `value` is a number of seconds or a `timedelta`: finite, greater than zero,
-    or at least zero with `zero`, and at most core's u32 of milliseconds. A bool is no number
-    here."""
     if isinstance(value, bool) or not isinstance(value, (int, float, timedelta)):
         raise TypeError(
             f"{name} must be a number of seconds or a timedelta, not {type(value).__name__}"
@@ -365,7 +327,6 @@ def check_duration(name: str, value: object, *, zero: bool = False) -> None:
 
 
 def check_rate(name: str, value: object) -> None:
-    """Raises unless `value` is a number from 0 to 1; a bool is no number here."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError(f"{name} must be a number from 0 to 1, not {type(value).__name__}")
     if not 0 <= value <= 1:
@@ -379,9 +340,6 @@ def milliseconds(value: None) -> None: ...
 @overload
 def milliseconds(value: float | timedelta | None) -> int | None: ...
 def milliseconds(value: float | timedelta | None) -> int | None:
-    """A duration, or a Unix time in seconds, in whole milliseconds, as the native half takes
-    it; None stays None, which keeps core's default. Rounds up, so a duration greater than zero
-    stays greater than zero."""
     return None if value is None else math.ceil(seconds(value) * 1000)
 
 
@@ -392,7 +350,6 @@ def from_milliseconds(milliseconds: None) -> None: ...
 @overload
 def from_milliseconds(milliseconds: int | None) -> float | None: ...
 def from_milliseconds(milliseconds: int | None) -> float | None:
-    """The inverse of `milliseconds`, for a duration or a Unix time the native half returns."""
     return None if milliseconds is None else milliseconds / 1000
 
 
@@ -402,9 +359,7 @@ class ActionEvent(Protocol):
     @property
     def kind(self) -> Literal["action"]: ...
     @property
-    def ctx(self) -> ActorContext:
-        """The actor's handle bound to the action's invocation."""
-        ...
+    def ctx(self) -> ActorContext: ...
 
     @property
     def name(self) -> str: ...
@@ -450,9 +405,7 @@ class BeforeConnectEvent(Protocol):
         ...
 
     @property
-    def request(self) -> RequestHead | None:
-        """None for a connection that came without a request."""
-        ...
+    def request(self) -> RequestHead | None: ...
 
     def done(self) -> None: ...
     def fail(self, exc: BaseException) -> None: ...
@@ -466,18 +419,13 @@ class ConnectEvent(Protocol):
     @property
     def conn(self) -> Conn: ...
     @property
-    def request(self) -> RequestHead | None:
-        """None for a connection that came without a request."""
-        ...
+    def request(self) -> RequestHead | None: ...
 
     def done(self) -> None: ...
     def fail(self, exc: BaseException) -> None: ...
 
 
 class DisconnectEvent(Protocol):
-    """A connection closed, or core closes it at shutdown. Core keeps the actor awake, and
-    shutdown waits, until `done`."""
-
     @property
     def kind(self) -> Literal["disconnect"]: ...
     @property
@@ -492,10 +440,7 @@ class DisconnectEvent(Protocol):
         """Core's close reason, such as `actor.destroyed`, or None."""
         ...
 
-    def close(self) -> Awaitable[None]:
-        """Closes the transport with `reason` when core closes the connection at shutdown; does
-        nothing for one that closed by itself."""
-        ...
+    def close(self) -> Awaitable[None]: ...
 
     def done(self) -> None: ...
 
@@ -529,9 +474,7 @@ class RequestEvent(Protocol):
     @property
     def kind(self) -> Literal["request"]: ...
     @property
-    def ctx(self) -> ActorContext:
-        """The actor's handle bound to the request's invocation."""
-        ...
+    def ctx(self) -> ActorContext: ...
 
     @property
     def method(self) -> str: ...
@@ -545,14 +488,9 @@ class RequestEvent(Protocol):
         """Lowercase names, one value each."""
         ...
 
-    def read_body(self) -> Awaitable[bytes | None]:
-        """The next chunk of the body as the client sends it, or None once it ended. Raises
-        `ClientDisconnect` when the body ends early, and `RuntimeError` after `close_body`."""
-        ...
+    def read_body(self) -> Awaitable[bytes | None]: ...
 
-    def close_body(self) -> None:
-        """Ends the upload, so the client stops sending what was not read."""
-        ...
+    def close_body(self) -> None: ...
 
     @property
     def aborted(self) -> bool: ...
@@ -579,10 +517,7 @@ class WebSocket(Protocol):
         either side, again on every later call."""
         ...
 
-    def send_text(self, text: str) -> tuple[int, str] | None:
-        """Sends `text`. Once the socket closed, sends nothing and returns the first close, as
-        does `send_binary`."""
-        ...
+    def send_text(self, text: str) -> tuple[int, str] | None: ...
 
     def send_binary(self, data: bytes) -> tuple[int, str] | None: ...
     def close(self, code: int, reason: str) -> Awaitable[None]:

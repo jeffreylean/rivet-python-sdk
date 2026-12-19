@@ -22,11 +22,6 @@ class Seen:
 
 
 class _Gateway(BaseHTTPRequestHandler):
-    """Answers `/metadata` with no overrides, action `echo` with its arguments and any other
-    action with a user error, in the request's encoding. A plain request gets status 418 and
-    its method, path and body as JSON, with header `x-many` sent twice; a `GET` of
-    `/request/slow` gets `one`, then `two` half a second later."""
-
     seen: list[Seen]
 
     def do_GET(self) -> None:  # noqa: N802 - the name http.server dispatches to
@@ -69,7 +64,6 @@ class _Gateway(BaseHTTPRequestHandler):
         self._answer(418, _json_bytes(payload), "application/json", many)
 
     def _slow(self) -> None:
-        # Without a content length, the body ends when the connection closes.
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b"one")

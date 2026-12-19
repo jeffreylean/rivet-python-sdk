@@ -134,7 +134,6 @@ class WebSocket(WebSocketBase):
         await self._native.close(1000, reason)
 
     def _release(self) -> None:
-        """The handler waits or ended: it holds the actor awake no longer."""
         if self._region is not None:
             self._region.release()
             self._region = None

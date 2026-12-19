@@ -86,7 +86,6 @@ class Echo(Actor):
         raise RuntimeError("the stream broke")
 
     async def _upload(self, request):
-        """Reads the body as it arrives, counting it in `uploaded` for the test to watch."""
         digest = hashlib.sha256()
         try:
             async for chunk in request.stream():

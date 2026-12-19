@@ -94,7 +94,6 @@ class Sql:
     """Runs SQL on the actor's database, available as `self.ctx.sql`."""
 
     def __init__(self, native: Callable[[], _protocol.Database]) -> None:
-        # The database handle of the invocation the calling task serves, taken on each call.
         self._native = native
 
     @overload
@@ -262,7 +261,6 @@ class SqliteProfilingMetrics:
                 raise TypeError(f"metrics.{name} must be a bool, not {type(value).__name__}")
 
     def _set(self) -> dict[str, bool]:
-        """The flags that were set, by name."""
         return {
             field.name: value
             for field in dataclasses.fields(self)
@@ -328,8 +326,6 @@ class SqliteProfiling:
             _protocol.check_rate("baseline_sample_rate", self.baseline_sample_rate)
 
     def _native(self) -> dict[str, Any]:
-        """The settings as the native half takes them: core's names, milliseconds, and only the
-        metric flags that were set."""
         native: dict[str, Any] = {name: getattr(self, name) for name, _, _ in _COUNTS}
         buckets = self.duration_histogram_buckets
         return native | {

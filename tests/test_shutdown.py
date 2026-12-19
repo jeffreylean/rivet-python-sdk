@@ -1,7 +1,3 @@
-"""How a registry shuts down: the grace period, cancellation of `serve()`, and the signals and
-exit status of `start()`. A fake native registry stands in for core, so actors "drain" for as
-long as a test says."""
-
 from __future__ import annotations
 
 import asyncio
@@ -49,7 +45,6 @@ def use(drain, budget=None):
 
 @pytest.fixture
 def native(monkeypatch):
-    """The fake native registry in this process. Set `drain` and `budget` on it."""
 
     class Native(FakeNativeRegistry):
         pass
@@ -158,16 +153,12 @@ def test_a_second_serve_raises_before_it_reaches_core(native, caplog):
 
 
 class BreaksWhileDraining(FakeNativeRegistry):
-    """Serves until shutdown, drains for `drain` seconds, and then fails."""
-
     async def serve(self, config, on_active_actor_count):
         await super().serve(config, on_active_actor_count)
         raise RuntimeError("the envoy broke")
 
 
 async def unretrieved(main):
-    """Runs `main()` and returns what asyncio reported as never retrieved meanwhile, garbage
-    collected or not."""
     reports = []
     asyncio.get_running_loop().set_exception_handler(lambda loop, context: reports.append(context))
     await main()
@@ -231,14 +222,10 @@ def test_serving_that_fails_within_the_grace_period_raises_from_serve(monkeypatc
             await serving
 
     assert asyncio.run(unretrieved(main)) == []
-    # Raised, so not logged as well.
     assert failures_logged(caplog) == []
 
 
 def run_host(code: str, signals: list[signal.Signals], delay=0.0) -> tuple[int, str, float]:
-    """Starts a host that runs `code` after the fake native's setup, sends `signals` once it
-    serves and `delay` seconds passed, 0.2 s apart, and returns its exit status, its stderr and
-    how long it took to end after the first signal."""
     script = FAKE_NATIVE + textwrap.dedent(code)
     process = subprocess.Popen([sys.executable, "-c", script], stderr=subprocess.PIPE, text=True)
     assert process.stderr is not None

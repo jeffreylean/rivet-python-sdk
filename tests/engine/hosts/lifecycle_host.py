@@ -10,7 +10,6 @@ from rivetkit import Actor, ActorOptions, Registry, action
 # runs in this process, so one actor can report what another recorded, even a destroyed one.
 CLEANUPS: list[list] = []
 
-# The IDs of the actors whose first `on_wake` failed.
 FAILED_WAKES: set[str] = set()
 
 
@@ -79,7 +78,6 @@ class Lifecycle(Actor):
 
     @action
     async def migrations(self):
-        """The `is_new` that `on_migrate` got at each start, oldest first."""
         rows = await self.ctx.sql.execute("SELECT is_new FROM migrations ORDER BY start")
         return [bool(row["is_new"]) for row in rows]
 
@@ -90,9 +88,6 @@ class Lifecycle(Actor):
 
 
 class FailsFirstWake(Actor):
-    """Inserts its one row in `on_create` with a plain INSERT, which fails if `on_create` runs
-    again, and fails its first `on_wake`."""
-
     async def on_migrate(self, is_new):
         await self.ctx.sql.execute("CREATE TABLE IF NOT EXISTS created (id INTEGER PRIMARY KEY)")
 
@@ -106,7 +101,6 @@ class FailsFirstWake(Actor):
 
     @action
     async def created(self):
-        """How many rows `on_create` inserted."""
         return (await self.ctx.sql.execute("SELECT COUNT(*) AS n FROM created")).one()["n"]
 
 

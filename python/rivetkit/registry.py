@@ -199,7 +199,6 @@ class Registry:
             self._native.serve(config, self._deliver_active_actor_count)
         )
         stopping = asyncio.ensure_future(self._native.shutdown_requested())
-        # Whether serving ended while `serve()` waited, so `serve()` raises how it failed.
         ended = False
         try:
             try:
@@ -215,8 +214,6 @@ class Registry:
             stopping.cancel()
             self._serving_loop = None
             if not ended:
-                # Cancelled, or past the grace period: a failure is logged once serving ends,
-                # now if it did, while the loop still runs.
                 if serving.done():
                     _log_failure(serving)
                 else:
@@ -225,7 +222,6 @@ class Registry:
             serving.result()
 
     async def _drain(self, serving: asyncio.Future[None], config: ServeConfig) -> None:
-        """Waits for `serving` to end, at most for the shutdown grace period."""
         grace_period = await self._grace_period(config)
         done, _ = await asyncio.wait([serving], timeout=grace_period)
         if not done:
@@ -263,7 +259,6 @@ class Registry:
         comes before `serve()` returns. Calls run on the event loop that serves, and one that
         raises is logged. A callback added while the registry serves gets the current count
         first. Returns a function that removes the callback."""
-        # A wrapper of its own, so a callback added twice is called twice and removed per add.
         listener = functools.partial(callback)
         self._count_listeners.add(listener)
         loop, count = self._serving_loop, self._last_active_actor_count
@@ -322,7 +317,6 @@ class Registry:
             _end_with_signal(signum, at_once=False)
 
     async def _serve_until_signal(self) -> int | None:
-        """Serves until a signal ended serving, and returns that signal."""
         loop = asyncio.get_running_loop()
         signals = (signal.SIGINT, signal.SIGTERM)
         for sig in signals:
@@ -338,7 +332,6 @@ class Registry:
 
     def _on_signal(self, signum: int) -> None:
         if self._stopping:
-            # A second signal, or one after `shutdown()`: stop waiting for actors.
             _end_with_signal(signum, at_once=True)
         self._shutdown_signal = signum
         self.shutdown()

@@ -1,8 +1,3 @@
-//! Python work that core waits for: an awaitable runs as a task on the registry's event loop,
-//! and the Rust future that waits for it cancels the task when core drops the future. Core drops
-//! the future of work it aborts, such as an actor's run at the shutdown deadline, and the Python
-//! work must not outlive it.
-
 use std::future::Future;
 use std::mem;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -13,17 +8,12 @@ use pyo3::types::PyDict;
 use pyo3_async_runtimes::TaskLocals;
 use tokio::sync::oneshot;
 
-/// Where the task is in its life, as the waiting future and the event loop both see it.
 enum TaskState {
-	/// The event loop has not created the task yet.
 	Pending,
 	Running(Py<PyAny>),
-	/// The task ended, or the waiting future was dropped: nothing is left to cancel.
 	Over,
 }
 
-/// Runs `awaitable` as a task on the event loop of `locals`, in its context, and returns a
-/// future of the task's result. Dropping that future before the task ends cancels the task.
 pub(crate) fn run_task(
 	locals: &TaskLocals,
 	awaitable: Bound<'_, PyAny>,
@@ -47,12 +37,10 @@ pub(crate) fn run_task(
 	Ok(async move {
 		let result = received.await;
 		cancel.disarm();
-		// The event loop closed before it ran `StartTask`, which dropped the sender.
 		result.unwrap_or_else(|_| Err(CancelledError::new_err("the event loop closed")))
 	})
 }
 
-/// Creates the task on the event loop's thread, unless the waiting future was dropped first.
 #[pyclass]
 struct StartTask {
 	awaitable: Option<Py<PyAny>>,
@@ -83,7 +71,6 @@ impl StartTask {
 		task.call_method1("add_done_callback", (TaskDone(Some(result)),))?;
 		let mut state = lock(&self.state);
 		if matches!(*state, TaskState::Over) {
-			// The waiting future was dropped while the task was being created.
 			drop(state);
 			task.call_method0("cancel")?;
 		} else {
@@ -93,7 +80,6 @@ impl StartTask {
 	}
 }
 
-/// Sends the result of the task, or the exception it raised, to the waiting future.
 #[pyclass]
 struct TaskDone(Option<oneshot::Sender<PyResult<Py<PyAny>>>>);
 
@@ -112,7 +98,6 @@ struct CancelOnDrop {
 }
 
 impl CancelOnDrop {
-	/// The task ended, so a drop has nothing to cancel.
 	fn disarm(&mut self) {
 		*lock(&self.state) = TaskState::Over;
 	}
@@ -149,8 +134,6 @@ mod tests {
 
 	use super::*;
 
-	/// A coroutine factory that records what happened to each coroutine in `events`, and an event
-	/// loop that runs in its own thread, as the registry's loop runs beside core's threads.
 	fn fixture(py: Python<'_>) -> PyResult<(Bound<'_, PyModule>, TaskLocals)> {
 		let code = CString::new(
 			"import asyncio, threading\n\
@@ -172,7 +155,6 @@ mod tests {
 		Ok((module, locals))
 	}
 
-	/// Waits until `events` of `module` holds `expected`.
 	fn wait_for_events(module: &Py<PyModule>, expected: &[&str]) {
 		let deadline = Instant::now() + Duration::from_secs(5);
 		loop {

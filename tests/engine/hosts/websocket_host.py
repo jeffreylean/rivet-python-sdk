@@ -35,7 +35,6 @@ class Echo(Actor):
             await websocket.close(4000, "bye")
             return
         if request.path == "/push":
-            # Sends without reading, until a send finds the socket closed.
             while True:
                 await websocket.send("tick")
                 await asyncio.sleep(0.05)

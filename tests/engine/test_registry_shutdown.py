@@ -1,6 +1,3 @@
-"""Shutting a registry down against a real engine. No host script: each registry runs inside
-the test."""
-
 import asyncio
 
 import pytest

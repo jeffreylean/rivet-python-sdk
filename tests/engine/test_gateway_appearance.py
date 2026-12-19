@@ -1,6 +1,3 @@
-"""The display name, the icon, the action list and the inspector tab of an actor, against a real
-engine."""
-
 import json
 import urllib.request
 

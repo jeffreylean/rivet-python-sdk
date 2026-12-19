@@ -189,8 +189,6 @@ fn route(ctx: &CoreActorContext, event: ActorEvent) -> Option<PythonEvent> {
 	None
 }
 
-/// The method, the path and query, and the headers of the request that opened a connection.
-/// The connect events give None for a connection that came without one.
 type RequestHead = (String, String, HashMap<String, String>);
 
 fn request_head(request: &Request) -> RequestHead {
@@ -210,7 +208,6 @@ fn not_configured<T>(reply: Reply<T>, component: &str) {
 
 #[pyclass(frozen, name = "ActionEvent", module = "rivetkit._native")]
 pub(crate) struct ActionEvent {
-	/// The actor's handle bound to the invocation core runs the action as.
 	ctx: CoreActorContext,
 	#[pyo3(get)]
 	name: String,
@@ -227,8 +224,6 @@ impl ActionEvent {
 		"action"
 	}
 
-	/// The actor's handle bound to the action's invocation: SQL statements and schedules made
-	/// through it belong to the action in traces.
 	#[getter]
 	fn ctx(&self) -> ActorContext {
 		ActorContext::from(self.ctx.clone())
@@ -384,9 +379,6 @@ impl SubscribeEvent {
 	}
 }
 
-/// A connection closed, or core closes it at shutdown. Until `done()`, or until Python drops
-/// the event, core counts it as disconnect work: the actor does not go to sleep, and shutdown
-/// waits for it.
 #[pyclass(frozen, name = "DisconnectEvent", module = "rivetkit._native")]
 pub(crate) struct DisconnectEvent {
 	ctx: CoreActorContext,
@@ -432,8 +424,6 @@ impl DisconnectEvent {
 		Conn::from(self.conn.clone())
 	}
 
-	/// Closes the transport of a connection core closes at shutdown, with core's reason. Does
-	/// nothing for a connection that closed by itself.
 	fn close<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 		let close = self
 			.at_shutdown

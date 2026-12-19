@@ -1,9 +1,3 @@
-"""Host for test_gateway_tracing.py: actions, each with a span of its own, an action and a plain
-request that run SQL and make a schedule, an action that logs, one that calls another actor,
-one that reads which startup hooks core timed, and an actor whose sample rates drop an action. The test sets the OTel variables that turn
-trace export on. With `TRACING_HOST_SERVES=1` the host awaits `serve()` itself and flushes the
-spans with `shutdown_telemetry()`."""
-
 import asyncio
 import logging
 import os
@@ -16,8 +10,6 @@ TRACE_FIELDS = ("ray_id", "trace_id", "span_id")
 
 
 class Kept(logging.Handler):
-    """Keeps the last record of `ctx.log`."""
-
     record: logging.LogRecord | None = None
 
     def emit(self, record):
@@ -28,8 +20,7 @@ class Traced(Actor):
     async def on_migrate(self, is_new):
         await self.ctx.sql.execute("CREATE TABLE IF NOT EXISTS notes (body TEXT)")
 
-    async def on_wake(self):
-        """Does nothing, but core times it."""
+    async def on_wake(self): ...
 
     @action
     def first(self):
@@ -51,7 +42,6 @@ class Traced(Actor):
 
     @action
     def logged(self):
-        # Above the default level of `RIVET_LOG_LEVEL`, so the record is made.
         self.ctx.log.warning("logged")
         return {name: getattr(Kept.record, name, None) for name in TRACE_FIELDS}
 
@@ -61,7 +51,6 @@ class Traced(Actor):
 
     @action
     def timed_callbacks(self):
-        """The startup hooks of `traced` actors that core timed in this host, by name."""
         timed = re.findall(
             r"^rivet_rivetkit_actor_runtime_callback_duration_seconds_count"
             r'\{actor_name="traced",callback="(\w+)"\}',
@@ -76,8 +65,6 @@ class Traced(Actor):
 
 
 class Sampled(Actor):
-    """Registered with sample rates that keep only the traces of `kept`."""
-
     @action
     def kept(self):
         return "kept"
@@ -105,7 +92,6 @@ async def serve_then_flush() -> None:
 
 if os.environ.get("TRACING_HOST_SERVES") == "1":
     asyncio.run(serve_then_flush())
-    # End with the signal, as `start()` does, which is what `Host.stop()` expects.
     signal.signal(signal.SIGINT, signal.SIG_DFL)
     signal.raise_signal(signal.SIGINT)
 else:

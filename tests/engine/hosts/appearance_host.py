@@ -1,6 +1,3 @@
-"""Host for test_gateway_appearance.py: an actor with a display name, an icon and an inspector
-tab of its own, whose `on_request` records each path it sees."""
-
 import os
 from pathlib import Path
 

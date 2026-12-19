@@ -1,6 +1,3 @@
-"""Where a registry serves: the settings given in code, then the environment, resolved as
-RivetKit for TypeScript's registry config resolves them."""
-
 from __future__ import annotations
 
 import asyncio
@@ -140,7 +137,6 @@ def test_production_with_an_endpoint_or_start_engine_serves():
 @pytest.mark.parametrize(
     "settings, env, starts",
     [
-        # No Python package ships Services, so the default needs a binary.
         ({}, {}, False),
         ({}, {"RIVET_SERVICES_BINARY": "/bin/services"}, True),
         ({}, {"RIVET_SERVICES_BINARY": "/bin/services", "RIVET_RUN_SERVICES": "0"}, False),
@@ -198,8 +194,6 @@ def test_registry_rejects_settings_of_the_wrong_type_or_range_at_once(settings, 
 
 
 class NativeRegistry(FakeNativeRegistry):
-    """Records the config `serve()` got, and serves nothing."""
-
     configs: list = []
 
     async def serve(self, config, on_active_actor_count):

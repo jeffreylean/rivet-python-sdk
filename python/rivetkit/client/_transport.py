@@ -61,11 +61,7 @@ class Transport(Protocol):
 
     def stream(
         self, method: str, url: str, headers: Mapping[str, str], body: bytes | None = None
-    ) -> AbstractAsyncContextManager[Response]:
-        """Sends one request and yields the response, whatever its status, once its head
-        arrives. Its body is an async iterator of the bytes as they arrive, which raises
-        `HttpRequestError` when the rest does not. Leaving the context releases the response."""
-        ...
+    ) -> AbstractAsyncContextManager[Response]: ...
 
     async def connect(
         self, url: str, subprotocols: Sequence[str], headers: Mapping[str, str]
@@ -114,8 +110,6 @@ class NetworkTransport:
 
     def _client(self) -> httpx.AsyncClient:
         if self._http is None:
-            # No timeout, as in the Rust and TypeScript clients: an action may run for as long
-            # as its actor allows. Callers bound a call with `asyncio.wait_for`.
             self._http = httpx.AsyncClient(timeout=None)
         return self._http
 

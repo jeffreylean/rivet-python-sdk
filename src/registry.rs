@@ -28,13 +28,9 @@ pub(crate) struct Registry {
 	locals: Arc<OnceLock<TaskLocals>>,
 	shutdown: CancellationToken,
 	readiness: watch::Sender<Readiness>,
-	/// The envoy that serves, for the count of active actors. It outlives a lost envoy's
-	/// replacement, which `Readiness` does not need to.
 	serving: ServingEnvoy,
 }
 
-/// The `ServeConfig` of `rivetkit._serve_config`, which resolves the settings in code and the
-/// environment as the TypeScript registry config does. Read by field name.
 #[derive(FromPyObject)]
 pub(crate) struct PyServeConfig {
 	endpoint: String,
@@ -51,13 +47,11 @@ pub(crate) struct PyServeConfig {
 	engine_auto_download: bool,
 }
 
-/// `SqliteProfiling._native()`: core's SQLite profiling settings, by core's names. Read by key.
 #[derive(FromPyObject)]
 #[pyo3(from_item_all)]
 pub(crate) struct PySqliteProfiling {
 	filter_queries: Vec<String>,
 	filter_query_fingerprints: Vec<String>,
-	/// The metric flags that were set, by core's field name.
 	metrics: HashMap<String, bool>,
 	duration_histogram_buckets_seconds: Option<Vec<f64>>,
 	max_tracked_statement_fingerprints: Option<u32>,
@@ -95,7 +89,6 @@ impl TryFrom<PySqliteProfiling> for SqliteProfilingConfigInput {
 	}
 }
 
-/// Core's metric flags from those Python set, by field name.
 fn profiling_metrics(flags: HashMap<String, bool>) -> PyResult<SqliteProfilingMetricsInput> {
 	let mut metrics = SqliteProfilingMetricsInput::default();
 	for (name, on) in flags {
@@ -131,7 +124,6 @@ fn profiling_metrics(flags: HashMap<String, bool>) -> PyResult<SqliteProfilingMe
 	Ok(metrics)
 }
 
-/// Core's inspector tab entries: the actor's own tabs, in order, then the built-in ones hidden.
 fn inspector_tab_entries(
 	tabs: Vec<(String, String, Option<String>, PathBuf)>,
 	hidden: Vec<String>,
@@ -151,8 +143,6 @@ fn inspector_tab_entries(
 		.collect()
 }
 
-/// The `rivetkit-core` version `Cargo.toml` pins. Core's own `ServeConfig::from_env()` reports
-/// it to the engine and in `rivet_rivetkit_info`.
 const RIVETKIT_VERSION: &str = "3.1.4";
 
 impl From<PyServeConfig> for ServeConfig {
@@ -194,7 +184,6 @@ enum Readiness {
 
 #[pymethods]
 impl Registry {
-	/// `log_level` is the level of core's log lines when this is the process's first registry.
 	#[new]
 	#[pyo3(signature = (log_level=None))]
 	fn new(log_level: Option<&str>) -> Self {
@@ -208,15 +197,6 @@ impl Registry {
 		}
 	}
 
-	/// Registers `entry`, an async callable that receives each `ActorStart` of actor `name`.
-	/// The time options are in milliseconds; an option left out keeps core's default.
-	/// `max_schedules` caps the pending schedules and cron jobs together.
-	/// `can_hibernate_websocket` lets a WebSocket stay open while the actor sleeps.
-	/// `display_name` and `icon` show in Rivet's dashboard, and Rivet's inspector lists
-	/// `actions`, the action names. The message sizes are in bytes; the registry passes the
-	/// same ones for every actor, as the Node binding does, and so it does `remote_sqlite`.
-	/// `inspector_tabs` holds `(id, label, icon, directory)`. Core checks the whole config, as
-	/// the Node binding has it do, and a refusal raises `ValueError`.
 	// Python passes each option as a keyword argument, so each is a parameter here.
 	#[allow(clippy::too_many_arguments)]
 	#[pyo3(signature = (
@@ -318,16 +298,11 @@ impl Registry {
 				})
 			})
 		})
-		// Python reads a plain request's body as it arrives, as the Node binding's factory does.
 		.with_streaming_request_body();
 		registry.register(name, factory);
 		Ok(())
 	}
 
-	/// Serves registered actors on the running event loop with `config` until `shutdown()`.
-	/// Calls `on_active_actor_count` on that loop with the count of active actors, starting
-	/// with the current one, and again whenever it changes; the last call, with zero, comes
-	/// before the returned awaitable resolves.
 	fn serve<'py>(
 		&mut self,
 		py: Python<'py>,
@@ -356,7 +331,6 @@ impl Registry {
 				readiness.send_replace(Readiness::Stopped);
 				result
 			};
-			// Ends after the last count, which closing `serving` above yields.
 			let deliver_counts = async {
 				while let Some(count) = counts.next().await {
 					Python::attach(|py| {
@@ -371,7 +345,6 @@ impl Registry {
 		})
 	}
 
-	/// The count of actors this registry hosts now: zero while it does not serve.
 	fn active_actor_count(&self) -> usize {
 		self.serving.active_actor_count()
 	}
@@ -380,7 +353,6 @@ impl Registry {
 		self.shutdown.cancel();
 	}
 
-	/// Resolves once `shutdown()` was called, from any thread.
 	fn shutdown_requested<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 		let shutdown = self.shutdown.clone();
 		runtime::future_into_py(py, async move {
@@ -389,8 +361,6 @@ impl Registry {
 		})
 	}
 
-	/// The engine's shutdown budget in seconds: the longest a graceful shutdown of this node
-	/// takes. None before the envoy got the engine's metadata, or while it does not serve.
 	fn shutdown_budget<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 		let envoy = self.serving.current();
 		runtime::future_into_py(py, async move {
@@ -414,8 +384,6 @@ impl Registry {
 		}
 	}
 
-	/// Resolves once the registry joined the engine. Raises `RuntimeError` when serving ends
-	/// first.
 	fn ready<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 		let mut readiness = self.readiness.subscribe();
 		runtime::future_into_py(py, async move {

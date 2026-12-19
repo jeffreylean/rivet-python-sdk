@@ -446,7 +446,6 @@ def test_a_task_that_swallows_its_cancellation_does_not_hold_the_actor_end(monke
         async with running(Stubborn) as start:
             event = start.events.push(FakeActionEvent("stubborn"))
             await entered.wait()
-        # The receive loop ended and the background task was still cancelled.
         stuck = event.outcome
         release.set()
         await asyncio.sleep(0)
@@ -578,7 +577,6 @@ def test_a_stop_during_on_migrate_cancels_it_and_a_destroy_runs_on_destroy(
     assert start.log == ["fail"]
     exc = start.startup.outcome[1]
     assert (exc.group, exc.code) == ("actor", "stopping")
-    # A stop is no failure, so the start is logged without a traceback.
     [record] = caplog.records
     assert (record.levelno, record.exc_info) == (logging.INFO, None)
 

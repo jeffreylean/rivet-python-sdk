@@ -121,7 +121,5 @@ def test_a_push_loop_does_not_hold_the_actor_sleep(host, key):
                 socket.recv()
         except ConnectionClosed:
             pass
-    # The next call waits for the actor to stop and start again. A loop that held the actor
-    # would hold its stop until the 15 second grace period ran out.
     hooks(key)
     assert time.monotonic() - slept < 8

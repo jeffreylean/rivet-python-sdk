@@ -263,13 +263,9 @@ class Client:
         return _parse(lambda body: IssuedToken.from_json(json.loads(body)), response)
 
     def _calling(self) -> Caller | None:
-        """The invocation a call is made from now, for `ctx.client()`'s client."""
         return None if self._caller is None else self._caller()
 
     async def _settings(self) -> Settings:
-        """The settings requests go with. The first call asks `/metadata`, as often as it takes:
-        an engine that is still starting answers a later attempt, as in the TypeScript
-        client."""
         if self._resolved is None:
             async with self._lookup:
                 failures = 0
@@ -290,8 +286,6 @@ class Client:
     async def _target(
         self, query: ActorQuery, skip_ready_wait: bool | None = None
     ) -> tuple[Settings, GatewayTarget]:
-        """The settings, and where a gateway request for the actor `query` names goes.
-        `skip_ready_wait` is a call's own, or None for the client's."""
         settings = await self._settings()
         skips = self._skip_ready_wait if skip_ready_wait is None else skip_ready_wait
         target = gateway_target(
@@ -311,14 +305,6 @@ class Client:
         resend: bool | None = None,
         streamed: AsyncExitStack | None = None,
     ) -> Response:
-        """Sends a request with the client's headers and credentials and returns the response,
-        whatever its status. With `streamed`, the response's body is an async iterator of its
-        bytes, and `streamed` releases the response.
-
-        When Rivet refuses a token from the client's token function as invalid or expired, the
-        client gets a new one. With `resend`, which defaults to whether the method only reads,
-        the request goes again with it; otherwise the refusal is returned, because the request
-        may have done something."""
         if self._closed:
             raise ActorClientError("the client is closed")
         url = settings.url(path, params)
@@ -344,14 +330,11 @@ class Client:
         return response
 
     async def _credential(self, settings: Settings) -> str | None:
-        """The token a request carries: the token function's when there is one."""
         if self._token_provider is not None:
             return await self._token_provider.current()
         return settings.token
 
     async def _renew_after(self, closed: Closed, token: str | None) -> bool:
-        """Gets a new token when Rivet closed a socket that carried `token` with 1008 because the
-        token is invalid or expired. Returns whether it got one."""
         provider = self._token_provider
         if (
             provider is None
@@ -434,8 +417,6 @@ class Client:
         return _parse(_created_actor_id, response)
 
     async def _actor_record(self, query: ActorQuery) -> dict[str, Any] | None:
-        """The control plane's record of the actor `query` names, by its ID or its key, or None
-        when it lists none, as for a destroyed actor. The lookup never creates an actor."""
         settings = await self._settings()
         params = [("namespace", settings.namespace)]
         if isinstance(query, GetForId):
@@ -453,9 +434,6 @@ class Client:
         return actor_id
 
     async def _with_start_failure(self, error: Exception, query: ActorQuery) -> Exception:
-        """`error`, with why the actor `query` names failed to start when it did not start in
-        time and the engine recorded why, as the TypeScript client's `checkForSchedulingError`
-        adds it. A failed lookup leaves `error` as it is."""
         if not isinstance(error, RivetError) or not is_scheduling_error(error):
             return error
         try:
@@ -486,9 +464,6 @@ class Client:
         protocols: Sequence[str] = (),
         skip_ready_wait: bool | None = None,
     ) -> tuple[Socket, str | None]:
-        """Opens a WebSocket to `path` on the actor `query` names, and returns it with the token
-        it carried. Its subprotocols are `rivet`, the encoding, the token, the target's, the
-        connection `params` unless None, then `protocols`."""
         if self._closed:
             raise ActorClientError("the client is closed")
         params = await resolve_params(params)
@@ -540,7 +515,6 @@ class ActorHandle(ActionAttributes):
         encoding = client._encoding
         body = encoding.action_request(args)
         caller = client._calling()
-        # Opened before the first send, so every send of the call is under one span.
         call = None if caller is None else caller.start_call_span(self._query.name, name)
         call_span = None if call is None else call.span
 
@@ -578,9 +552,6 @@ class ActorHandle(ActionAttributes):
         return output
 
     async def _destroy(self, send: Callable[[bool], Awaitable[_T]]) -> _T:
-        """Sends an action named `destroy`, then waits until the engine no longer lists the
-        actor, for up to `_DESTROY_WAIT`, as the TypeScript client's handle waits. A failed
-        lookup raises."""
         output = await self._while_stale(send, destroying=False)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + _DESTROY_WAIT
@@ -593,10 +564,6 @@ class ActorHandle(ActionAttributes):
     async def _while_stale(
         self, send: Callable[[bool], Awaitable[_T]], *, destroying: bool = True
     ) -> _T:
-        """`send(last)`, sent again while it fails because the actor the key names is gone or
-        not running yet. `last` is whether this is the last send, which returns whatever it
-        gets. An actor that did not start in time and whose record says why raises at once,
-        with why."""
         attempts = _STALE_ATTEMPTS[type(self._query)]
         for attempt in range(attempts):
             last = attempt == attempts - 1
@@ -712,13 +679,11 @@ class ActorHandle(ActionAttributes):
                     params=target.params,
                     headers={**headers, **target.headers, **await self._params_header()},
                     body=content,
-                    # A request by key may create the actor, so it never goes twice.
                     resend=method in ("GET", "HEAD")
                     and not isinstance(self._query, GetOrCreateForKey),
                     streamed=streamed,
                 )
                 if not last and not 200 <= response.status < 300:
-                    # An error answer is small, so it is read to see whether to send again.
                     read = await _read(response)
                     error = _error_of(Response(read, headers=response.headers), client._encoding)
                     if isinstance(error, RivetError) and _actor_may_be_back(error):
@@ -817,8 +782,6 @@ class ActorHandle(ActionAttributes):
 
 
 def _actor_may_be_back(error: RivetError, *, destroying: bool = True) -> bool:
-    """Whether a call by key that failed with `error` may reach a running actor if sent again:
-    the actor did not start in time, or it is not running yet or is gone."""
     return is_scheduling_error(error) or is_stale_actor(error, destroying=destroying)
 
 
@@ -848,9 +811,6 @@ def _route(route: str, path: str) -> str:
 
 
 def _merged(request: Mapping[str, str], client: Mapping[str, str]) -> dict[str, str]:
-    """A request's headers with the client's in place of any of the same name, whatever its
-    case, as the TypeScript client's `buildGuardHeaders` merges them. The request's trace
-    context and ray ID stay."""
     kept = {name.lower() for name in request if name.lower() in _REQUEST_HEADERS}
     sent = {
         name: value
@@ -863,7 +823,6 @@ def _merged(request: Mapping[str, str], client: Mapping[str, str]) -> dict[str, 
 
 
 async def _read(response: Response) -> bytes:
-    """The whole body of a streamed response."""
     body = response.body
     if isinstance(body, bytes):
         return body
@@ -874,7 +833,6 @@ async def _read(response: Response) -> bytes:
 
 
 async def _replay(content: bytes) -> AsyncIterator[bytes]:
-    """`content`, read already, as the body of a streamed response."""
     if content:
         yield content
 
@@ -898,8 +856,6 @@ def _parse(read: Callable[[bytes], _T], response: Response) -> _T:
 
 
 def _error_of(response: Response, encoding: Encoding) -> Exception:
-    """The error an error response carries: the `RivetError` in its body, with its status and
-    ray ID, or `HttpRequestError` with its text when the body holds none."""
     # Errors from the gateway itself are JSON whatever the request's encoding.
     content_type = response.headers.get("content-type", "")
     answered = JSON if "application/json" in content_type else encoding

@@ -70,12 +70,10 @@ _SET = "$Set"
 
 
 def encode(value: Any) -> bytes:
-    """`value` as CBOR. Raises `TypeError` when it cannot cross the wire."""
     return cbor2.dumps(_to_wire(value, "", as_json=False))
 
 
 def encode_json(value: Any) -> bytes:
-    """`value` as JSON. Raises `TypeError` when it cannot cross the wire as JSON."""
     return json.dumps(_to_wire(value, "", as_json=True), separators=(",", ":")).encode()
 
 
@@ -86,12 +84,10 @@ def encode_args(args: Sequence[Any]) -> bytes:
 
 
 def check(value: Any) -> None:
-    """Raises `TypeError` when `value` cannot cross the wire as CBOR."""
     _to_wire(value, "", as_json=False)
 
 
 def decode(data: bytes) -> Any:
-    """Raises `ValueError` for bytes that are not one CBOR value."""
     try:
         value = cbor2.loads(data, tag_hook=_cbor_tag)
     except cbor2.CBORDecodeError as error:
@@ -100,7 +96,6 @@ def decode(data: bytes) -> Any:
 
 
 def decode_json(data: bytes) -> Any:
-    """Raises `ValueError` for bytes that are not one JSON value."""
     return _revived(json.loads(data))
 
 
@@ -127,8 +122,6 @@ def decode_args(data: bytes) -> list[Any]:
 
 
 def _to_wire(value: Any, path: str, *, as_json: bool) -> Any:
-    """`value` as the tree that cbor2 or `json` writes, shaped as `encodeJsonCompatValue`
-    shapes it."""
     if value is None or isinstance(value, (bool, str)):
         return value
     if isinstance(value, int):
@@ -174,7 +167,6 @@ def _to_wire(value: Any, path: str, *, as_json: bool) -> Any:
 
 
 def _date(value: datetime, where: str, *, as_json: bool) -> Any:
-    """`value` as cbor-x writes a `Date`, or as `Date.toJSON` writes it for JSON."""
     if value.utcoffset() is None:
         raise TypeError(f"value at {where} is a datetime without a timezone")
     if as_json:
@@ -187,8 +179,6 @@ def _date(value: datetime, where: str, *, as_json: bool) -> Any:
 
 
 def _frozen(value: Any) -> Any:
-    """`value` with its lists as tuples and its sets as frozensets, so that it can be a dict
-    key or a set item."""
     if isinstance(value, list):
         return tuple(_frozen(item) for item in value)
     if isinstance(value, set):
@@ -205,8 +195,6 @@ def _cbor_tag(tag: cbor2.CBORTag, _immutable: bool) -> Any:
 
 
 def _revived(value: Any) -> Any:
-    """`_revive(value)`. Raises `ValueError` for a set item or map key that Python cannot hash,
-    such as a map."""
     try:
         return _revive(value)
     except TypeError as error:
@@ -214,8 +202,6 @@ def _revived(value: Any) -> Any:
 
 
 def _revive(value: Any) -> Any:
-    """`value` with its tagged arrays turned back into values, as `reviveJsonCompatValue`
-    does."""
     if isinstance(value, float):
         if value.is_integer() and _UINT32_END <= abs(value) <= _MAX_SAFE_INTEGER:
             return int(value)
@@ -234,8 +220,6 @@ def _revive(value: Any) -> Any:
 
 
 def _tagged(name: str, payload: Any) -> Any:
-    """The value of the tagged array `[name, payload]`. Raises `ValueError` for a tag
-    `reviveJsonCompatValue` does not know, as it throws."""
     try:
         if name == _BIGINT:
             return int(payload)
@@ -255,5 +239,4 @@ def _tagged(name: str, payload: Any) -> Any:
 
 
 def _set(items: Iterable[Any]) -> set[Any]:
-    """A set of `items`, frozen as `_frozen` freezes them."""
     return {_frozen(item) for item in items}

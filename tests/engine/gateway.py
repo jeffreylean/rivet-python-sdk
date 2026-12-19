@@ -60,7 +60,6 @@ class Host:
             raise
         finally:
             self.process = None
-        # `start()` drains, then ends the process with the signal, as TypeScript does.
         assert code == -signal.SIGINT, f"{self.script.name} exited with {code} after SIGINT"
 
     def restart(self) -> None:
@@ -92,11 +91,6 @@ def call(
     params: Any = None,
     headers: Mapping[str, str] | None = None,
 ) -> tuple[int, Any]:
-    """Calls an action through the gateway. Returns the HTTP status and the decoded body.
-
-    `input` reaches `on_create` when this call creates the actor. `params` are the connection
-    params `on_before_connect` gets. `headers` go with the call.
-    """
     headers = {"x-rivet-token": TOKEN, "content-type": "application/json", **(headers or {})}
     if params is not None:
         headers["x-rivet-conn-params"] = json.dumps(params)

@@ -72,8 +72,6 @@ def no_rivet_environment(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def fast_retries(monkeypatch):
-    # The client waits 100 ms between sends to a key whose actor is not running yet, and 0.5 s
-    # and more between metadata lookups; tests wait a millisecond.
     monkeypatch.setattr(_client, "_STALE_WAIT", 0.001)
     monkeypatch.setattr(_client, "_METADATA_WAIT", (0.001, 0.001))
 
@@ -273,7 +271,6 @@ def test_client_headers_win_except_for_a_requests_trace_context_and_ray_id(engin
         "request-ray",
     )
     assert "X-Team" not in first.headers and "tracestate" not in sent
-    # The client's own trace context never goes; its ray ID goes when a request has none.
     assert "traceparent" not in second.headers and "tracestate" not in second.headers
     assert second.headers["x-rivet-ray-id"] == "client-ray"
 
@@ -314,15 +311,12 @@ def test_a_disabled_metadata_lookup_sends_none(engine):
 
 
 def test_a_failed_metadata_lookup_is_retried_until_the_engine_answers(engine):
-    # An engine that is still starting answers a later lookup, so the call waits for it.
     engine.refuse_next("metadata", RivetError("guard", "service_unavailable", "starting"), times=3)
     assert run(engine, lambda client: client.get_or_create("counter", "k").increment(1)) == 1
     assert len(engine.sent("/metadata")) == 4
 
 
 async def every_kind_of_call(handle, **options):
-    """Sends an action, a `fetch`, a WebSocket and a connection to `handle`'s actor, each with
-    `options`."""
     await handle.action("increment", 1, **options)
     await handle.fetch("/", **options)
     async with await handle.websocket("/", **options):
@@ -332,8 +326,6 @@ async def every_kind_of_call(handle, **options):
 
 
 def skips_seen(engine):
-    """For each gateway request and WebSocket the engine got: its `rvt-skip-ready-wait` query
-    parameter, and whether its header or subprotocol asked to skip the ready wait."""
     requests = [
         (request.query.get("rvt-skip-ready-wait"), "x-rivet-skip-ready-wait" in request.headers)
         for request in engine.requests
@@ -360,7 +352,6 @@ def test_skip_ready_wait_reaches_the_gateway_on_every_kind_of_call(engine):
         return by_key, skips_seen(engine)
 
     by_key, by_id = run(engine, body, skip_ready_wait=True)
-    # A request by key names it in its query too, which only a request by key can carry.
     assert by_key == [("true", True)] * 4
     assert by_id == [(None, True)] * 4
     request = engine.sent_actions()[-1]
@@ -369,8 +360,6 @@ def test_skip_ready_wait_reaches_the_gateway_on_every_kind_of_call(engine):
 
 def test_a_calls_skip_ready_wait_replaces_the_clients(engine):
     def calls(clients, **calls):
-        """What the gateway saw of every kind of call, with the client's `clients` and the
-        calls' `calls`."""
 
         async def body(client):
             await every_kind_of_call(client.get_or_create("counter", "k"), **calls)
@@ -764,9 +753,6 @@ def test_control_plane_key_is_the_slash_form(key, slash):
     assert control_plane_key(key) == slash
 
 
-# Retries
-
-
 RESTARTING = RivetError("actor", "restarting", "The actor is restarting.")
 STOPPING = RivetError("actor", "stopping", "The actor is stopping.")
 SHEDDING = RivetError("guard", "service_unavailable", "Busy.", metadata={"retry_after_ms": 60})
@@ -853,8 +839,6 @@ def test_a_call_by_id_is_sent_once_and_a_destroyed_actor_is_not_found(engine):
 
 
 def destroying_engine(lookups):
-    """An engine whose `room` actors have an action named `destroy` that returns `"bye"` and
-    destroys the actor once `lookups` more lookups have listed it."""
     engine = FakeEngine()
 
     def destroy(actor):
@@ -927,7 +911,6 @@ def test_an_action_whose_actor_failed_to_start_reports_why_from_its_record(engin
     )
     assert error.metadata == {"actorId": actor_id, "details": CRASHED}
     assert error.ray_id == RAY_ID
-    # Why it failed is final, so the call is not sent again.
     assert len(engine.sent_actions()) == 1
 
 

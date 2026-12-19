@@ -66,12 +66,10 @@ class GatewayTarget:
 
     @property
     def headers(self) -> dict[str, str]:
-        """The headers an HTTP request to the target carries besides the client's."""
         return {"x-rivet-skip-ready-wait": "1"} if self.skip_ready_wait else {}
 
     @property
     def protocols(self) -> tuple[str, ...]:
-        """The subprotocols a WebSocket to the target carries besides the client's."""
         return ("rivet_skip_ready_wait",) if self.skip_ready_wait else ()
 
 

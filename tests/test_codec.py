@@ -110,7 +110,6 @@ def test_cbor_from_a_typescript_client_decodes_to_python_types(cbor, value):
 )
 def test_tagged_values_decode_from_json_and_cbor(text, value):
     assert _codec.decode_json(text.encode()) == value
-    # The same arrays in CBOR, as `encodeCborCompat` writes them.
     assert _codec.decode(cbor2.dumps(json.loads(text))) == value
 
 

@@ -48,8 +48,6 @@ class Planner(Actor):
 
     @action
     async def try_schedule_after(self, delay):
-        """The schedule ID, or the group and code of the error `after` raises, which core may
-        hide from a client."""
         try:
             return await self.ctx.schedule.after(delay, "record")
         except RivetError as error:

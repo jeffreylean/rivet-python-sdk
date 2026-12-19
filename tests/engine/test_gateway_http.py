@@ -132,7 +132,6 @@ def test_a_large_body_arrives_whole(host, key):
 
 
 def upload(key):
-    """Opens a chunked PUT to the echo's `/upload` and sends its head."""
     connection = http.client.HTTPConnection("127.0.0.1", PORT, timeout=60)
     connection.putrequest("PUT", actor_path("echo", key, "request", "/upload"))
     connection.putheader("x-rivet-token", TOKEN)
@@ -142,7 +141,6 @@ def upload(key):
 
 
 def send(connection, chunk=b""):
-    """Sends `chunk` of a chunked body. The empty chunk ends the body."""
     connection.send(b"%x\r\n%s\r\n" % (len(chunk), chunk))
 
 
@@ -155,7 +153,6 @@ def test_a_body_reaches_on_request_while_the_client_still_sends_it(host, key):
     connection = upload(key)
     try:
         send(connection, first)
-        # More than one 64 KiB message of the gateway arrived before the body ended.
         assert eventually(lambda: uploaded_bytes(key) == len(first))
         send(connection, rest)
         send(connection)
@@ -187,7 +184,6 @@ def test_an_actor_that_stops_mid_body_raises_client_disconnect(host, key):
         send(connection, b"partial")
         assert eventually(lambda: uploaded_bytes(key) == len(b"partial"))
         output(call("echo", "sleep", key))
-        # `hooks` wakes the actor again; the row was written as it stopped.
         assert eventually(lambda: upload_cut(key)) == [{"bytes": len(b"partial"), "aborted": True}]
     finally:
         connection.close()

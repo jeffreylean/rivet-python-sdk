@@ -12,7 +12,6 @@ def output(response):
 
 
 def served(actor, action, key, *args, **kwargs):
-    """The output of `action`, or None while the actor cannot serve the call."""
     status, body = call(actor, action, key, *args, **kwargs)
     return body["output"] if status == 200 else None
 
@@ -32,8 +31,6 @@ def test_on_create_gets_the_input_once_and_on_wake_runs_on_every_start(host, key
 
 
 def test_a_start_that_fails_after_on_create_does_not_run_on_create_again(host, key):
-    # The first start fails in `on_wake`. Had it not recorded that the actor initialized, the
-    # next start would run `on_create` again, whose INSERT then fails every start.
     assert eventually(lambda: served("fails_first_wake", "created", key), timeout=60) == 1
 
 

@@ -201,13 +201,10 @@ impl WebSocket {
 		})
 	}
 
-	/// Sends a text message. Once the socket closed, sends nothing and returns the first close.
 	fn send_text(&self, text: String) -> Option<CloseRecord> {
 		self.send(WsMessage::Text(text))
 	}
 
-	/// Sends a binary message. Once the socket closed, sends nothing and returns the first
-	/// close.
 	fn send_binary(&self, data: &[u8]) -> Option<CloseRecord> {
 		self.send(WsMessage::Binary(data.to_vec()))
 	}

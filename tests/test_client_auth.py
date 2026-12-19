@@ -1,6 +1,3 @@
-"""Credentials and params that functions supply, and the tokens Rivet issues, against the
-in-memory engine of `fake_engine`."""
-
 from __future__ import annotations
 
 import asyncio
@@ -49,9 +46,6 @@ def run(engine, body, **options):
 
 
 class Tokens:
-    """A token function that returns `tokens` in turn, the last one ever after, and records the
-    `force_refresh` of each call."""
-
     def __init__(self, *tokens: str) -> None:
         self.tokens = list(tokens)
         self.calls: list[bool] = []
@@ -68,9 +62,6 @@ def jwt(expires_in: float) -> str:
 
 def tokens_sent(engine):
     return [request.headers.get("x-rivet-token") for request in engine.requests]
-
-
-# Token functions
 
 
 def test_a_token_function_is_called_once_for_concurrent_calls(engine):
@@ -113,7 +104,7 @@ def test_a_refused_read_is_sent_again_with_a_new_token(engine):
         return await client.get_for_id("room", actor_id).fetch("/")
 
     response = run(engine, body, token=tokens)
-    assert response.status == 404  # The room has no `on_request`, so the request got through.
+    assert response.status == 404
     assert tokens.calls == [False, True]
     assert tokens_sent(engine)[-2:] == ["old", "new"]
 
@@ -207,9 +198,6 @@ def test_a_websocket_closed_for_its_token_renews_it_for_the_next_call(engine):
     assert tokens.calls == [False, True]
 
 
-# Params functions
-
-
 def test_a_params_function_is_called_for_each_call_and_each_attempt(engine):
     calls = []
 
@@ -281,9 +269,6 @@ def test_connect_params_replace_the_handles(engine):
     over_connection, over_http = run(engine, body)
     assert over_connection["params"] == {"user": "bob"}
     assert over_http["params"] == {"user": "ann"}
-
-
-# Issued tokens
 
 
 def test_issue_token_sends_the_grants_and_returns_the_token(engine):

@@ -31,9 +31,6 @@ cancellation is left behind then, so it cannot hold the end forever."""
 
 @dataclass(frozen=True)
 class Invocation:
-    """What runs in the current task: the connection and the request behind it, the schedule
-    that fired an action, and the native handle core bound to an action or a plain request."""
-
     conn: Conn | None = None
     request: Request | None = None
     scheduled_fire: ScheduledFireInfo | None = None
@@ -208,18 +205,12 @@ class ActorContext:
         return self._client
 
     def _task_native(self) -> _protocol.ActorContext:
-        """The native handle the running task works through: the one core bound to the action
-        or plain request the task serves, when that is one of this actor's, else the actor's
-        own. Work through it, such as SQL and schedules, then belongs to that invocation in
-        traces, as the TypeScript runtime's `#actorContextForOperation` makes it."""
         bound = invocation.get().native
         if bound is not None and bound.same_actor(self._native):
             return bound
         return self._native
 
     def _trace_fields(self) -> dict[str, str]:
-        """The log fields of the invocation the running task serves: its ray ID, and the trace
-        and span IDs of its span, as the TypeScript runtime's `c.log` adds them."""
         trace = self._task_native().invocation_trace_context()
         if trace is None:
             return {}
@@ -240,8 +231,6 @@ class ActorContext:
 
 
 async def _cancel_and_wait(tasks: Collection[asyncio.Future[Any]], what: str) -> None:
-    """Cancels `tasks` and waits for them for at most `STOP_WAIT` seconds. Logs each one still
-    running then, named by `what`."""
     tasks = list(tasks)
     for task in tasks:
         task.cancel()

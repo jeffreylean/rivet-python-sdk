@@ -1,6 +1,3 @@
-"""The ray ID and the trace context a call made inside an actor carries to the actor it calls, so
-both invocations share one trace, as the TypeScript client's `outbound-telemetry.ts` sends them."""
-
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -14,9 +11,6 @@ TRACE_CONTEXT = frozenset({"traceparent", "tracestate"})
 
 
 class Caller(Protocol):
-    """The handle of the actor invocation a call is made from, which `ctx.client()` gives its
-    client."""
-
     def invocation_trace_context(self) -> _protocol.TraceContext | None: ...
     def start_call_span(
         self, actor_name: str, action_name: str
@@ -26,8 +20,6 @@ class Caller(Protocol):
 def outbound_headers(
     caller: Caller | None, call_span: _protocol.SpanContext | None = None
 ) -> dict[str, str]:
-    """The headers of one call from `caller`: the ray ID of its invocation, and the trace context
-    of `call_span`, the call's own span, else of the invocation's span."""
     trace = None if caller is None else caller.invocation_trace_context()
     ray_id, span = (None, None) if trace is None else trace
     headers = {RAY_ID: ray_id} if ray_id else {}
@@ -41,8 +33,6 @@ def outbound_headers(
 
 
 def with_outbound(headers: Mapping[str, str], outbound: Mapping[str, str]) -> dict[str, str]:
-    """`headers` and those of `outbound` it does not set, whatever the case of the names. The
-    trace context headers describe one span, so when `headers` sets either, neither is added."""
     names = {name.lower() for name in headers}
     own_trace = not names.isdisjoint(TRACE_CONTEXT)
     added = {

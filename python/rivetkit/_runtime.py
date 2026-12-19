@@ -27,20 +27,11 @@ log = logging.getLogger("rivetkit")
 
 _T = TypeVar("_T")
 
-# The Node binding's limits for the start hooks a TypeScript actor cannot configure (the
-# `AdapterConfig` defaults of rivetkit-napi): `onCreate` and `onFork` get 5 seconds, `onWake` 30.
 ON_CREATE_TIMEOUT = 5.0
 ON_WAKE_TIMEOUT = 30.0
 
 
 async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) -> None:
-    """Starts one actor and serves its events until core closes the channel.
-
-    `on_create` and `on_fork` have `ON_CREATE_TIMEOUT`, and `on_wake` has `ON_WAKE_TIMEOUT`.
-    `on_sleep` and `on_destroy` run until core's shutdown deadline. `on_migrate`, actions and the
-    connection hooks have the limits of the definition's options. Core records how long each
-    startup hook ran, as the Node binding times them.
-    """
     ctx = ActorContext(start.ctx)
     actor: Actor | None = None
     try:
@@ -65,8 +56,6 @@ async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) ->
                         actor.on_create,
                         _codec.decode_optional(start.input),
                     )
-                # Written now, as the Node binding writes it, so a later hook that fails the
-                # start does not make the next start run `on_create` again.
                 await start.ctx.mark_initialized()
             if start.fork is not None and _overrides(definition, "on_fork"):
                 await _timed(
@@ -112,13 +101,6 @@ class _Server:
         """The open plain WebSocket of each connection that has one, by connection id."""
 
     async def serve(self, events: _protocol.ActorEvents) -> None:
-        """Runs each event as its own task, so no user code holds up the loop or another event.
-
-        Actions and hooks run on through the shutdown grace period, as in the Node adapter.
-        When the channel closes, or core drops the actor's run at the shutdown deadline, every
-        task still running is cancelled and awaited. A cancelled task's event gets the answer
-        its handler gives for cancellation.
-        """
         tasks: set[asyncio.Task[None]] = set()
         try:
             while (event := await events.recv()) is not None:
@@ -201,7 +183,6 @@ class _Server:
             event.done()
 
     async def before_connect(self, event: _protocol.BeforeConnectEvent) -> None:
-        # The connection does not exist yet, as in the Node adapter's `onBeforeConnect`.
         invocation.set(Invocation(request=_connect_request(event)))
         await self._guard(
             event,
@@ -228,11 +209,6 @@ class _Server:
         )
 
     async def disconnect(self, event: _protocol.DisconnectEvent) -> None:
-        """Ends a connection as the Node adapter does: closes the transport of one core closes
-        at shutdown, so the client learns the reason whatever the hook does, then the plain
-        WebSocket, if it has one, then runs `on_disconnect`. The hook has `on_connect_timeout`,
-        or no limit at shutdown, where it runs until the actor stops. A transport that fails to
-        close skips the hook. Nothing waits on the outcome, so an error is only logged."""
         try:
             await event.close()
         except Exception as exc:
@@ -285,9 +261,6 @@ class _Server:
                 self._log_failure("disconnecting a request", exc)
 
     async def _respond(self, event: _protocol.RequestEvent, conn: Conn) -> None:
-        """Answers `event` with what `on_request` returns, and then streams the body if it is
-        not bytes. A GET or HEAD request has no body, as in the TypeScript runtime, and the
-        upload ends when `on_request` returns, read or not, as it does there."""
         hook = "on_request"
         body = b"" if event.method in ("GET", "HEAD") else _read_body(event)
         request = Request(event.method, event.url, event.headers, body, signal=AbortSignal(event))
@@ -374,7 +347,6 @@ class _Server:
             try:
                 await _call(self.actor.on_websocket, socket)
             except WebSocketClosed:
-                # A send after the client closed ends the handler, as the close ends it.
                 await socket.close()
             except Exception as exc:
                 self._log_failure(hook, exc)
@@ -437,8 +409,6 @@ def _done(event: Any) -> None:
 
 
 def _stopping(event: Any) -> None:
-    """Fails an action, connection hook or subscription still running when the loop ends, as
-    the Node adapter fails one when its abort token fires."""
     event.fail(RivetError("actor", "stopping", "Actor is stopping."))
 
 
@@ -472,13 +442,11 @@ def _on_done(
 def _connect_request(
     event: _protocol.BeforeConnectEvent | _protocol.ConnectEvent,
 ) -> Request | None:
-    """The request a connection came with, as `ctx.request` gives it, or None."""
     head = event.request
     return None if head is None else Request(*head)
 
 
 async def _read_body(event: _protocol.RequestEvent) -> AsyncIterator[bytes]:
-    """The chunks of a plain request's body as the client sends them."""
     while (chunk := await event.read_body()) is not None:
         yield chunk
 
@@ -512,7 +480,6 @@ async def _call(fn: Callable[..., Any], *args: Any) -> Any:
 
 
 async def _within(limit: float | timedelta, work: Awaitable[_T], timed_out: RivetError) -> _T:
-    """Awaits `work` for at most `limit`. Past that, cancels it and raises `timed_out`."""
     task = asyncio.ensure_future(work)
     try:
         return await asyncio.wait_for(task, _protocol.seconds(limit))
@@ -523,8 +490,6 @@ async def _within(limit: float | timedelta, work: Awaitable[_T], timed_out: Rive
 
 
 async def _limited(hook: str, limit: float | timedelta, fn: Callable[..., Any], *args: Any) -> Any:
-    """Runs `hook`, the user's `fn`, with `args` for at most `limit`, as the Node binding's
-    `with_timeout` runs a callback: past it, cancels it and raises `callback_timed_out`."""
     return await _within(limit, _call(fn, *args), _callback_timed_out(hook, limit))
 
 
@@ -535,13 +500,10 @@ def _timed(
     fn: Callable[..., Any],
     *args: Any,
 ) -> Awaitable[Any]:
-    """`_limited` for a startup hook, which core times as the Node binding's
-    `time_runtime_callback` does."""
     return ctx.time_runtime_callback(hook, _limited(hook, limit, fn, *args))
 
 
 def _is_stopping(exc: Exception) -> bool:
-    """True for core's error when the engine stops a start that has not finished."""
     return isinstance(exc, RivetError) and (exc.group, exc.code) == ("actor", "stopping")
 
 

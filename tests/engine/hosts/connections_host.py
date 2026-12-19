@@ -4,8 +4,6 @@ import asyncio
 
 from rivetkit import Actor, ActorOptions, Registry, UserError, action
 
-# What the connection hooks of this process saw, as `[key, hook, [method, path] or None,
-# connection id or None]`.
 REQUESTS: list[list] = []
 
 
@@ -41,7 +39,6 @@ class Room(Actor):
 
     @action
     def requests(self):
-        """What the connection hooks of this actor saw, as `[hook, [method, path], conn id]`."""
         return [seen[1:] for seen in REQUESTS if seen[0] == self.ctx.key[0]]
 
     async def on_disconnect(self, conn):

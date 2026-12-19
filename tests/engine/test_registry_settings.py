@@ -1,6 +1,3 @@
-"""Registry settings given in code, against a real engine. No host script: each registry runs
-inside the test."""
-
 import asyncio
 import dataclasses
 import re
@@ -68,7 +65,6 @@ def test_the_default_message_sizes_refuse_larger_messages(key, send, code):
 
 def test_wait_ready_then_the_count_follows_the_actors(key):
     async def main():
-        # A pool of its own, which the local engine creates, set in code.
         registry = Registry(pool_name=f"py-count-{key}")
         registry.register("echo", Echo)
         counts = []
@@ -86,7 +82,6 @@ def test_wait_ready_then_the_count_follows_the_actors(key):
 
     before, during, after, counts = asyncio.run(main())
     assert (before, during, after) == (0, 2, 0)
-    # Changes may coalesce, but the counts start and end at zero and reach two.
     assert counts[0] == 0 and counts[-1] == 0 and 2 in counts
 
 
@@ -107,8 +102,6 @@ class Notes(Actor):
 
 
 def add_a_note(registry, key):
-    """Adds a note to a `Notes` actor of `registry`. Returns the notes and the actor's native
-    SQLite metrics."""
     registry.register("notes", Notes)
 
     async def main():

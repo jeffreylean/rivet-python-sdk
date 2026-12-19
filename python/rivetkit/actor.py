@@ -138,15 +138,12 @@ def _option(default: Any, check: Callable[[dataclasses.Field[Any], Any], None]) 
 
 
 def _duration(option: dataclasses.Field[Any], value: Any) -> None:
-    """A number of seconds or a `timedelta`: finite, greater than zero and at most core's u32
-    of milliseconds. None only where it is the default, which keeps Rivet's."""
     if value is None and option.default is None:
         return
     _protocol.check_duration(option.name, value)
 
 
 def _count(option: dataclasses.Field[Any], value: Any) -> None:
-    """A whole number from zero to core's u32 maximum."""
     _protocol.check_whole(option.name, value, 0, _protocol.MAX_U32)
 
 
@@ -166,13 +163,11 @@ def _text(option: dataclasses.Field[Any], value: Any) -> None:
 
 
 def _rate(option: dataclasses.Field[Any], value: Any) -> None:
-    """None, or a sample rate from 0 to 1."""
     if value is not None:
         _protocol.check_rate(option.name, value)
 
 
 def _action_rates(option: dataclasses.Field[Any], value: Any) -> None:
-    """A mapping of action name to sample rate."""
     if not isinstance(value, Mapping):
         raise TypeError(f"{option.name} must be a mapping, not {type(value).__name__}")
     for name, rate in value.items():
@@ -230,8 +225,6 @@ class InspectorTab:
             raise ValueError(f"inspector tab {self.id!r} has an empty label, icon or source")
 
     def _root(self) -> str:
-        """The absolute path of `source`. Raises `ValueError` unless it is a directory other
-        than the filesystem root."""
         root = os.path.abspath(self.source)
         if root == os.path.dirname(root):
             raise ValueError(
@@ -244,7 +237,6 @@ class InspectorTab:
 
 
 def _tabs(option: dataclasses.Field[Any], value: Any) -> None:
-    """A sequence of `InspectorTab` with distinct ids."""
     if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
         raise TypeError(f"{option.name} must be a sequence of InspectorTab")
     ids = set()
@@ -257,7 +249,6 @@ def _tabs(option: dataclasses.Field[Any], value: Any) -> None:
 
 
 def _builtin_tabs(option: dataclasses.Field[Any], value: Any) -> None:
-    """A collection of built-in tab ids."""
     if isinstance(value, (str, bytes)) or not isinstance(value, Collection):
         raise TypeError(f"{option.name} must be a collection of tab ids")
     for tab in value:

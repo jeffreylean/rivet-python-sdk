@@ -1,6 +1,3 @@
-//! Plain HTTP: the request event `on_request` answers, the reader of its body, and the writer of
-//! a streamed response body.
-
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError};
 
@@ -36,9 +33,7 @@ pub(crate) fn headers(request: &Request) -> HashMap<String, String> {
 /// A plain HTTP request. Core creates no connection for it; `connect` opens one.
 #[pyclass(frozen, name = "RequestEvent", module = "rivetkit._native")]
 pub(crate) struct RequestEvent {
-	/// The actor's handle bound to the invocation core runs the request as.
 	ctx: CoreActorContext,
-	/// The request without its body, which `body` holds.
 	request: Box<Request>,
 	body: Arc<RequestBody>,
 	reply: OnceReply<ActorHttpResponse>,
@@ -67,7 +62,6 @@ impl RequestEvent {
 		"request"
 	}
 
-	/// The actor's handle bound to the request's invocation, as `ActionEvent.ctx` is.
 	#[getter]
 	fn ctx(&self) -> ActorContext {
 		ActorContext::from(self.ctx.clone())
@@ -89,8 +83,6 @@ impl RequestEvent {
 		headers(&self.request)
 	}
 
-	/// Resolves to the next chunk of the body as the client sends it, or None once it ended.
-	/// Raises `ClientDisconnect` when it ends early, and `RuntimeError` once `close_body` ran.
 	fn read_body<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 		let body = self.body.clone();
 		runtime::future_into_py(py, async move {
@@ -101,7 +93,6 @@ impl RequestEvent {
 		})
 	}
 
-	/// Ends the upload: the client is told to stop sending what was not read.
 	fn close_body(&self) {
 		self.body.close();
 	}
@@ -162,26 +153,16 @@ impl RequestEvent {
 	}
 }
 
-/// The body of a plain request: the bytes that came with the request's start, then the rest as
-/// the client sends it. Core streams the body because the factory asks it to, as the Node
-/// binding's does; dropping the stream tells the client to stop sending.
 struct RequestBody {
-	/// Taken by the first read.
 	initial: std::sync::Mutex<Option<Vec<u8>>>,
-	/// None once the body ended or was closed.
 	rest: Mutex<Option<HttpRequestBodyStream>>,
-	/// The request's token: the client went away, the actor started to shut down, or the
-	/// request finished.
 	aborted: CancellationToken,
 	closed: CancellationToken,
 }
 
-/// Why a read of the body gave no chunk.
 #[derive(Debug, PartialEq)]
 enum BodyError {
-	/// `close` ran: `on_request` returned.
 	Closed,
-	/// The body ended before it was complete.
 	Disconnected(String),
 }
 
@@ -197,7 +178,6 @@ impl From<BodyError> for PyErr {
 }
 
 impl RequestBody {
-	/// Takes the body out of `request`.
 	fn new(request: &mut Request) -> Self {
 		Self {
 			initial: std::sync::Mutex::new(Some(std::mem::take(request.body_mut()))),
@@ -207,8 +187,6 @@ impl RequestBody {
 		}
 	}
 
-	/// The next chunk, or None once the body ended. A chunk that already arrived wins over the
-	/// request's abort, so a body the client finished sending is read whole.
 	async fn read(&self) -> Result<Option<Vec<u8>>, BodyError> {
 		if self.closed.is_cancelled() {
 			return Err(BodyError::Closed);
@@ -247,7 +225,6 @@ impl RequestBody {
 		next
 	}
 
-	/// Ends the upload. A read in flight holds the stream, and drops it as it sees the close.
 	fn close(&self) {
 		self.closed.cancel();
 		if let Ok(mut rest) = self.rest.try_lock() {
@@ -256,7 +233,6 @@ impl RequestBody {
 	}
 }
 
-/// A chunk of a request body, which Python gets as `bytes`.
 struct BodyChunk(Vec<u8>);
 
 impl<'py> IntoPyObject<'py> for BodyChunk {
@@ -348,8 +324,6 @@ mod tests {
 
 	use super::*;
 
-	/// A request whose start carried `initial`, with the rest of its body arriving on the
-	/// returned queue.
 	fn streamed(initial: &[u8]) -> (RequestBody, Arc<HttpRequestBodyQueue>) {
 		let queue = HttpRequestBodyQueue::new();
 		let stream = HttpRequestBodyStream::new(queue.clone());
@@ -419,7 +393,6 @@ mod tests {
 		queue.push(b"unread");
 		body.close();
 		assert_eq!(block_on(body.read()), Err(BodyError::Closed));
-		// Dropping the stream told the queue its reader left.
 		assert!(!queue.push(b"more"));
 	}
 

@@ -51,8 +51,6 @@ async def serve(registry: Registry) -> AsyncIterator[Client]:
 
 
 async def _joined(registry: Registry, serving: asyncio.Future[None]) -> None:
-    """Returns once the registry joined the engine. Raises the error serving ended with, if it
-    ended first."""
     ready = asyncio.ensure_future(registry.wait_ready())
     first: list[asyncio.Future[Any]] = [serving, ready]
     try:

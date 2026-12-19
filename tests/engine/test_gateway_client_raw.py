@@ -1,5 +1,3 @@
-"""The Python client's `fetch`, `websocket` and `gateway_url` against a real engine."""
-
 import asyncio
 import json
 import urllib.parse
@@ -15,8 +13,6 @@ HOST_SCRIPT = "client_raw_host.py"
 
 
 def run(body, **options):
-    """Runs `body(client)` on a client of the test engine, made with `options`, and returns its
-    result."""
 
     async def main():
         async with Client(BASE_URL, **options) as client:

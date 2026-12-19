@@ -101,7 +101,6 @@ pub(crate) fn start_error(error: &anyhow::Error) -> anyhow::Error {
 	anyhow::Error::new(RivetError::extract(error))
 }
 
-/// A handle of a running actor: the actor's own, or one core bound to an invocation of it.
 #[pyclass(frozen, name = "ActorContext", module = "rivetkit._native")]
 pub(crate) struct ActorContext {
 	inner: CoreActorContext,
@@ -115,22 +114,16 @@ impl From<CoreActorContext> for ActorContext {
 
 #[pymethods]
 impl ActorContext {
-	/// True when `other` is a handle of the same start of the same actor.
 	fn same_actor(&self, other: &ActorContext) -> bool {
 		self.inner.is_same_instance(&other.inner)
 	}
 
-	/// `(ray_id, span)` of the invocation this handle serves, while it runs, with the
-	/// `SpanContext` of its span while tracing records one. None for the actor's own handle.
 	fn invocation_trace_context(&self) -> Option<(Option<String>, Option<SpanContext>)> {
 		self.inner
 			.invocation_trace_context()
 			.map(|trace| (trace.ray_id, trace.span.map(span_context)))
 	}
 
-	/// Opens the span of one call from the invocation this handle serves to action
-	/// `action_name` of actor `actor_name`. None for the actor's own handle, and when tracing
-	/// records nothing.
 	fn start_call_span(&self, actor_name: &str, action_name: &str) -> Option<OutboundCall> {
 		self.inner
 			.start_call_span(actor_name, action_name)
@@ -150,13 +143,11 @@ impl ActorContext {
 		self.inner.name()
 	}
 
-	/// The key segments, each a `str`.
 	#[getter]
 	fn key<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
 		key(py, self.inner.key())
 	}
 
-	/// The namespace the actor runs in.
 	#[getter]
 	fn namespace(&self) -> &str {
 		self.inner.namespace()
@@ -198,7 +189,6 @@ impl ActorContext {
 		self.inner.client_pool_name()
 	}
 
-	/// The database; on an invocation's handle, its statements belong to that invocation.
 	#[getter]
 	fn sql(&self) -> Database {
 		Database::new(self.inner.invocation_sql())
@@ -214,9 +204,6 @@ impl ActorContext {
 		Cron::new(self.inner.clone())
 	}
 
-	/// Records that the actor has initialized and writes it at once, as the Node binding does
-	/// after `onCreate`: a later start of this actor is not new, even when this one fails after
-	/// this point.
 	fn mark_initialized<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 		let ctx = self.inner.clone();
 		runtime::future_into_py(py, async move {
@@ -227,9 +214,6 @@ impl ActorContext {
 		})
 	}
 
-	/// Runs `migration`, the awaitable of `on_migrate`, as a task until it settles or the engine
-	/// stops this start, as the Node binding runs `onMigrate`. A stop cancels the task and fails
-	/// with `actor/stopping`; an exception the task raises comes back as itself.
 	fn run_migration<'py>(&self, migration: Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
 		let py = migration.py();
 		let ctx = self.inner.clone();
@@ -248,10 +232,6 @@ impl ActorContext {
 		})
 	}
 
-	/// Runs `work`, the awaitable of startup hook `hook`, as a task and records how long it ran
-	/// in core's `rivet_rivetkit_actor_runtime_callback_duration_seconds`, under the name the Node
-	/// binding times that hook with, such as `onWake`. The task's result or exception comes back
-	/// as itself.
 	fn time_runtime_callback<'py>(
 		&self,
 		hook: &str,
@@ -276,9 +256,6 @@ impl ActorContext {
 		})
 	}
 
-	/// Runs the awaitable that `on_destroy()` returns when the engine destroyed the actor while
-	/// `on_migrate` ran, as the Node binding does after a failed start. Core gives it the sleep
-	/// grace period and logs its failure.
 	fn run_destroy_after_migration_abort<'py>(
 		&self,
 		on_destroy: Bound<'py, PyAny>,
@@ -369,7 +346,6 @@ impl ActorContext {
 	}
 }
 
-/// `(trace_id, span_id, trace_flags, tracestate)` of a span, as W3C trace context carries it.
 type SpanContext = (String, String, u8, Option<String>);
 
 fn span_context(span: ActorInvocationSpanContext) -> SpanContext {
@@ -385,7 +361,6 @@ fn span_context(span: ActorInvocationSpanContext) -> SpanContext {
 /// milliseconds.
 type Link<'py> = (String, Bound<'py, PyTuple>, i64);
 
-/// The running event loop and the caller's context, for a task that runs as the caller would.
 fn current_locals(py: Python<'_>) -> PyResult<TaskLocals> {
 	TaskLocals::with_running_loop(py)?.copy_context(py)
 }
@@ -394,8 +369,6 @@ fn link<'py>(py: Python<'py>, fork: &ForkLink) -> PyResult<Link<'py>> {
 	Ok((fork.actor_id.clone(), key(py, &fork.key)?, fork.forked_at))
 }
 
-/// A key as a tuple of `str` segments, as the TypeScript runtime gives a key to an actor: a
-/// number segment becomes the string JavaScript's `String(number)` makes of it.
 fn key<'py>(py: Python<'py>, key: &ActorKey) -> PyResult<Bound<'py, PyTuple>> {
 	let segments = key.iter().map(|segment| match segment {
 		ActorKeySegment::String(value) => value.clone(),
@@ -428,8 +401,6 @@ fn js_number(value: f64) -> String {
 	}
 }
 
-/// The span of one call from an invocation out to another actor, open until `finish`. A call
-/// dropped unfinished is recorded as abandoned.
 #[pyclass(frozen, name = "OutboundCall", module = "rivetkit._native")]
 pub(crate) struct OutboundCall {
 	span: Option<SpanContext>,
@@ -438,15 +409,11 @@ pub(crate) struct OutboundCall {
 
 #[pymethods]
 impl OutboundCall {
-	/// The `SpanContext` of the call's span, for the callee to parent to; None when the call is
-	/// not sampled.
 	#[getter]
 	fn span(&self) -> Option<SpanContext> {
 		self.span.clone()
 	}
 
-	/// Records how the call ended: `error` is what it failed with, or None. Later calls do
-	/// nothing.
 	fn finish(&self, error: Option<&Bound<'_, PyAny>>) {
 		let call = self
 			.call

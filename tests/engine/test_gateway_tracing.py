@@ -1,7 +1,3 @@
-"""Trace export against a real engine: the spans of actions reach an OTLP collector, the work of
-an action or a request belongs to its span, its log records carry the span's IDs, and the actor
-it calls joins its trace. Core also times the startup hooks."""
-
 import contextlib
 import json
 import threading
@@ -35,7 +31,6 @@ class Collector(ThreadingHTTPServer):
         self.bodies: list[bytes] = []
 
     def spans(self) -> list[Span]:
-        """The spans exported so far, from OTLP JSON bodies."""
         return [
             Span(
                 name=span["name"],
@@ -58,7 +53,6 @@ class Collector(ThreadingHTTPServer):
         return {span.name for span in self.spans()}
 
     def actor_span(self, name: str, key: str) -> Span | None:
-        """The span `name` of the actor with `key`, once exported."""
         return next(
             (
                 span
@@ -98,9 +92,6 @@ def collector():
 
 @contextlib.contextmanager
 def exporting(collector: Collector, every_ms: int, serves: bool = False):
-    """A started host that exports to `collector` and sends what it queued every `every_ms`
-    milliseconds. With `serves`, the host awaits `serve()` itself instead of calling `start()`.
-    Stops the host at the end, unless the block already did."""
     endpoint = f"http://127.0.0.1:{collector.server_address[1]}/v1/traces"
     host = Host(
         HOST_SCRIPT,
@@ -190,7 +181,6 @@ def test_core_times_each_startup_hook_under_the_node_bindings_name(collector, ke
 
 
 def test_shutdown_telemetry_exports_the_queued_spans_of_a_host_that_awaits_serve(collector, key):
-    # The other tests' spans share these names.
     collector.bodies.clear()
     with exporting(collector, every_ms=3_600_000, serves=True) as host:
         assert output(call("traced", "first", key)) == "first"
@@ -203,5 +193,4 @@ def test_the_sample_rates_drop_one_actions_trace_and_keep_anothers(collector, ke
         assert output(call("sampled", "dropped", key)) == "dropped"
         assert output(call("sampled", "kept", key)) == "kept"
         eventually(lambda: collector.actor_span("sampled/kept", key))
-    # `dropped` ended before `kept` began, so its span would have come no later.
     assert collector.actor_span("sampled/dropped", key) is None

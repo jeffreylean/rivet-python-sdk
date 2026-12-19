@@ -1,17 +1,3 @@
-"""A WebSocket connection to one actor: actions, events and reconnection.
-
-It follows the TypeScript client's `actor-conn.ts`. An attempt opens a socket and waits up to
-20 s for the actor's `Init`. A failed attempt is retried after 0.25 s, doubling up to 30 s, and
-waits at least the `retry_after_ms` its close reason carried; an open connection that drops is
-reopened at once. Each failure fails the actions still pending, except an attempt that timed out
-or that found the actor of a key not running yet, whose actions wait for the next attempt.
-
-The connection stops for good when the actor is destroyed, when Rivet refuses the credentials,
-and when an attempt fails with an error that a retry would meet again, such as a refusal from
-`on_before_connect` or an actor ID that does not exist. A token from the client's token function
-that Rivet refuses as invalid or expired is renewed, and the connection tries once more with it.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -67,8 +53,6 @@ each connection attempt and each call."""
 
 
 async def resolve_params(params: Params) -> Any:
-    """The value of `params`: itself, or what its function returns. A function that raises, or
-    returns something outside the value model, raises `RivetError` `client.get_params_failed`."""
     if not callable(params):
         return params
     try:
@@ -97,30 +81,24 @@ class ConnectionStatus(enum.Enum):
 
 
 @dataclass(frozen=True)
-class _Opening:
-    """An attempt is opening a socket or waiting for the actor's `Init`."""
+class _Opening: ...
 
 
 @dataclass(frozen=True)
-class _Open:
-    """The actor sent `Init`: actions go out as they are called."""
+class _Open: ...
 
 
 @dataclass(frozen=True)
-class _Waiting:
-    """The last attempt ended, and the next one has not started."""
+class _Waiting: ...
 
 
 @dataclass(frozen=True)
 class _Stopped:
-    """Stopped for good by `error`, which every later action raises."""
-
     error: Exception
 
 
 @dataclass(frozen=True)
-class _Closed:
-    """Closed by `close()`, or by closing the client."""
+class _Closed: ...
 
 
 _State = _Opening | _Open | _Waiting | _Stopped | _Closed
@@ -303,7 +281,6 @@ class ActorConnection(ActionAttributes):
                     callback.cancel()
             socket = self._socket
             if socket is not None:
-                # The attempt sees the close and ends, so its close handshake runs whole.
                 await socket.close(1000, "Disposed")
             else:
                 self._task.cancel()
@@ -343,13 +320,10 @@ class ActorConnection(ActionAttributes):
                 wait = backoff(failures, first=_RETRY_FIRST, most=_RETRY_MAX)
                 await asyncio.sleep(wait + (retry_after(error) or 0.0))
         except Exception as error:
-            # A bug in the client must not leave actions waiting on a connection that is gone.
             log.exception("the connection to %r failed", self._query)
             self._stop(ActorClientError(f"The connection failed: {error}"))
 
     async def _attempt(self) -> tuple[bool, Exception]:
-        """Opens one socket and serves it until it closes. Returns whether it opened, and the
-        error that ended it."""
         self._enter(_Opening())
         try:
             socket, token = await self._client._open_socket(
@@ -401,8 +375,6 @@ class ActorConnection(ActionAttributes):
                 self._enter(_Waiting())
 
     async def _handshake(self, socket: Socket) -> Init | Exception | Closed:
-        """Reads until the actor's `Init`. Returns it, or what ended the attempt before it: an
-        `Error` message for the connection, or the socket's close."""
         while True:
             frame = await socket.recv()
             if isinstance(frame, Closed):
@@ -416,7 +388,6 @@ class ActorConnection(ActionAttributes):
                 self._receive(message)
 
     async def _serve(self, socket: Socket) -> Closed:
-        """Serves an open socket until it closes, and returns its close."""
         writer = asyncio.get_running_loop().create_task(self._write(socket))
         try:
             while True:
@@ -431,8 +402,6 @@ class ActorConnection(ActionAttributes):
             await asyncio.wait([writer])
 
     async def _with_start_failure(self, error: Exception) -> Exception:
-        """`error`, with why the actor failed to start when Rivet recorded why. Only a
-        connection that knows its actor's ID looks, as in the TypeScript client."""
         if self._actor_id is None:
             return error
         actor = GetForId(self._query.name, self._actor_id)
@@ -448,9 +417,6 @@ class ActorConnection(ActionAttributes):
     def _open(self, init: Init) -> None:
         self._actor_id, self._connection_id = init.actor_id, init.connection_id
         self._auth_retry = True
-        # The actor forgot this connection's subscriptions with the last socket. They go before
-        # the actions queued meanwhile, and before the open callbacks run, so a subscription a
-        # callback makes goes out once.
         resubscribe = [(None, self._encoding.subscription_message(e, True)) for e in self._events]
         self._outbox = deque([*resubscribe, *self._outbox])
         self._wake.set()
@@ -466,7 +432,6 @@ class ActorConnection(ActionAttributes):
                 self._wake.clear()
                 await self._wake.wait()
         except Exception:
-            # Closing the socket ends the attempt, so its actions fail instead of waiting.
             log.exception("sending on the connection to %r failed", self._query)
             await socket.close(1011, "client send failed")
 
@@ -480,7 +445,6 @@ class ActorConnection(ActionAttributes):
             if message.action_id is not None:
                 _settle(self._actions.get(message.action_id), error=message.error)
             else:
-                # The actor can no longer answer the actions it has.
                 self._fail_all(message.error)
                 self._report(message.error)
 
@@ -491,8 +455,6 @@ class ActorConnection(ActionAttributes):
             self._wake.set()
 
     def _keeps_actions(self, error: Exception) -> bool:
-        """Whether a failed attempt leaves the actions queued for the next one: it timed out, or
-        the actor of a key is not running yet or was replaced."""
         timed_out = isinstance(error, RivetError) and (error.group, error.code) == (
             "client",
             "connection_open_timeout",
@@ -500,8 +462,6 @@ class ActorConnection(ActionAttributes):
         return timed_out or self._finds_actor_again(error)
 
     def _finds_actor_again(self, error: Exception) -> bool:
-        """Whether the key may resolve to a running actor at the next attempt. A `get` that
-        finds no actor stops; a `get_or_create` creates one."""
         if isinstance(self._query, GetForId) or not isinstance(error, RivetError):
             return False
         if isinstance(self._query, GetForKey) and (error.group, error.code) == (
@@ -512,10 +472,6 @@ class ActorConnection(ActionAttributes):
         return is_stale_actor(error, destroying=False)
 
     def _ends(self, error: Exception, opened: bool) -> bool:
-        """Whether every later attempt would fail the same way, or would make a destroyed actor
-        again. After an open connection drops, only those errors stop it; a failed attempt
-        stops unless it may succeed when made again. A refused token stops it once no renewed
-        token is left to try; a failed attempt tries its renewed token once."""
         if isinstance(error, RivetError) and is_invalid_token(error.group, error.code):
             if not self._auth_retry:
                 return True
@@ -544,8 +500,6 @@ class ActorConnection(ActionAttributes):
         self._fail_all(error)
 
     def _enter(self, state: _State) -> None:
-        """The one place the state changes, and with it the status and the callbacks that
-        follow it."""
         previous, self._state = self._state, state
         self._changed.set()
         self._changed = asyncio.Event()

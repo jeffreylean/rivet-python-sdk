@@ -87,7 +87,6 @@ def actor_log(**identity):
         (logging.WARNING, "warn"),
         (logging.ERROR, "error"),
         (logging.CRITICAL, "fatal"),
-        # A level `logging` has no name for.
         (25, '"level 25"'),
     ],
 )

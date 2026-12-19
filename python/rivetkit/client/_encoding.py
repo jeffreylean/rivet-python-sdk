@@ -125,8 +125,6 @@ def error_from(
 
 
 def _actor(value: Any) -> ActorSpecifier | None:
-    """The `actor` of an error, which core adds when it knows the actor. An unreadable one is
-    left out rather than hiding the error itself."""
     if not isinstance(value, dict):
         return None
     actor_id, generation, key = value.get("actorId"), value.get("generation"), value.get("key")

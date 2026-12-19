@@ -50,9 +50,6 @@ else:
 
 
 class ActorLog(_LoggerAdapter):
-    """`ctx.log`: adds the actor's fields to each record, then the fields `invocation()` gives
-    for the invocation that makes the record. The caller's own `extra` wins over them."""
-
     def __init__(
         self,
         logger: logging.Logger,
@@ -73,11 +70,6 @@ class ActorLog(_LoggerAdapter):
 
 
 class LogfmtFormatter(logging.Formatter):
-    """One line per record: `level`, `ts` and `target` when turned on, the actor fields the record
-    has, `msg`, the other fields that came through `extra` in the order given, then `error` with
-    the exception text. `ts` is the time in milliseconds since the epoch and `target` the
-    logger's name, as in Rivet's TypeScript logger."""
-
     def __init__(self, *, timestamp: bool = False, target: bool = False) -> None:
         super().__init__()
         self._timestamp = timestamp
@@ -108,10 +100,6 @@ class LogfmtFormatter(logging.Formatter):
 
 
 def configure(level: str | None = None) -> None:
-    """Writes the records of the `rivetkit` logger to stderr as logfmt lines, at `level`, else
-    the level of `RIVET_LOG_LEVEL`, else of `LOG_LEVEL`. `RIVET_LOG_TIMESTAMP=1` and
-    `RIVET_LOG_TARGET=1` add `ts` and `target`. Does nothing when the root logger or the
-    `rivetkit` logger already has a handler, so a program's own logging setup wins."""
     logger = logging.getLogger("rivetkit")
     if logging.getLogger().handlers or logger.handlers:
         return

@@ -46,8 +46,6 @@ impl Database {
 		})
 	}
 
-	/// The local SQLite engine's counters, by `SqliteNativeMetrics` field name. None with
-	/// remote SQLite, or once the database closed.
 	fn metrics<'py>(&self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
 		let Some(metrics) = self.inner.metrics() else {
 			return Ok(None);

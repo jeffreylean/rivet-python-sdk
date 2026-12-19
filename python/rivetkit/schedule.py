@@ -75,7 +75,6 @@ class Schedule:
     once, with the arguments given here. A run that fails is not retried."""
 
     def __init__(self, native: Callable[[], _protocol.Schedule]) -> None:
-        # The schedule handle of the invocation the calling task serves, taken on each call.
         self._native = native
 
     async def after(self, delay: float | timedelta, action: str, *args: Any) -> str:
@@ -121,7 +120,6 @@ class Cron:
     action no longer exists is deleted at its next run."""
 
     def __init__(self, native: Callable[[], _protocol.Cron]) -> None:
-        # The cron handle of the invocation the calling task serves, taken on each call.
         self._native = native
 
     async def set(

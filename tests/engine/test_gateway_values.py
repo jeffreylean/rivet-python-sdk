@@ -1,6 +1,3 @@
-"""Values beyond JSON between the Python client and a Python actor, through core's CBOR and
-JSON routes for HTTP actions and connections."""
-
 import asyncio
 from datetime import datetime, timezone
 
@@ -23,14 +20,12 @@ CBOR_ONLY_TYPES = ["dict", "datetime"]
 
 
 def sent(encoding):
-    """The arguments a test sends in `encoding`, and the types the actor must see."""
     if encoding == "cbor":
         return BOTH + CBOR_ONLY, BOTH_TYPES + CBOR_ONLY_TYPES
     return BOTH, BOTH_TYPES
 
 
 def run(body, encoding):
-    """Runs `body(client)` on a client of the test engine and returns its result."""
 
     async def main():
         async with Client(BASE_URL, encoding=encoding) as client:

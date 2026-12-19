@@ -287,7 +287,6 @@ def test_the_handler_holds_the_actor_awake_from_each_recv_until_the_next():
         return waiting
 
     assert asyncio.run(main()) == 0
-    # The close also returned from `recv`, so it held the actor until the handler ended.
     assert held == [0, 1, 1]
     assert busy() == 0
     assert {region.kind for region in start.ctx.regions} == {"websocket"}
@@ -321,7 +320,6 @@ def test_a_push_loop_holds_nothing_and_ends_when_a_send_finds_the_socket_closed(
     with caplog.at_level(logging.ERROR, logger="rivetkit"):
         event = asyncio.run(main())
     assert set(held) == {0}
-    # The client closed first, so the actor sends no close of its own.
     assert event.socket.closes == []
     assert caplog.records == []
 

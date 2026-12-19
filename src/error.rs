@@ -13,7 +13,6 @@ fn rivet_error_type(py: Python<'_>) -> PyResult<&Bound<'_, PyType>> {
 	RIVET_ERROR.import(py, "rivetkit.errors", "RivetError")
 }
 
-/// `rivetkit.errors.ClientDisconnect` with `message`: a plain request's body ended early.
 pub(crate) fn client_disconnect(message: String) -> PyErr {
 	Python::attach(
 		|py| match CLIENT_DISCONNECT.import(py, "rivetkit.errors", "ClientDisconnect") {

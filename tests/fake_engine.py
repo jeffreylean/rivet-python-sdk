@@ -137,9 +137,6 @@ class FakeEngine:
     def refuse_next(
         self, route: str, error: RivetError, *, times: int = 1, status: int = 503
     ) -> None:
-        """Answers the next `times` requests to `route` with `error` before they reach anything:
-        `metadata`, `actors` (a create), `fork`, `action`, `request`, or `connect`, whose socket
-        closes with the error as its reason and its `retry_after_ms` hint after `#`."""
         self._refusals.setdefault(route, []).extend([(status, error)] * times)
 
     def _refusal(self, route: str) -> tuple[int, RivetError] | None:
@@ -157,7 +154,6 @@ class FakeEngine:
         return [request for request in self.requests if request.path == path]
 
     def sent_actions(self) -> list[Request]:
-        """The action requests the gateway received."""
         return [request for request in self.requests if "/action/" in request.path]
 
     async def request(
@@ -297,7 +293,6 @@ class FakeEngine:
         )
 
     def release_init(self) -> None:
-        """Sends the `Init` of every held connection that is still open."""
         self.hold_init = False
         for socket in self.held:
             if socket.closed is None:
@@ -326,8 +321,6 @@ class FakeEngine:
         del self.actors[actor_id]
 
     def destroy_later(self, actor_id: str, lookups: int) -> None:
-        """Destroys the actor once `lookups` more `GET /actors` have listed it, as the engine
-        destroys an actor some time after the actor asks."""
         self._destroying[actor_id] = lookups
 
     async def close(self) -> None:
@@ -441,10 +434,6 @@ class FakeEngine:
     def _resolve(
         self, query: dict[str, str], target: str, transport_namespace: str | None
     ) -> FakeActor | Response:
-        """The actor a gateway request names, as the gateway's `named_namespace` and
-        `request_namespace` resolve it: in the namespace of `rvt-namespace` or of the request's
-        transport, `x-rivet-namespace` or the `rivet_namespace.` subprotocol. A request that
-        names none resolves in `default`, as the admin token's requests do."""
         unknown = sorted(
             name for name in query if name.startswith("rvt-") and name not in RESERVED_QUERY_PARAMS
         )
@@ -515,10 +504,6 @@ class _ServedSocket:
 
 
 class FakeRawSocket(_ServedSocket):
-    """A plain WebSocket, served as an `on_websocket` that echoes each message. `received`
-    records what the client sent, and `actor` is the actor it reached, or the error answer
-    when it reached none."""
-
     def __init__(self, dial: Dial) -> None:
         super().__init__()
         self.dial = dial
@@ -599,7 +584,6 @@ class FakeSocket(_ServedSocket):
 
 
 async def _chunks(body: bytes | str | AsyncIterable[bytes | str]) -> AsyncIterator[bytes]:
-    """A body as the network delivers it: bytes, as they come."""
     if isinstance(body, str):
         body = body.encode()
     if isinstance(body, bytes):
@@ -652,8 +636,6 @@ def _error(
     *,
     actor: FakeActor | None = None,
 ) -> Response:
-    """An error answer as the gateway and core write it, with the ray ID header the gateway
-    adds and the `actor` core adds when it knows the actor."""
     body: dict[str, Any] = {"group": group, "code": code, "message": message}
     if metadata is not None:
         body["metadata"] = metadata

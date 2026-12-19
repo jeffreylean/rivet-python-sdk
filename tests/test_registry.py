@@ -354,7 +354,6 @@ def test_the_native_registry_accepts_every_option(tmp_path):
 
 
 def recording(monkeypatch):
-    """Swaps in a native registry that records what each `register` got, by actor name."""
     registered = {}
 
     class NativeRegistry(FakeNativeRegistry):
@@ -395,7 +394,6 @@ def test_register_hands_core_the_tabs_the_trace_rates_the_profiling_and_the_sqli
         "sqlite_profiling": {
             "filter_queries": ["SELECT 1"],
             "filter_query_fingerprints": [],
-            # Only the flags that were set, so core keeps its defaults for the rest.
             "metrics": {"duration_histogram": False, "local_pages": True},
             "duration_histogram_buckets_seconds": [0.5, 2],
             "max_tracked_statement_fingerprints": None,
@@ -411,7 +409,6 @@ def test_register_hands_core_the_tabs_the_trace_rates_the_profiling_and_the_sqli
         },
         "trace_sample_rate": 0.25,
         "action_trace_sample_rates": {"ping": 1, "add": 0.0},
-        # A relative source is taken from the working directory.
         "inspector_tabs": [
             ("stats", "Stats", "chart", str(tmp_path / "tab")),
             ("more", "More", None, str(tmp_path / "tab")),
@@ -565,7 +562,6 @@ def test_wait_ready_waits_while_the_registry_is_not_serving():
 
 def test_wait_ready_raises_when_serving_ends_before_the_registry_joined():
     async def main():
-        # Shut down before serving: core returns before it reaches the engine.
         registry = Registry(endpoint="http://127.0.0.1:9")
         registry.shutdown()
         ready = asyncio.ensure_future(registry.wait_ready())
@@ -578,7 +574,6 @@ def test_wait_ready_raises_when_serving_ends_before_the_registry_joined():
 
 def test_a_registry_serves_once_and_takes_no_actor_after():
     async def main():
-        # Shut down before serving: core returns before it reaches the engine.
         registry = Registry(endpoint="http://127.0.0.1:9")
         registry.shutdown()
         await registry.serve()
@@ -595,9 +590,6 @@ def test_a_registry_that_does_not_serve_hosts_no_actors():
 
 
 class CountingNative(FakeNativeRegistry):
-    """Serves by reporting `counts` the way the native half does, then returns after `linger`
-    seconds."""
-
     counts: list[int] = []
     linger = 0.0
 
@@ -621,7 +613,6 @@ def test_count_callbacks_get_each_count_until_removed(monkeypatch):
     seen, early = [], []
     registry.on_active_actor_count_change(seen.append)
     remove = registry.on_active_actor_count_change(early.append)
-    # The same function twice is two callbacks, each removed on its own.
     registry.on_active_actor_count_change(seen.append)
 
     async def main():

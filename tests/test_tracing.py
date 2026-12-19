@@ -1,8 +1,3 @@
-"""Tracing: the work of an action or a plain request goes through the handle core bound to its
-invocation, so it belongs to that invocation in traces, its log records carry the invocation's
-ray, trace and span IDs, and its calls to other actors carry them on. Core also times the
-startup hooks. Driven through the fakes, with calls to a gateway stand-in."""
-
 from __future__ import annotations
 
 import asyncio
@@ -30,8 +25,6 @@ from rivetkit.actor import define_actor
 
 
 class Worker(Actor):
-    """Does SQL, a schedule and a cron job in an action, in a transaction, and in `on_request`."""
-
     async def work(self):
         await self.ctx.sql.execute("SELECT 1")
         async with self.ctx.sql.transaction():
@@ -49,8 +42,6 @@ class Worker(Actor):
 
 
 def invocation_handle(start):
-    """A handle core bound to one invocation of `start`'s actor, with a database, schedules and
-    cron jobs of its own, so a test sees what went through it."""
     return start.ctx.bound(sql=FakeDatabase(), schedule=FakeSchedule(), cron=FakeCron())
 
 
@@ -215,9 +206,6 @@ CALL_SPAN = (TRACE_ID, "b7ad6b7169203331", 1, "vendor=1")
 
 
 class Caller(Actor):
-    """Calls actor `echo` through `ctx.client()`: action `name`, or a plain request. With
-    `calls_on_wake`, `on_wake` calls `echo` too, in the background."""
-
     calls_on_wake = False
 
     @action
@@ -235,9 +223,6 @@ class Caller(Actor):
 
 
 def calls_through_the_gateway(event_of=None, *, on_wake=False):
-    """Runs a `Caller` start whose client reaches a gateway stand-in, with the event
-    `event_of(start)` gives, until the gateway saw one request. Returns the start, the outcome of
-    the event and that request."""
 
     async def main(endpoint, seen):
         start = FakeStart(ctx=FakeContext(client_endpoint=endpoint))
@@ -305,7 +290,6 @@ def test_a_call_outside_an_invocation_carries_no_trace():
     ("own", "sent"),
     [
         ({}, {"x-rivet-ray-id": "ray-1", "traceparent": f"00-{TRACE_ID}-{SPAN_ID}-01"}),
-        # The request's own trace context describes one span, so none of the action's joins it.
         ({"TraceState": "mine=1"}, {"x-rivet-ray-id": "ray-1", "tracestate": "mine=1"}),
         (
             {"X-Rivet-Ray-Id": "own"},
@@ -321,13 +305,10 @@ def test_a_plain_request_carries_the_trace_unless_its_own_headers_set_it(own, se
     start, outcome, request = calls_through_the_gateway(event)
     assert outcome == ("reply", _codec.encode(418))
     assert telemetry(request) == sent
-    # A plain request gets no span of its own, as in the TypeScript client.
     assert start.ctx.calls == []
 
 
 class Starter(Actor):
-    """Overrides every startup hook core times."""
-
     async def on_migrate(self, is_new):
         pass
 

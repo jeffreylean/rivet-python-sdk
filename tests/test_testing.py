@@ -30,10 +30,6 @@ class NativeReadiness:
 
 
 class FakeRegistry:
-    """Serves until `shutdown()`, after joining the engine at `served_at`, a tuple of endpoint,
-    token, namespace and pool; or fails with `error`, or returns at once when `joins` is
-    false."""
-
     def __init__(self, served_at=None, *, error=None, joins=True) -> None:
         endpoint, token, namespace, pool = served_at or ("http://127.0.0.1:1", None, "d", "d")
         config = types.SimpleNamespace(

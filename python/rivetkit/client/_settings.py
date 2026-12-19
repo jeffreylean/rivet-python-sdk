@@ -49,11 +49,6 @@ class Settings:
 def resolve(
     endpoint: str | None, token: str | None, namespace: str | None, pool_name: str | None
 ) -> Settings:
-    """The endpoint, or `RIVET_ENGINE`, then `RIVET_ENDPOINT`, then `DEFAULT_ENDPOINT` with a
-    `FutureWarning`. Credentials in the endpoint URL (`https://namespace:token@host`), then the
-    arguments, then `RIVET_TOKEN`, `RIVET_NAMESPACE` and `RIVET_POOL`, then `default`. Only an
-    engine on this machine gets the `default` token. Raises `ValueError` for an invalid endpoint
-    or a credential given both in the URL and separately."""
     if endpoint is None:
         endpoint = os.environ.get("RIVET_ENGINE") or os.environ.get("RIVET_ENDPOINT")
     if not endpoint:

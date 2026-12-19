@@ -1,6 +1,3 @@
-"""An engine endpoint URL and the credentials it can hold, parsed as RivetKit for TypeScript's
-`tryParseEndpoint` parses them. Clients and registries both use it."""
-
 from __future__ import annotations
 
 import ipaddress
@@ -19,9 +16,6 @@ class Endpoint:
 
 
 def parse_endpoint(endpoint: str, *, namespace: str | None, token: str | None) -> Endpoint:
-    """Takes the credentials out of `endpoint`. `namespace` and `token` are the ones given
-    separately. Raises `ValueError` for an invalid endpoint, or for a credential given both in
-    the URL and separately."""
     parts = urlsplit(endpoint)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ValueError(f"invalid endpoint {endpoint!r}: expected an http or https URL")
@@ -47,8 +41,6 @@ def parse_endpoint(endpoint: str, *, namespace: str | None, token: str | None) -
 
 
 def is_local(url: str) -> bool:
-    """Whether `url` names this machine: `localhost`, a loopback address or an unspecified one.
-    Only such an engine gets the built-in `default` token."""
     host = urlsplit(url).hostname
     if host is None:
         return False

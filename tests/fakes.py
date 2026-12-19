@@ -171,9 +171,6 @@ class FakeSubscribeEvent(FakeHookEvent):
 
 
 class FakeDisconnectEvent(Once):
-    """`log` records `"close"` when the runtime closes the transport at shutdown, and
-    `close_error` is what that close raises."""
-
     kind = "disconnect"
 
     def __init__(
@@ -234,17 +231,6 @@ class FakeWriter:
 
 
 class FakeRequestEvent(Once):
-    """A plain HTTP request to the actor that `start` runs. `connect` opens its connection as
-    core does: a preflight event, the connection in core's list, then an open event. The
-    outcome is `("reply", (status, headers, body))`, `("stream", (status, headers))` with the
-    body in `writer`, or `("fail", exc)`. Setting `abort` aborts the request.
-
-    The body is `body`, bytes or a list of chunks, and ends there unless `more_body`; then
-    `send_body` sends the rest, and `send_body(None)` ends it. Reads behave as the native
-    reader's: a chunk that arrived wins over the abort, which then raises `ClientDisconnect`,
-    and a read after `close_body` raises `RuntimeError`. `body_closed` is set by `close_body`.
-    """
-
     kind = "request"
     _ids = itertools.count(1)
 
@@ -285,7 +271,6 @@ class FakeRequestEvent(Once):
         await self.abort.wait()
 
     def send_body(self, chunk: bytes | None) -> None:
-        """The client sends `chunk` of the body, or ends it with None."""
         if chunk != b"":
             self._upload.put_nowait(chunk)
 
@@ -626,9 +611,6 @@ class FakeCron:
 
 @dataclass
 class FakeCall:
-    """The span of one call to another actor. `outcome` is what `finish` got: None, or the error
-    the call failed with; `"open"` until then."""
-
     actor: str
     action: str
     span: tuple[str, str, int, str | None]
@@ -651,11 +633,6 @@ class FakeWorkRegion:
 
 @dataclass
 class FakeContext:
-    """`requests` records `sleep()`, `destroy()` and `stop_with_error(message)` calls. Setting
-    `abort` or `deadline` is the actor starting to shut down or core's shutdown deadline passing.
-    `connections` is core's list of open connections, `broadcasts` records each broadcast as
-    `(name, decoded args)`, and `regions` each work region begun."""
-
     actor_id: str = "actor-1"
     name: str = "counter"
     key: tuple[str, ...] = ("key-1",)
@@ -692,8 +669,6 @@ class FakeContext:
     """The startup hooks core timed, in the order they ended."""
 
     def bound(self, **fields: Any) -> FakeContext:
-        """A handle of this actor bound to an invocation, as core gives one with an action or a
-        request. It shares everything with this one but the `fields` given."""
         return dataclasses.replace(self, actor=self, **fields)
 
     def same_actor(self, other: FakeContext) -> bool:
@@ -716,12 +691,10 @@ class FakeContext:
         self.log.append("initialized")
 
     def stop_start(self, reason: Literal["sleep", "destroy"]) -> None:
-        """The engine stopping the start before it finished."""
         self.startup_stop = reason
         self.startup_stopped.set()
 
     async def run_migration(self, migration: Awaitable[None]) -> None:
-        """Runs `migration` as core does: until it ends, or until `stop_start` cancels it."""
         task = asyncio.ensure_future(migration)
         stopped = asyncio.ensure_future(self.startup_stopped.wait())
         await asyncio.wait((task, stopped), return_when=asyncio.FIRST_COMPLETED)
@@ -734,8 +707,6 @@ class FakeContext:
         raise RivetError("actor", "stopping", "Actor is stopping.")
 
     async def time_runtime_callback(self, hook: str, work: Awaitable[Any]) -> Any:
-        """Runs `work` and records `hook` once it ends, failed or not, as core observes how long
-        a callback ran when its future resolves."""
         try:
             result = await work
         except Exception:
@@ -845,10 +816,6 @@ def on_context(body):
 
 
 class FakeNativeRegistry:
-    """Stands in for `_native.Registry` while it serves: `serve` waits for `shutdown()`, then
-    for `drain` seconds, which may be `math.inf`, and records both in `events`. `budget` is the
-    engine shutdown budget it reports. Set `drain` and `budget` on a subclass."""
-
     drain = 0.0
     budget: float | None = None
 
@@ -866,7 +833,6 @@ class FakeNativeRegistry:
         self.events.append("drained")
 
     def shutdown(self) -> None:
-        # From any thread, as the native registry's.
         if self.loop is None:
             self.stopped.set()
         else:

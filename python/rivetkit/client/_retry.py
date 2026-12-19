@@ -1,12 +1,3 @@
-"""When a failed call is sent again, and how long the client waits first.
-
-One policy serves the stateless calls and the connection, as the TypeScript client's
-`lifecycle-errors.ts`, `retry-budget.ts` and `actor-query.ts` define it. `BOUNDARIES` names the
-errors that mark an actor's lifecycle boundary, such as a restart or a gateway that sheds load.
-A call that failed at one never reached a running actor, so the client may send it again. A
-connection reopens after any of them.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -62,7 +53,6 @@ _STALE_ACTOR_CODES = {"not_found", "starting", "stopping", "not_configured", "dr
 
 
 def boundary(error: BaseException) -> Boundary | None:
-    """The lifecycle boundary `error`, or an error it was raised from, marks."""
     current: BaseException | None = error
     for _ in range(8):
         if current is None:
@@ -77,7 +67,6 @@ def boundary(error: BaseException) -> Boundary | None:
 
 def _boundary_of(error: RivetError) -> Boundary | None:
     if "database accessed after actor stopped" in error.message:
-        # The actor's own code failed after it stopped; sending the call again cannot help.
         return None
     if (error.group, error.code, error.message) in _LEGACY_RESTARTS:
         return Boundary.REQUEST
@@ -89,7 +78,6 @@ def is_request_retry(error: BaseException) -> bool:
 
 
 def retry_after(error: BaseException) -> float | None:
-    """The service's hint, in seconds, for when to try a refused call again, if it sent one."""
     if not isinstance(error, RivetError) or not isinstance(error.metadata, dict):
         return None
     hint = error.metadata.get("retry_after_ms")
@@ -130,14 +118,10 @@ def is_fork_refusal(error: BaseException) -> bool:
 
 
 def is_scheduling_error(error: RivetError) -> bool:
-    """An actor that did not start in time, whose engine record may say why."""
     return error.group == "guard" and error.code in ("actor_ready_timeout", "actor_runner_failed")
 
 
 def is_stale_actor(error: RivetError, *, destroying: bool = True) -> bool:
-    """Whether the actor a key resolved to is gone or not running yet, so the key may resolve
-    again to a running actor: a new one for `get_or_create`. `destroying` counts an actor being
-    destroyed as gone."""
     if error.group != "actor":
         return False
     return (
@@ -148,8 +132,6 @@ def is_stale_actor(error: RivetError, *, destroying: bool = True) -> bool:
 
 
 def delay(attempt: int, *, first: float, most: float, hint: float | None = None) -> float:
-    """The wait before retry `attempt`, counted from 0: exponential backoff from `first` to
-    `most`, jittered over its upper half, and never shorter than the service's hint."""
     backoff = min(first * 2**attempt, most)
     return max(backoff / 2 + random.random() * backoff / 2, hint or 0.0)
 
@@ -174,8 +156,6 @@ class RetryBudget:
 
 
 class Tokens:
-    """The retries a `RetryBudget` has left. It starts full."""
-
     def __init__(self, budget: RetryBudget) -> None:
         self._budget = budget
         self._tokens: float = budget.max_tokens
@@ -184,8 +164,6 @@ class Tokens:
         self._tokens = min(self._budget.max_tokens, self._tokens + self._budget.percent / 100)
 
     def withdraw(self) -> bool:
-        """Spends one retry. False when none is left."""
-        # The tolerance keeps ten deposits of 0.1 worth one retry despite float rounding.
         if self._tokens + 1e-9 < 1:
             return False
         self._tokens = max(0.0, self._tokens - 1)
@@ -201,9 +179,6 @@ async def retrying(
     first: float = 0.025,
     most: float = 0.2,
 ) -> _T:
-    """Runs `run`, and runs it again after each `retryable` error, up to `attempts` runs in all.
-    The call credits `tokens` once and each retry spends one; with none left, the error is
-    raised."""
     tokens.deposit()
     for attempt in range(attempts):
         try:
@@ -216,6 +191,4 @@ async def retrying(
 
 
 def backoff(failures: int, *, first: float, most: float) -> float:
-    """The wait after `failures` failed attempts in a row, counted from 1, with no jitter, as
-    the `p-retry` schedules of the TypeScript client wait."""
     return min(first * 2 ** (failures - 1), most)

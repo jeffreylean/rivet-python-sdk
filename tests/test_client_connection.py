@@ -1,6 +1,3 @@
-"""Connections: actions and events over a WebSocket, the lifecycle callbacks, reconnection and
-`close`, against the in-memory engine of `fake_engine`."""
-
 from __future__ import annotations
 
 import asyncio
@@ -56,7 +53,6 @@ def closed_room(actor, params):
 
 @pytest.fixture(autouse=True)
 def fast_retries(monkeypatch):
-    # The backoff starts at 0.25 s; tests wait milliseconds instead.
     monkeypatch.setattr(_connection, "_RETRY_FIRST", 0.01)
     monkeypatch.setattr(_connection, "_RETRY_MAX", 0.04)
 
@@ -437,7 +433,6 @@ def test_an_attempt_that_gets_no_init_in_time_is_retried_and_keeps_its_actions(e
         return errors, await pending
 
     errors, result = run(engine, body)
-    # As in TypeScript, a timed-out attempt is logged, not reported.
     assert errors == []
     assert result == ["kept"]
     assert engine.sockets[0].closed == Closed(1000, "Connect timeout")
@@ -688,7 +683,6 @@ def test_a_destroyed_actor_stops_the_connection_for_good(engine):
     assert status is ConnectionStatus.IDLE
     assert len(engine.dials) == 1
     assert (pending.group, pending.code) == (later.group, later.code) == ("actor", "destroyed")
-    # As in TypeScript: the drop first, then the error, then the stop.
     assert seen[-4:-1] == [DISCONNECTED, "close", pending]
     assert seen[-1] is IDLE
 
@@ -699,7 +693,6 @@ def test_a_destroyed_actor_stops_the_connection_for_good(engine):
         ("auth.invalid_token#r", True),
         ("auth.token_expired#r", True),
         ("auth.forbidden#r", True),
-        # Reconnects: only a refusal of the next open would stop it.
         ("auth.insufficient_permissions#r", False),
         ("kicked", False),
     ],

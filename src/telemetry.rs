@@ -15,11 +15,6 @@ use crate::runtime;
 
 static INIT_TRACING: Once = Once::new();
 
-/// The log filter's directives, from `explicit`, the level `Registry(log_level=...)` set, else
-/// the first of `RIVET_LOG_LEVEL`, `LOG_LEVEL` and `RUST_LOG` that is set, else `warn`, as in
-/// the Node binding. `fatal` and `silent` are Rivet's words; any other value goes to the filter
-/// as written, so `RUST_LOG` directives keep working. Also returns the variable and its value
-/// when `RIVET_LOG_LEVEL` or `LOG_LEVEL` holds a word that is no level.
 fn log_directives(explicit: Option<&str>) -> (String, Option<(&'static str, String)>) {
 	let set = explicit
 		.map(|level| ("log_level", level.to_owned()))
@@ -49,14 +44,10 @@ fn log_directives(explicit: Option<&str>) -> (String, Option<(&'static str, Stri
 	}
 }
 
-/// Whether variable `name` is `1`, the Node binding's test for its log flags.
 fn env_flag(name: &str) -> bool {
 	std::env::var(name).is_ok_and(|value| value == "1")
 }
 
-/// The layer that writes core's log lines to stderr: logfmt, or Google Cloud's JSON when
-/// `RUST_LOG_FORMAT` is `gcp`. The `RUST_LOG_*` flags and `RIVET_LOG_TARGET` add the same fields
-/// as in the Node binding.
 fn log_layer<S>() -> Box<dyn Layer<S> + Send + Sync>
 where
 	S: tracing::Subscriber + for<'span> LookupSpan<'span>,
@@ -79,10 +70,6 @@ where
 		.boxed()
 }
 
-/// Installs the process's subscriber for core's log lines, once, at `log_level` when it is set.
-/// The first registry calls it, so a program that only imports `rivetkit` keeps its stderr to
-/// itself. When the standard `OTEL_*` variables turn trace export on, the subscriber also gets
-/// core's span layer, as in the Node binding.
 pub(crate) fn init_tracing(log_level: Option<&str>) {
 	INIT_TRACING.call_once(|| {
 		let (level, unknown_level) = log_directives(log_level);
@@ -122,8 +109,6 @@ pub(crate) fn shutdown_telemetry(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 	})
 }
 
-/// `(content_type, body)` of core's process-wide metrics in the Prometheus text format. Renders
-/// without the GIL, so other Python threads run meanwhile.
 #[pyfunction]
 pub(crate) fn prometheus_metrics(py: Python<'_>) -> PyResult<(String, Bound<'_, PyBytes>)> {
 	let metrics = py

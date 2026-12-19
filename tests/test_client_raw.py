@@ -1,6 +1,3 @@
-"""The client's plain HTTP and WebSocket calls, `fetch` and `websocket`, and `gateway_url`,
-against the in-memory engine of `fake_engine`."""
-
 from __future__ import annotations
 
 import asyncio
@@ -55,9 +52,6 @@ def run(engine, body, endpoint=LOCAL, **options):
             return await body(client)
 
     return asyncio.run(main())
-
-
-# fetch and stream
 
 
 def test_fetch_sends_the_method_headers_body_and_params_and_returns_the_response(engine):
@@ -147,7 +141,6 @@ def test_fetch_puts_the_path_after_request(engine, path, sent):
         return actor_id, response.json()["url"]
 
     actor_id, url = run(engine, body)
-    # A handle by ID names only its namespace.
     separator = "&" if "?" in sent else "?"
     assert url == f"{LOCAL}/gateway/{actor_id}{sent}{separator}rvt-namespace=default"
 
@@ -160,9 +153,6 @@ def test_fetch_on_a_closed_client_raises(engine):
             await handle.fetch()
 
     run(engine, body)
-
-
-# websocket
 
 
 def test_websocket_dials_the_path_with_rivets_subprotocols_then_the_callers(engine):

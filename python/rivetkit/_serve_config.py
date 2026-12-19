@@ -1,7 +1,3 @@
-"""Where a registry serves: the settings given to `Registry(...)`, then the environment, resolved
-in the order RivetKit for TypeScript's registry config resolves them
-(`registry/config/index.ts`)."""
-
 from __future__ import annotations
 
 import os
@@ -24,8 +20,6 @@ CONNECTION_VARIABLES = ("RIVET_ENGINE", "RIVET_ENDPOINT", "RIVET_TOKEN", "RIVET_
 
 @dataclass(frozen=True)
 class ServeConfig:
-    """What the native half serves with. It reads each field by name."""
-
     endpoint: str
     token: str | None
     namespace: str
@@ -48,9 +42,6 @@ class ServeConfig:
 
 @dataclass(frozen=True)
 class ServeSettings:
-    """The connection settings given in code. Each one left None falls back to the
-    environment."""
-
     endpoint: str | None = None
     token: str | None = None
     namespace: str | None = None
@@ -76,9 +67,6 @@ class ServeSettings:
             check_whole("engine_port", self.engine_port, 1, 65_535)
 
     def resolve(self, env: Mapping[str, str] = os.environ) -> ServeConfig:
-        """The config to serve with. Raises `ValueError` for invalid or conflicting settings,
-        and the `RivetError` `native.endpoint_not_configured` when `NODE_ENV` is `production`
-        and nothing names an endpoint."""
         _check_runtime_mode(env)
         endpoint = _first(self.endpoint, env.get("RIVET_ENGINE"), env.get("RIVET_ENDPOINT"))
         token = _first(self.token, env.get("RIVET_TOKEN"))
@@ -111,9 +99,6 @@ class ServeSettings:
         start_services = _first(
             self.start_services,
             None if run_services is None else run_services == "1",
-            # TypeScript starts Services by default with a managed local engine, from the binary
-            # its npm package ships. No Python package ships one, so here the default needs it
-            # named in RIVET_SERVICES_BINARY.
             default=engine_spawn and services_binary_path is not None,
         )
         token = _first(parsed.token if parsed else None, token)
@@ -138,8 +123,6 @@ class ServeSettings:
         )
 
     def resolve_local(self, pool_name: str, env: Mapping[str, str] = os.environ) -> ServeConfig:
-        """The config of a registry that starts or reuses a local engine and joins `pool_name`
-        in namespace `default`, whatever the endpoint settings and variables say."""
         local = replace(
             self, endpoint=None, token=None, namespace=None, pool_name=pool_name, start_engine=True
         )
@@ -157,7 +140,6 @@ class ServeSettings:
 
 
 def engine_endpoint(host: str, port: int) -> str:
-    """The URL of a local engine bound to `host` and `port`."""
     if ":" in host and not host.startswith("["):
         host = f"[{host}]"
     return f"http://{host}:{port}"
@@ -177,7 +159,6 @@ def _first(*values: _T | None, default: _T) -> _T: ...
 @overload
 def _first(*values: _T | None) -> _T | None: ...
 def _first(*values: _T | None, default: _T | None = None) -> _T | None:
-    """The first value that is not None, as TypeScript's `??` picks it."""
     return next((value for value in values if value is not None), default)
 
 
