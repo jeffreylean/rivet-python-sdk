@@ -248,6 +248,34 @@ impl ActorContext {
 		})
 	}
 
+	/// Runs `work`, the awaitable of startup hook `hook`, as a task and records how long it ran
+	/// in core's `rivet_rivetkit_actor_runtime_callback_duration_seconds`, under the name the Node
+	/// binding times that hook with, such as `onWake`. The task's result or exception comes back
+	/// as itself.
+	fn time_runtime_callback<'py>(
+		&self,
+		hook: &str,
+		work: Bound<'py, PyAny>,
+	) -> PyResult<Bound<'py, PyAny>> {
+		let callback = match hook {
+			"on_migrate" => "onMigrate",
+			"on_create" => "onCreate",
+			"on_fork" => "onFork",
+			"on_wake" => "onWake",
+			_ => {
+				return Err(PyValueError::new_err(format!(
+					"{hook:?} is not a startup hook core times"
+				)));
+			}
+		};
+		let py = work.py();
+		let ctx = self.inner.clone();
+		let work = task::run_task(&current_locals(py)?, work)?;
+		runtime::future_into_py(py, async move {
+			ctx.time_runtime_callback(callback, work).await
+		})
+	}
+
 	/// Runs the awaitable that `on_destroy()` returns when the engine destroyed the actor while
 	/// `on_migrate` ran, as the Node binding does after a failed start. Core gives it the sleep
 	/// grace period and logs its failure.

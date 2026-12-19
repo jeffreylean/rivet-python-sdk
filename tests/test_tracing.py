@@ -1,7 +1,7 @@
 """Tracing: the work of an action or a plain request goes through the handle core bound to its
 invocation, so it belongs to that invocation in traces, its log records carry the invocation's
-ray, trace and span IDs, and its calls to other actors carry them on. Driven through the fakes,
-with calls to a gateway stand-in."""
+ray, trace and span IDs, and its calls to other actors carry them on. Core also times the
+startup hooks. Driven through the fakes, with calls to a gateway stand-in."""
 
 from __future__ import annotations
 
@@ -25,6 +25,8 @@ from fakes import (
 from loopback import http_gateway
 
 from rivetkit import Actor, Response, UserError, _codec, action
+from rivetkit._runtime import run_actor
+from rivetkit.actor import define_actor
 
 
 class Worker(Actor):
@@ -321,3 +323,50 @@ def test_a_plain_request_carries_the_trace_unless_its_own_headers_set_it(own, se
     assert telemetry(request) == sent
     # A plain request gets no span of its own, as in the TypeScript client.
     assert start.ctx.calls == []
+
+
+class Starter(Actor):
+    """Overrides every startup hook core times."""
+
+    async def on_migrate(self, is_new):
+        pass
+
+    async def on_create(self, input):
+        pass
+
+    async def on_fork(self, fork):
+        pass
+
+    async def on_wake(self):
+        pass
+
+
+FORK = (("source-1", ("doc", "2"), 1_700_000_000_250), None)
+
+
+@pytest.mark.parametrize(
+    ("cls", "fork", "timed"),
+    [
+        (Starter, None, ["on_migrate", "on_create", "on_wake"]),
+        (Starter, FORK, ["on_migrate", "on_create", "on_fork", "on_wake"]),
+        (type("Plain", (Actor,), {}), FORK, []),
+    ],
+)
+def test_core_times_each_startup_hook_the_actor_overrides(cls, fork, timed):
+    start = FakeStart(fork=fork)
+    asyncio.run(serve(cls, start=start))
+    assert start.ctx.timed == timed
+
+
+def test_a_startup_hook_that_fails_is_timed_too():
+    class Broken(Actor):
+        async def on_wake(self):
+            raise RuntimeError("on_wake broke")
+
+    async def main():
+        start = FakeStart()
+        with pytest.raises(RuntimeError):
+            await run_actor(define_actor("broken", Broken), start)
+        return start
+
+    assert asyncio.run(main()).ctx.timed == ["on_wake"]

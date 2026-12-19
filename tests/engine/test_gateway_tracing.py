@@ -1,6 +1,6 @@
 """Trace export against a real engine: the spans of actions reach an OTLP collector, the work of
 an action or a request belongs to its span, its log records carry the span's IDs, and the actor
-it calls joins its trace."""
+it calls joins its trace. Core also times the startup hooks."""
 
 import contextlib
 import json
@@ -178,3 +178,10 @@ def test_an_actor_called_from_an_action_joins_its_trace_under_a_span_of_the_call
     assert (call_span.name, call_span.trace_id) == ("traced/first", relay.trace_id)
     assert (callee.trace_id, callee.parent_id) == (relay.trace_id, call_span.span_id)
     assert callee.attributes["rivet.ray.id"] == ray_id
+
+
+def test_core_times_each_startup_hook_under_the_node_bindings_name(collector, key):
+    # The engine can start other `traced` actors on this host too, so the test checks which hooks
+    # were timed, not how often.
+    with exporting(collector, every_ms=1000):
+        assert output(call("traced", "timed_callbacks", key)) == ["onMigrate", "onWake"]

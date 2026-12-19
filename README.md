@@ -984,7 +984,7 @@ Before Python exits, the SDK stops its native runtime. It waits up to 5 seconds 
 Rivet opens no port for health checks or metrics. Serve them from your own HTTP server, as [`examples/health.py`](examples/health.py) does:
 
 - `registry.health()` returns a `Response` with a JSON body of `status`, `runtime` and `version`. Its status is 200 when `status` is `ok`: the registry joined the engine and the engine's pings arrive. Otherwise it is 503, and `status` is `not_started` before `start()` or `serve()`, `starting` until the registry joined the engine, `engine_ping_stale` when the engine's pings stopped arriving, `shutting_down` after a signal or `shutdown()`, and `shut_down` once serving ended.
-- `registry.prometheus_metrics()` returns a `Response` with the process's metrics in the Prometheus text format, with its content type.
+- `registry.prometheus_metrics()` returns a `Response` with the process's metrics in the Prometheus text format, with its content type. Among them, `rivet_rivetkit_actor_runtime_callback_duration_seconds` times each run of `on_migrate`, `on_create`, `on_fork` and `on_wake`, with the hook in the label `callback` under the name Rivet's TypeScript runtime gives it, such as `onWake`, so one dashboard serves actors of both.
 
 Both are synchronous and safe to call from another thread than the one that serves.
 

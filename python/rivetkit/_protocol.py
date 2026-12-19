@@ -201,6 +201,10 @@ TraceContext = tuple[Union[str, None], Union[SpanContext, None]]
 tracing records one."""
 
 
+StartupHook = Literal["on_migrate", "on_create", "on_fork", "on_wake"]
+"""The hooks of a start that core times with `ActorContext.time_runtime_callback`."""
+
+
 class OutboundCall(Protocol):
     """The span of one call from an invocation out to another actor, open until `finish`."""
 
@@ -267,6 +271,11 @@ class ActorContext(Protocol):
     def run_migration(self, migration: Awaitable[None]) -> Awaitable[None]:
         """Runs `migration` as a task until it ends or the engine stops the start, which cancels
         it and raises `actor/stopping`."""
+        ...
+
+    def time_runtime_callback(self, hook: StartupHook, work: Awaitable[Any]) -> Awaitable[Any]:
+        """Runs `work`, the awaitable of startup hook `hook`, as a task, and core records how
+        long it ran under the name the Node binding gives the hook, such as `onWake`."""
         ...
 
     def run_destroy_after_migration_abort(

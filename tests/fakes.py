@@ -639,6 +639,8 @@ class FakeContext:
     call_span: tuple[str, str, int, str | None] | None = None
     """The span each call to another actor gets; None opens none, as when tracing is off."""
     calls: list[FakeCall] = field(default_factory=list)
+    timed: list[str] = field(default_factory=list)
+    """The startup hooks core timed, in the order they ended."""
 
     def bound(self, **fields: Any) -> FakeContext:
         """A handle of this actor bound to an invocation, as core gives one with an action or a
@@ -681,6 +683,17 @@ class FakeContext:
         await asyncio.gather(task, return_exceptions=True)
         self.abort.set()
         raise RivetError("actor", "stopping", "Actor is stopping.")
+
+    async def time_runtime_callback(self, hook: str, work: Awaitable[Any]) -> Any:
+        """Runs `work` and records `hook` once it ends, failed or not, as core observes how long
+        a callback ran when its future resolves."""
+        try:
+            result = await work
+        except Exception:
+            self.timed.append(hook)
+            raise
+        self.timed.append(hook)
+        return result
 
     async def run_destroy_after_migration_abort(
         self, on_destroy: Callable[[], Awaitable[Any]]

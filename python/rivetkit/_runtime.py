@@ -38,7 +38,8 @@ async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) ->
 
     `on_create` and `on_fork` have `ON_CREATE_TIMEOUT`, and `on_wake` has `ON_WAKE_TIMEOUT`.
     `on_sleep` and `on_destroy` run until core's shutdown deadline. `on_migrate`, actions and the
-    connection hooks have the limits of the definition's options.
+    connection hooks have the limits of the definition's options. Core records how long each
+    startup hook ran, as the Node binding times them.
     """
     ctx = ActorContext(start.ctx)
     actor: Actor | None = None
@@ -47,7 +48,8 @@ async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) ->
             actor = definition.cls(ctx)
             if _overrides(definition, "on_migrate"):
                 await start.ctx.run_migration(
-                    _limited(
+                    _timed(
+                        start.ctx,
                         "on_migrate",
                         definition.options.on_migrate_timeout,
                         actor.on_migrate,
@@ -56,7 +58,8 @@ async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) ->
                 )
             if start.is_new:
                 if _overrides(definition, "on_create"):
-                    await _limited(
+                    await _timed(
+                        start.ctx,
                         "on_create",
                         ON_CREATE_TIMEOUT,
                         actor.on_create,
@@ -66,9 +69,11 @@ async def run_actor(definition: ActorDefinition, start: _protocol.ActorStart) ->
                 # start does not make the next start run `on_create` again.
                 await start.ctx.mark_initialized()
             if start.fork is not None and _overrides(definition, "on_fork"):
-                await _limited("on_fork", ON_CREATE_TIMEOUT, actor.on_fork, fork_start(start.fork))
+                await _timed(
+                    start.ctx, "on_fork", ON_CREATE_TIMEOUT, actor.on_fork, fork_start(start.fork)
+                )
             if _overrides(definition, "on_wake"):
-                await _limited("on_wake", ON_WAKE_TIMEOUT, actor.on_wake)
+                await _timed(start.ctx, "on_wake", ON_WAKE_TIMEOUT, actor.on_wake)
         except Exception as exc:
             if _is_stopping(exc):
                 log.info(
@@ -512,6 +517,18 @@ async def _limited(hook: str, limit: float | timedelta, fn: Callable[..., Any], 
     """Runs `hook`, the user's `fn`, with `args` for at most `limit`, as the Node binding's
     `with_timeout` runs a callback: past it, cancels it and raises `callback_timed_out`."""
     return await _within(limit, _call(fn, *args), _callback_timed_out(hook, limit))
+
+
+def _timed(
+    ctx: _protocol.ActorContext,
+    hook: _protocol.StartupHook,
+    limit: float,
+    fn: Callable[..., Any],
+    *args: Any,
+) -> Awaitable[Any]:
+    """`_limited` for a startup hook, which core times as the Node binding's
+    `time_runtime_callback` does."""
+    return ctx.time_runtime_callback(hook, _limited(hook, limit, fn, *args))
 
 
 def _is_stopping(exc: Exception) -> bool:
