@@ -104,8 +104,9 @@ def test_fetch_puts_the_path_after_request(engine, path, sent):
         return actor_id, response.json()["url"]
 
     actor_id, url = run(engine, body)
-    # A handle by ID needs no routing query.
-    assert url == f"{LOCAL}/gateway/{actor_id}{sent}"
+    # A handle by ID names only its namespace.
+    separator = "&" if "?" in sent else "?"
+    assert url == f"{LOCAL}/gateway/{actor_id}{sent}{separator}rvt-namespace=default"
 
 
 def test_fetch_on_a_closed_client_raises(engine):
@@ -201,6 +202,24 @@ def test_websocket_that_does_not_open_raises_http_request_error(engine):
             await client.get_or_create("room", "k").websocket()
 
     run(engine, body)
+
+
+def test_every_call_by_id_reaches_the_actor_in_the_clients_namespace(engine):
+    # With an admin token, the gateway resolves an ID in `default` unless the request names
+    # its namespace, as `rvt-namespace` or, for a WebSocket, a subprotocol.
+    async def body(client):
+        handle = await client.create("room", "k")
+        response = await handle.fetch("/")
+        async with await handle.websocket() as socket:
+            await socket.send("hi")
+            echoed = await socket.recv()
+        return await handle.resolve(), response.status, echoed
+
+    actor_id, status, echoed = run(engine, body, namespace="prod")
+    assert (status, echoed) == (200, "hi")
+    assert engine.actors[actor_id].namespace == "prod"
+    [raw] = engine.raw_sockets
+    assert raw.actor is engine.actors[actor_id]
 
 
 # gateway_url

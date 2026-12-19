@@ -384,9 +384,8 @@ class ActorHandle(ActionAttributes):
         settings, target = await self._client._target(self._query)
         token = settings.token
         if isinstance(self._query, GetForId):
-            # An actor ID resolves within its namespace.
             at = "" if token is None else "@" + quote(token, safe="")
-            return settings.url(target.path + at, [("rvt-namespace", settings.namespace)])
+            return settings.url(target.path + at, target.params)
         params = [*target.params, *([] if token is None else [("rvt-token", token)])]
         return settings.url(target.path, params)
 

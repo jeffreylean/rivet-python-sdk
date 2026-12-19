@@ -127,7 +127,9 @@ class FakeEngine:
             return self._action(request, unquote(route[1]), unquote(route[2]))
         route = re.fullmatch(r"/gateway/([^/]+)/request(/.*)?", path)
         if route:
-            actor = self._resolve(request.query, unquote(route[1]))
+            actor = self._resolve(
+                request.query, unquote(route[1]), request.headers.get("x-rivet-namespace")
+            )
             if isinstance(actor, Response):
                 return actor
             # Core answers 404 for an actor without `on_request`.
@@ -146,9 +148,14 @@ class FakeEngine:
         assert parts.scheme in ("ws", "wss")
         assert dial.protocols[0] == "rivet"
         path = parts.path[len(self.base_path) :]
-        if re.fullmatch(r"/gateway/[^/]+/websocket/.*", path):
+        query = dict(parse_qsl(parts.query, keep_blank_values=True))
+        route = re.fullmatch(r"/gateway/([^/]+)/websocket/.*", path)
+        if route:
             raw = FakeRawSocket(dial)
             self.raw_sockets.append(raw)
+            raw.actor = self._resolve(query, unquote(route[1]), dial.protocol("rivet_namespace"))
+            if isinstance(raw.actor, Response):
+                raw.close_from_server(1011, "actor.not_found#ray")
             return raw
         route = re.fullmatch(r"/gateway/([^/]+)/connect", path)
         assert route, url
@@ -156,8 +163,7 @@ class FakeEngine:
         assert encoding in ("cbor", "json")
         params = dial.protocol("rivet_conn_params")
         params = json.loads(unquote(params)) if params is not None else None
-        query = dict(parse_qsl(parts.query, keep_blank_values=True))
-        actor = self._resolve(query, unquote(route[1]))
+        actor = self._resolve(query, unquote(route[1]), dial.protocol("rivet_namespace"))
         socket = FakeSocket(self, actor, encoding == "cbor", params)
         self.sockets.append(socket)
         if isinstance(actor, Response):
@@ -266,7 +272,7 @@ class FakeEngine:
 
     def _action(self, request: Request, target: str, action: str) -> Response:
         encoding = request.headers.get("x-rivet-encoding", "json")
-        actor = self._resolve(request.query, target)
+        actor = self._resolve(request.query, target, request.headers.get("x-rivet-namespace"))
         if isinstance(actor, Response):
             return actor
         assert request.body is not None
@@ -292,10 +298,21 @@ class FakeEngine:
         actor.params = params
         return function(actor, *args)
 
-    def _resolve(self, query: dict[str, str], target: str) -> FakeActor | Response:
-        if not any(name.startswith("rvt-") for name in query):
-            return self.actors.get(target) or _not_found()
-        namespace = query["rvt-namespace"]
+    def _resolve(
+        self, query: dict[str, str], target: str, transport_namespace: str | None
+    ) -> FakeActor | Response:
+        """The actor a gateway request names, as the gateway's `named_namespace` and
+        `request_namespace` resolve it: in the namespace of `rvt-namespace` or of the request's
+        transport, `x-rivet-namespace` or the `rivet_namespace.` subprotocol. A request that
+        names none resolves in `default`, as the admin token's requests do."""
+        queried = query.get("rvt-namespace") or None
+        transport = transport_namespace or None
+        if queried and transport and queried != transport:
+            return _error(400, "guard", "query_invalid_params", "two namespaces")
+        namespace = queried or transport or "default"
+        if "rvt-method" not in query:
+            actor = self.actors.get(target)
+            return actor if actor and actor.namespace == namespace else _not_found()
         key = _split_key(query["rvt-key"], ",") if "rvt-key" in query else ()
         actor = self._find(namespace, target, key)
         if query["rvt-method"] == "get" or actor is not None:
@@ -354,11 +371,13 @@ class _ServedSocket:
 
 class FakeRawSocket(_ServedSocket):
     """A plain WebSocket, served as an `on_websocket` that echoes each message. `received`
-    records what the client sent."""
+    records what the client sent, and `actor` is the actor it reached, or the error answer
+    when it reached none."""
 
     def __init__(self, dial: Dial) -> None:
         super().__init__()
         self.dial = dial
+        self.actor: FakeActor | Response | None = None
         self.received: list[Frame] = []
 
     async def send(self, frame: Frame) -> None:

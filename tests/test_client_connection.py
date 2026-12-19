@@ -149,6 +149,18 @@ def test_a_connection_by_id_reaches_that_actor(engine):
     assert me["id"] == actor_id
 
 
+def test_a_connection_by_id_reaches_the_actor_in_the_clients_namespace(engine):
+    # With an admin token, the gateway resolves an ID in `default` unless the WebSocket names
+    # its namespace.
+    async def body(client):
+        handle = await client.create("room", "k")
+        async with handle.connect() as conn:
+            return await handle.resolve(), await conn.whoami(), await handle.whoami()
+
+    actor_id, over_connection, over_http = run(engine, body, namespace="prod")
+    assert over_connection["id"] == over_http["id"] == actor_id
+
+
 def test_an_action_waits_while_the_connection_opens(engine):
     async def body(client):
         engine.unreachable = True

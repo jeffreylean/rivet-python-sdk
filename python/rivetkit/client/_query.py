@@ -65,10 +65,15 @@ class GatewayTarget:
 def gateway_target(query: ActorQuery, namespace: str, pool_name: str) -> GatewayTarget:
     """Where a gateway request for the actor `query` names goes, as
     `docs/api/content/actor-routing.mdx` in Rivet's repository describes. `pool_name` is the
-    client's pool, for a query that sets none."""
-    if isinstance(query, GetForId):
-        return GatewayTarget(f"/gateway/{quote(query.actor_id, safe='')}", ())
+    client's pool, for a query that sets none.
+
+    Every target names its namespace, an actor ID too: the gateway resolves an ID within the
+    namespace the request names, and otherwise within the token's, or `default` for the admin
+    token. A WebSocket carries no `x-rivet-namespace` header, so the parameter is its only way
+    to name one, as in the TypeScript client's `buildActorGatewayUrl`."""
     params = [("rvt-namespace", namespace)]
+    if isinstance(query, GetForId):
+        return GatewayTarget(f"/gateway/{quote(query.actor_id, safe='')}", tuple(params))
     if isinstance(query, GetForKey):
         params.append(("rvt-method", "get"))
     else:
