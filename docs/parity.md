@@ -345,7 +345,7 @@ Python paths are relative to this repository.
 | `shutdown.gracePeriodMs` bounds the drain (`ts/registry/index.ts:880`) | none | PENDING U4 | Registry G4 and runtime K3. | |
 | A second signal forces the exit (`ts/registry/index.ts:826`) | none | PENDING U4 | Registry G4 and runtime K2. | |
 | Exit status 130 or 143 after a signal (`ts/registry/index.ts:62`) | Exit status 0 | PENDING U4 | Registry G23 and runtime K4. | |
-| Cancelling the serving task still drains the actors (`ts/registry/index.ts:867`) | Cancelling `await registry.serve()` drops them | PENDING U4 | Runtime P2. | |
+| Cancelling the serving task still drains the actors (`ts/registry/index.ts:867`) | Cancelling `await registry.serve()` shuts down and drains them, and logs a failure of serving it can no longer raise (`python/rivetkit/registry.py:206`) | PARITY | | `tests/test_shutdown.py::test_cancelling_serve_logs_how_serving_failed_meanwhile` |
 | `NODE_ENV=production` without an endpoint refuses to start (`ts/registry/native.ts:5866`) | A local engine starts | PENDING U4 | Registry G1. | |
 | A warning in production when the node version defaulted (`ts/registry/index.ts:737`) | none | PENDING U4 | Registry G5. | |
 | `RIVETKIT_RUNTIME_MODE`, which refuses `serverless` (`ts/utils/env-vars.ts:62`) | Not read | PENDING U4 | Registry G12. | |
@@ -430,7 +430,7 @@ Python paths are relative to this repository.
 
 - `startAndWait()` (G9), connection settings in code (G3), message size limits (G2).
 - The drain's grace period, the second signal, and the exit status (G4, G23, K2, K3, K4).
-- Cancelling `serve()` (P2) and rendering metrics without the GIL (P5).
+- Rendering metrics without the GIL (P5).
 - The production checks: no endpoint (G1), no node version (G5), `RIVETKIT_RUNTIME_MODE` (G12), and the `NODE_ENV` metric label (G19).
 - `RIVET_ENGINE`, `RIVET_RUN_ENGINE` and `RIVET_RUN_SERVICES` for the registry (G14, G15, G16).
 - `activeActorCount()` and its change callback (G8).

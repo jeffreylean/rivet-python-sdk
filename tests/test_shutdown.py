@@ -5,6 +5,7 @@ long as a test says."""
 from __future__ import annotations
 
 import asyncio
+import gc
 import logging
 import signal
 import subprocess
@@ -138,6 +139,100 @@ def test_cancelling_serve_waits_at_most_the_grace_period(native):
             await serving
 
     assert timed(main)[1] < 5
+
+
+def test_a_second_serve_raises_before_it_reaches_core(native, caplog):
+    native.drain, native.budget = 0, 60.0
+
+    async def main():
+        registry = Registry(endpoint="https://h.example")
+        registry.shutdown()
+        await registry.serve()
+        with pytest.raises(RuntimeError, match="serves once; make a new Registry"):
+            await registry.serve()
+        return registry._native.events
+
+    with caplog.at_level(logging.INFO, logger="rivetkit"):
+        assert asyncio.run(main()) == ["serving", "drained"]
+    assert [r.getMessage() for r in caplog.records].count("starting rivetkit envoy") == 1
+
+
+class BreaksWhileDraining(FakeNativeRegistry):
+    """Serves until shutdown, drains for `drain` seconds, and then fails."""
+
+    async def serve(self, config, on_active_actor_count):
+        await super().serve(config, on_active_actor_count)
+        raise RuntimeError("the envoy broke")
+
+
+async def unretrieved(main):
+    """Runs `main()` and returns what asyncio reported as never retrieved meanwhile, garbage
+    collected or not."""
+    reports = []
+    asyncio.get_running_loop().set_exception_handler(lambda loop, context: reports.append(context))
+    await main()
+    gc.collect()
+    return [report["message"] for report in reports]
+
+
+def failures_logged(caplog):
+    return [
+        str(record.exc_info[1])
+        for record in caplog.records
+        if record.levelno == logging.ERROR and record.exc_info
+    ]
+
+
+def test_cancelling_serve_logs_how_serving_failed_meanwhile(monkeypatch, caplog):
+    BreaksWhileDraining.drain, BreaksWhileDraining.budget = 0.05, 60.0
+    native = types.SimpleNamespace(Registry=BreaksWhileDraining)
+    monkeypatch.setattr("rivetkit.registry._native", native)
+
+    async def main():
+        serving = asyncio.ensure_future(Registry(endpoint="https://h.example").serve())
+        await asyncio.sleep(0.05)
+        serving.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await serving
+
+    assert asyncio.run(unretrieved(main)) == []
+    assert failures_logged(caplog) == ["the envoy broke"]
+
+
+def test_serving_that_fails_after_the_grace_period_is_logged(monkeypatch, caplog):
+    BreaksWhileDraining.drain, BreaksWhileDraining.budget = 0.3, 0.1
+    native = types.SimpleNamespace(Registry=BreaksWhileDraining)
+    monkeypatch.setattr("rivetkit.registry._native", native)
+
+    async def main():
+        registry = Registry(endpoint="https://h.example")
+        serving = asyncio.ensure_future(registry.serve())
+        await asyncio.sleep(0.05)
+        registry.shutdown()
+        await serving
+        assert failures_logged(caplog) == []
+        await asyncio.sleep(0.5)
+
+    assert asyncio.run(unretrieved(main)) == []
+    assert failures_logged(caplog) == ["the envoy broke"]
+
+
+def test_serving_that_fails_within_the_grace_period_raises_from_serve(monkeypatch, caplog):
+    BreaksWhileDraining.drain, BreaksWhileDraining.budget = 0.05, 60.0
+    native = types.SimpleNamespace(Registry=BreaksWhileDraining)
+    monkeypatch.setattr("rivetkit.registry._native", native)
+
+    async def main():
+        registry = Registry(endpoint="https://h.example")
+        serving = asyncio.ensure_future(registry.serve())
+        await asyncio.sleep(0.05)
+        registry.shutdown()
+        with pytest.raises(RuntimeError, match="the envoy broke"):
+            await serving
+
+    assert asyncio.run(unretrieved(main)) == []
+    # Raised, so not logged as well.
+    assert failures_logged(caplog) == []
 
 
 def run_host(code: str, signals: list[signal.Signals], delay=0.0) -> tuple[int, str, float]:

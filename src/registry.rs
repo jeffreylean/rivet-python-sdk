@@ -267,7 +267,7 @@ impl Registry {
 		inspector_tabs: Vec<(String, String, Option<String>, PathBuf)>,
 		hidden_inspector_tabs: Vec<String>,
 	) -> PyResult<()> {
-		let registry = self.inner.as_mut().ok_or_else(already_serving)?;
+		let registry = self.inner.as_mut().ok_or_else(began_serving)?;
 		let locals = self.locals.clone();
 		let entry = Arc::new(entry);
 		let config = ActorConfig::from_input(ActorConfigInput {
@@ -336,7 +336,7 @@ impl Registry {
 	) -> PyResult<Bound<'py, PyAny>> {
 		let locals = TaskLocals::with_running_loop(py)?.copy_context(py)?;
 		let event_loop = locals.event_loop(py).unbind();
-		let registry = self.inner.take().ok_or_else(already_serving)?;
+		let registry = self.inner.take().ok_or_else(began_serving)?;
 		let _ = self.locals.set(locals);
 		let shutdown = self.shutdown.clone();
 		let readiness = self.readiness.clone();
@@ -433,8 +433,8 @@ impl Registry {
 	}
 }
 
-fn already_serving() -> PyErr {
-	PyRuntimeError::new_err("the registry is already serving")
+fn began_serving() -> PyErr {
+	PyRuntimeError::new_err("the registry began serving, and a registry serves once")
 }
 
 async fn run_entry(

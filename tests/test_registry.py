@@ -576,6 +576,20 @@ def test_wait_ready_raises_when_serving_ends_before_the_registry_joined():
     asyncio.run(main())
 
 
+def test_a_registry_serves_once_and_takes_no_actor_after():
+    async def main():
+        # Shut down before serving: core returns before it reaches the engine.
+        registry = Registry(endpoint="http://127.0.0.1:9")
+        registry.shutdown()
+        await registry.serve()
+        with pytest.raises(RuntimeError, match="serves once"):
+            await registry.serve()
+        with pytest.raises(RuntimeError, match="serves once"):
+            registry.register("late", Fine)
+
+    asyncio.run(main())
+
+
 def test_a_registry_that_does_not_serve_hosts_no_actors():
     assert Registry().active_actor_count() == 0
 

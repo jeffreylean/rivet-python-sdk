@@ -118,7 +118,10 @@ class Registry:
         self._log_level = log_level
         self._native = _native.Registry(log_level)
         self._definitions: dict[str, ActorDefinition] = {}
+        self._served = False
+        """Set once `serve()` began. A registry serves once: serving consumes core's registry."""
         self._stopping = False
+        """Set by `shutdown()`. It never goes back, because a registry serves once."""
         self._shutdown_signal: int | None = None
         self._count_listeners: set[Callable[[int], object]] = set()
         self._last_active_actor_count: int | None = None
@@ -161,15 +164,20 @@ class Registry:
         """Serves the registered actors on the running event loop until `shutdown()`. Then
         actors sleep, and `serve()` returns once they stopped, or once the shutdown grace
         period ended. Cancelling the task that runs `serve()` shuts down the same way before
-        the cancellation goes on.
+        the cancellation goes on. A registry serves once.
 
-        Raises `ValueError` for invalid or conflicting settings, and the `RivetError`
-        `native.endpoint_not_configured` when `NODE_ENV` is `production` and no setting names
-        an endpoint. Outside production, a registry with no endpoint starts a local engine, or
-        reuses the one on its port."""
+        Raises how serving failed when it ends before `serve()` returns; a failure after the
+        cancellation or the grace period is logged instead. Raises `RuntimeError` when the
+        registry served before, `ValueError` for invalid or conflicting settings, and the
+        `RivetError` `native.endpoint_not_configured` when `NODE_ENV` is `production` and no
+        setting names an endpoint. Outside production, a registry with no endpoint starts a
+        local engine, or reuses the one on its port."""
         await self._serve(self._settings.resolve())
 
     async def _serve(self, config: ServeConfig) -> None:
+        if self._served:
+            raise RuntimeError("a Registry serves once; make a new Registry to serve again")
+        self._served = True
         log.info(
             "starting rivetkit envoy",
             extra={
@@ -190,6 +198,8 @@ class Registry:
             self._native.serve(config, self._deliver_active_actor_count)
         )
         stopping = asyncio.ensure_future(self._native.shutdown_requested())
+        # Whether serving ended while `serve()` waited, so `serve()` raises how it failed.
+        ended = False
         try:
             try:
                 await asyncio.wait([serving, stopping], return_when=asyncio.FIRST_COMPLETED)
@@ -199,11 +209,19 @@ class Registry:
                 raise
             if not serving.done():
                 await self._drain(serving, config)
-            if serving.done():
-                serving.result()
+            ended = serving.done()
         finally:
             stopping.cancel()
             self._serving_loop = None
+            if not ended:
+                # Cancelled, or past the grace period: a failure is logged once serving ends,
+                # now if it did, while the loop still runs.
+                if serving.done():
+                    _log_failure(serving)
+                else:
+                    serving.add_done_callback(_log_failure)
+        if ended:
+            serving.result()
 
     async def _drain(self, serving: asyncio.Future[None], config: ServeConfig) -> None:
         """Waits for `serving` to end, at most for the shutdown grace period."""
@@ -323,6 +341,11 @@ class Registry:
             _end_with_signal(signum, at_once=True)
         self._shutdown_signal = signum
         self.shutdown()
+
+
+def _log_failure(serving: asyncio.Future[None]) -> None:
+    if not serving.cancelled() and (error := serving.exception()) is not None:
+        log.error("serving failed after serve() stopped waiting for it", exc_info=error)
 
 
 async def shutdown_telemetry() -> None:
