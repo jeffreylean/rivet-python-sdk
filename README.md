@@ -32,13 +32,14 @@ The package has two halves. The Rust half binds `rivetkit-core`, the engine-faci
 
 	```sh
 	.venv/bin/python -m pytest -q
+	PYO3_PYTHON=$PWD/.venv/bin/python cargo test --lib
 	```
 
 4. Check the format and the lints:
 
 	```sh
 	cargo fmt --check
-	cargo clippy -- -D warnings
+	cargo clippy --all-targets -- -D warnings
 	.venv/bin/ruff format --check .
 	.venv/bin/ruff check .
 	.venv/bin/mypy
