@@ -123,6 +123,15 @@ impl ActorContext {
 			.map(|trace| (trace.ray_id, trace.span.map(span_context)))
 	}
 
+	/// A handle for the same invocation whose spans parent to the application span that
+	/// `traceparent` and `tracestate` name. Core treats the invocation's own span, and context it
+	/// cannot parse, as no application span.
+	fn with_application_span(&self, traceparent: &str, tracestate: Option<&str>) -> ActorContext {
+		self.inner
+			.with_application_span(Some(traceparent), tracestate)
+			.into()
+	}
+
 	fn start_call_span(&self, actor_name: &str, action_name: &str) -> Option<OutboundCall> {
 		self.inner
 			.start_call_span(actor_name, action_name)

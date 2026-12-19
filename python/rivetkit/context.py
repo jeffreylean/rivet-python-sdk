@@ -215,10 +215,15 @@ class ActorContext:
         return self._client
 
     def _task_native(self) -> _protocol.ActorContext:
+        """The handle for what the running code does: the invocation's, bound to the active
+        application span, as `#actorContextForOperation` in Rivet's TypeScript runtime."""
         bound = invocation.get().native
-        if bound is not None and bound.same_actor(self._native):
+        if bound is None or not bound.same_actor(self._native):
+            return self._native
+        span = _otel.active_span()
+        if span is None:
             return bound
-        return self._native
+        return bound.with_application_span(_otel.traceparent(span), span[3])
 
     def _trace_fields(self) -> dict[str, str]:
         trace = self._task_native().invocation_trace_context()

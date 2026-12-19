@@ -667,9 +667,23 @@ class FakeContext:
     calls: list[FakeCall] = field(default_factory=list)
     timed: list[str] = field(default_factory=list)
     """The startup hooks core timed, in the order they ended."""
+    under: dict[str, FakeContext] = field(default_factory=dict)
+    """The handle `with_application_span` gave for each application span, by its `traceparent`.
+    Each has its own database, schedules, cron jobs and calls, which record the work done under
+    that span."""
 
     def bound(self, **fields: Any) -> FakeContext:
         return dataclasses.replace(self, actor=self, **fields)
+
+    def with_application_span(self, traceparent: str, tracestate: str | None) -> FakeContext:
+        span = None if self.trace is None else self.trace[1]
+        if span is not None and traceparent.split("-")[2] == span[1]:
+            return self
+        if traceparent not in self.under:
+            self.under[traceparent] = dataclasses.replace(
+                self, sql=FakeDatabase(), schedule=FakeSchedule(), cron=FakeCron(), calls=[]
+            )
+        return self.under[traceparent]
 
     def same_actor(self, other: FakeContext) -> bool:
         return (self.actor or self) is (other.actor or other)

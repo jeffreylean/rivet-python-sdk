@@ -292,6 +292,12 @@ class ActorContext(Protocol):
 
     def invocation_trace_context(self) -> TraceContext | None: ...
 
+    def with_application_span(self, traceparent: str, tracestate: str | None) -> ActorContext:
+        """A handle for the same invocation whose SQL, schedule and call spans parent to the
+        application span that `traceparent` and `tracestate` name. Core treats the invocation's
+        own span as none."""
+        ...
+
     def start_call_span(self, actor_name: str, action_name: str) -> OutboundCall | None: ...
 
 

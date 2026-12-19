@@ -47,8 +47,8 @@ class Worker(Actor):
         return Response(b"done")
 
 
-def invocation_handle(start):
-    return start.ctx.bound(sql=FakeDatabase(), schedule=FakeSchedule(), cron=FakeCron())
+def invocation_handle(start, **fields):
+    return start.ctx.bound(sql=FakeDatabase(), schedule=FakeSchedule(), cron=FakeCron(), **fields)
 
 
 def went_through(handle):
@@ -236,12 +236,12 @@ class Caller(Actor):
             self.ctx.wait_until(self.call("echo"))
 
 
-def calls_through_the_gateway(event_of=None, *, on_wake=False):
+def calls_through_the_gateway(event_of=None, *, on_wake=False, cls=Caller):
 
     async def main(endpoint, seen):
         start = FakeStart(ctx=FakeContext(client_endpoint=endpoint))
         event = None if event_of is None else event_of(start)
-        async with running(Caller, start=start):
+        async with running(cls, start=start):
             if event is not None:
                 await start.events.push(event).answered()
             await until(lambda: seen)
@@ -413,6 +413,36 @@ def test_a_span_the_application_starts_nests_under_the_span_of_its_action_or_req
 @pytest.mark.parametrize("kind", EVENTS)
 def test_a_span_the_application_starts_is_a_root_while_tracing_records_no_span(kind):
     assert span_started_in(kind, ("ray-1", None)).parent is None
+
+
+class Nesting(Worker):
+    @action
+    async def nest(self):
+        with tracer.start_as_current_span("app"):
+            await self.work()
+            await self.ctx.client().get_or_create("echo", ["k"]).action("echo")
+        await self.ctx.sql.execute("SELECT 3")
+
+
+def test_work_under_an_application_span_goes_through_a_handle_bound_to_it():
+    handles = []
+
+    def event(start):
+        handles.append(invocation_handle(start, trace=TRACED, call_span=CALL_SPAN))
+        return FakeActionEvent("nest", ctx=handles[0])
+
+    exported.clear()
+    _, outcome, _ = calls_through_the_gateway(event, cls=Nesting)
+    [app] = exported.get_finished_spans()
+    traceparent = f"00-{app.context.trace_id:032x}-{app.context.span_id:016x}-01"
+    [handle] = handles
+    assert outcome == ("reply", _codec.encode(None))
+    assert list(handle.under) == [traceparent]
+    under_app = handle.under[traceparent]
+    assert went_through(under_app) == ALL_OF_IT
+    assert under_app.calls == [FakeCall("echo", "echo", CALL_SPAN, outcome=None)]
+    assert went_through(handle) == (["db"], [], [])
+    assert handle.calls == []
 
 
 @pytest.mark.parametrize(
