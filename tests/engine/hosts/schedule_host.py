@@ -5,7 +5,7 @@ import json
 import time
 from dataclasses import asdict
 
-from rivetkit import Actor, ActorOptions, Registry, UserError, action
+from rivetkit import Actor, ActorOptions, Registry, RivetError, UserError, action
 
 
 class Planner(Actor):
@@ -45,6 +45,15 @@ class Planner(Actor):
     @action
     async def schedule_after(self, delay, name, *args):
         return await self.ctx.schedule.after(delay, name, *args)
+
+    @action
+    async def try_schedule_after(self, delay):
+        """The schedule ID, or the group and code of the error `after` raises, which core may
+        hide from a client."""
+        try:
+            return await self.ctx.schedule.after(delay, "record")
+        except RivetError as error:
+            return [error.group, error.code]
 
     @action
     async def schedule_at(self, when, name, *args):
@@ -90,4 +99,5 @@ class Planner(Actor):
 registry = Registry()
 registry.register("planner", Planner)
 registry.register("sleepy_planner", Planner, options=ActorOptions(sleep_timeout=1))
+registry.register("capped_planner", Planner, options=ActorOptions(max_schedules=2))
 registry.start()

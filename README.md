@@ -628,6 +628,8 @@ Durations are in seconds and points in time are Unix seconds, as `time.time()` r
 
 A `ScheduledEventInfo` has the `id`, the `action`, the decoded `args` and `run_at`, the time the schedule is due.
 
+An actor keeps at most 1,000 pending schedules and cron jobs together, unless its `max_schedules` option says otherwise. See [Options](#options).
+
 A scheduled action is an ordinary action, and clients can call it too. It has the same `action_timeout`. A run that fails is not retried, so a one-shot schedule is done after its one attempt.
 
 While a schedule runs the action, `self.ctx.scheduled_fire` is a `ScheduledFireInfo`. For a client's call it is `None`. Rivet's TypeScript SDK also passes this object to the action as an extra argument. This SDK does not, so the action gets exactly the arguments that were scheduled.
@@ -731,6 +733,7 @@ registry.register("room", Room, options=ActorOptions(sleep_timeout=300, action_t
 | `action_timeout` | 60 | Time limit for one action, and on its own for `on_before_action_response`. |
 | `on_before_connect_timeout` | 5 | Time limit for `on_before_connect` and for `on_subscribe`. |
 | `on_connect_timeout` | 5 | Time limit for `on_connect` and for `on_disconnect`, except an `on_disconnect` at sleep or destroy. Rivet also gives a WebSocket this long to connect, both connection hooks included. |
+| `max_schedules` | 1000 | The most schedules the actor keeps pending, one-shot schedules and cron jobs together. Adding one more raises a `RivetError` of group `schedule` with code `max_schedules_exceeded`. Setting a cron job again under its name does not count. It must be a whole number from 0 to 4,294,967,295. |
 | `can_hibernate_websocket` | `False` | Asks Rivet to keep WebSockets open while the actor sleeps. Rivet engine 3.1.4 does not. See [Hibernating WebSockets](#hibernating-websockets). |
 | `name` | `None` | The name Rivet's dashboard shows for the actor. Without it, the dashboard shows the name the actor is registered under. |
 | `icon` | `None` | The icon Rivet's dashboard shows for the actor: an emoji, such as `"💬"`, or a [FontAwesome](https://fontawesome.com/search) icon name without the `fa` prefix, such as `"comments"`. |

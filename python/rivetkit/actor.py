@@ -20,8 +20,8 @@ from .websocket import WebSocket
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 _ACTION_MARK = "__rivetkit_action__"
-# Core takes each option as a u32 count of milliseconds.
-_MAX_MILLISECONDS = 2**32 - 1
+# Core takes each duration as a u32 count of milliseconds, and each count as a u32.
+_MAX_U32 = 2**32 - 1
 
 
 class Actor:
@@ -143,13 +143,19 @@ def _duration(option: dataclasses.Field[Any], value: Any) -> None:
         return
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError(f"{option.name} must be a number of seconds, not {type(value).__name__}")
-    if not (
-        math.isfinite(value) and value > 0 and _protocol.milliseconds(value) <= _MAX_MILLISECONDS
-    ):
+    if not (math.isfinite(value) and value > 0 and _protocol.milliseconds(value) <= _MAX_U32):
         raise ValueError(
             f"{option.name} must be finite, greater than zero and at most "
-            f"{_MAX_MILLISECONDS} ms, got {value!r}"
+            f"{_MAX_U32} ms, got {value!r}"
         )
+
+
+def _count(option: dataclasses.Field[Any], value: Any) -> None:
+    """A whole number from zero to core's u32 maximum."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{option.name} must be an int, not {type(value).__name__}")
+    if not 0 <= value <= _MAX_U32:
+        raise ValueError(f"{option.name} must be from 0 to {_MAX_U32}, got {value!r}")
 
 
 def _flag(option: dataclasses.Field[Any], value: Any) -> None:
@@ -187,6 +193,10 @@ class ActorOptions:
     """Time limit for `on_connect` and `on_disconnect`. An `on_disconnect` for a connection
     closed by sleep or destroy has no limit and runs until the actor stops. Rivet also gives a
     WebSocket this long to connect, both hooks included."""
+    max_schedules: int = _option(1000, _count)
+    """The most schedules the actor keeps pending, one-shot schedules and cron jobs together.
+    Adding one more raises a `RivetError` of group `schedule` with code
+    `max_schedules_exceeded`. Setting a cron job again under its name does not count."""
     can_hibernate_websocket: bool = _option(False, _flag)
     """Asks Rivet to keep WebSockets open while the actor sleeps: a message wakes the actor, and
     a plain WebSocket's `on_websocket` runs again with `restored` set. Rivet calls this beta,

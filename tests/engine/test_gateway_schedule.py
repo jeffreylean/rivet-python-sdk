@@ -82,3 +82,14 @@ def test_a_one_shot_whose_action_raises_runs_once_and_is_not_retried(host, key):
     time.sleep(3)
     assert [run["args"] for run in runs(key)] == [["boom"]]
     assert output(call("planner", "get_schedule", key, id)) is None
+
+
+def test_a_schedule_past_max_schedules_fails_until_one_is_cancelled(host, key):
+    def schedule():
+        return output(call("capped_planner", "try_schedule_after", key, 60))
+
+    first, second = schedule(), schedule()
+    assert isinstance(first, str) and isinstance(second, str)
+    assert schedule() == ["schedule", "max_schedules_exceeded"]
+    assert output(call("capped_planner", "cancel_schedule", key, first)) is True
+    assert isinstance(schedule(), str)

@@ -17,6 +17,7 @@ class Registry:
         action_timeout_ms: int | None = None,
         on_before_connect_timeout_ms: int | None = None,
         on_connect_timeout_ms: int | None = None,
+        max_schedules: int | None = None,
         can_hibernate_websocket: bool = False,
         display_name: str | None = None,
         icon: str | None = None,

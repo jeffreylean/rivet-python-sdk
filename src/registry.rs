@@ -58,6 +58,7 @@ impl Registry {
 
 	/// Registers `entry`, an async callable that receives each `ActorStart` of actor `name`.
 	/// The time options are in milliseconds; an option left out keeps core's default.
+	/// `max_schedules` caps the pending schedules and cron jobs together.
 	/// `can_hibernate_websocket` lets a WebSocket stay open while the actor sleeps.
 	/// `display_name` and `icon` show in Rivet's dashboard, and Rivet's inspector lists
 	/// `actions`, the action names.
@@ -73,6 +74,7 @@ impl Registry {
 		action_timeout_ms=None,
 		on_before_connect_timeout_ms=None,
 		on_connect_timeout_ms=None,
+		max_schedules=None,
 		can_hibernate_websocket=false,
 		display_name=None,
 		icon=None,
@@ -88,6 +90,7 @@ impl Registry {
 		action_timeout_ms: Option<u32>,
 		on_before_connect_timeout_ms: Option<u32>,
 		on_connect_timeout_ms: Option<u32>,
+		max_schedules: Option<u32>,
 		can_hibernate_websocket: bool,
 		display_name: Option<String>,
 		icon: Option<String>,
@@ -107,6 +110,7 @@ impl Registry {
 			action_timeout_ms,
 			on_before_connect_timeout_ms,
 			on_connect_timeout_ms,
+			max_schedules,
 			can_hibernate_websocket: Some(can_hibernate_websocket),
 			actions: Some(
 				actions

@@ -95,6 +95,7 @@ def test_options_default_to_core_defaults_and_the_node_adapter_limits():
     assert (options.sleep_timeout, options.sleep_grace_period) == (None, None)
     assert (options.on_migrate_timeout, options.action_timeout) == (30.0, 60.0)
     assert (options.on_before_connect_timeout, options.on_connect_timeout) == (5.0, 5.0)
+    assert options.max_schedules == 1000
 
 
 LIMITS = ["on_migrate_timeout", "action_timeout", "on_before_connect_timeout", "on_connect_timeout"]
@@ -117,6 +118,24 @@ LIMITS = ["on_migrate_timeout", "action_timeout", "on_before_connect_timeout", "
 def test_options_must_be_finite_numbers_greater_than_zero(option, value, error):
     with pytest.raises(error, match=option):
         ActorOptions(**{option: value})
+
+
+@pytest.mark.parametrize(
+    "value, error",
+    [
+        (-1, ValueError),
+        # Core takes the limit as a u32.
+        (2**32, ValueError),
+        (1.0, TypeError),
+        ("5", TypeError),
+        (True, TypeError),
+        (None, TypeError),
+    ],
+)
+def test_max_schedules_is_a_whole_number_core_can_hold(value, error):
+    assert ActorOptions(max_schedules=0).max_schedules == 0
+    with pytest.raises(error, match="max_schedules"):
+        ActorOptions(max_schedules=value)
 
 
 @pytest.mark.parametrize("value", [None, 1, "yes"])
@@ -175,6 +194,7 @@ def test_register_hands_core_the_options_and_the_sorted_action_names(monkeypatch
             action_timeout=90,
             on_before_connect_timeout=0.25,
             on_connect_timeout=7,
+            max_schedules=0,
             can_hibernate_websocket=True,
             name="Tuned",
             icon="gauge",
@@ -189,6 +209,7 @@ def test_register_hands_core_the_options_and_the_sorted_action_names(monkeypatch
             "action_timeout_ms": 60_000,
             "on_before_connect_timeout_ms": 5_000,
             "on_connect_timeout_ms": 5_000,
+            "max_schedules": 1000,
             "can_hibernate_websocket": False,
             "display_name": None,
             "icon": None,
@@ -201,6 +222,7 @@ def test_register_hands_core_the_options_and_the_sorted_action_names(monkeypatch
             "action_timeout_ms": 90_000,
             "on_before_connect_timeout_ms": 250,
             "on_connect_timeout_ms": 7_000,
+            "max_schedules": 0,
             "can_hibernate_websocket": True,
             "display_name": "Tuned",
             "icon": "gauge",
@@ -217,6 +239,7 @@ def test_the_native_registry_accepts_every_option():
         action_timeout=4,
         on_before_connect_timeout=5,
         on_connect_timeout=4_294_967.295,
+        max_schedules=2**32 - 1,
         can_hibernate_websocket=True,
         name="Fine",
         icon="🙂",
