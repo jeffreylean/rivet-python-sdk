@@ -27,7 +27,6 @@ SYMBOLS = sorted(set(re.findall(rf"`({LOCAL}\.\w+)` `([\w.-]+)`", DOC)))
 
 
 def rows() -> list[list[str]]:
-    """The cells of each row of the doc's capability tables, which have five columns."""
     found = []
     for line in DOC.splitlines():
         if line.startswith("| ") and not line.startswith("| ---"):
@@ -38,8 +37,6 @@ def rows() -> list[list[str]]:
 
 
 def python_names(path: Path) -> set[str]:
-    """The dotted names a Python file defines: its classes, functions and assigned names, the
-    members of its classes, and the attributes its methods assign to `self`."""
     names: set[str] = set()
 
     def visit(node: ast.AST, prefix: str, cls: str | None, in_function: bool) -> None:
