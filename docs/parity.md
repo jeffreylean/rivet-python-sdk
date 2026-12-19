@@ -398,6 +398,7 @@ Paths without a prefix are relative to this repository. A reference into this re
 | --- | --- | --- | --- | --- |
 | Values beyond JSON: `Uint8Array`, `bigint`, `Set`, `Map`, `Date`, `undefined` (`ts/common/encoding.ts:21`) | `bytes`, `int`, `set`, `dict`, `datetime`, `None` | PARITY | | `tests/engine/test_gateway_values.py::test_an_http_action_carries_values_beyond_json_both_ways` |
 | Tagged values such as `["$BigInt", "1"]` are read back (`ts/common/encoding.ts:377`) | The same (`python/rivetkit/_codec.py`) | PARITY | | `tests/test_codec.py::test_tagged_values_decode_from_json_and_cbor` |
+| Decoding walks each object that CBOR shared references put in many places once, and revives a cycle to a cycle (`ts/common/encoding.ts:409`) | The same (`python/rivetkit/_codec.py` `_revive`) | PARITY | | `tests/engine/test_gateway_values.py::test_shared_cbor_references_in_action_args_decode_at_once` |
 | Values are written with the tags and the `$$` escape (`ts/common/encoding.ts:280`) | The same | PARITY | | `tests/test_codec.py::test_cbor_is_the_bytes_a_typescript_actor_sends` |
 | The `json` encoding (`ts/serde.ts:39`) | `encoding="json"` | PARITY | | `tests/test_codec.py::test_json_is_the_text_a_typescript_client_sends` |
 | The `cbor` encoding (`ts/serde.ts:50`) | `encoding="cbor"`, the default | PARITY | | `tests/test_codec.py::test_cbor_from_a_typescript_client_decodes_to_python_types` |
