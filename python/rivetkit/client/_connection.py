@@ -52,6 +52,11 @@ Params = Any
 each connection attempt and each call."""
 
 
+def check_params(params: Params) -> None:
+    if params is not None and not callable(params):
+        _codec.check(params)
+
+
 async def resolve_params(params: Params) -> Any:
     if not callable(params):
         return params
@@ -584,11 +589,11 @@ def _closed_error(closed: Closed, *, opened: bool) -> Exception:
             return RivetError("client", "connection_open_interrupted", message)
         return ActorClientError(message)
     group, code, suffix = parsed.groups()
+    message = f"Connection closed: {closed.reason}"
     hint = _RETRY_HINT.fullmatch(suffix or "")
     if hint is None:
-        return received_error(group, code, f"Connection closed: {closed.reason}", ray_id=suffix)
+        return received_error(group, code, message, ray_id=suffix)
     retry_after_ms = int(hint[1])
-    message = f"Connection closed: {closed.reason}"
     if (group, code) == ("guard", "service_unavailable"):
         message = (
             "The gateway could not open the actor connection. RivetKit will retry "

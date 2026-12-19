@@ -26,7 +26,7 @@ from ._auth import (
     actor_grants,
     is_invalid_token,
 )
-from ._connection import ERROR_NAME, ActorConnection, Params, resolve_params
+from ._connection import ERROR_NAME, ActorConnection, Params, check_params, resolve_params
 from ._encoding import ENCODINGS, JSON, Encoding
 from ._query import (
     ActorQuery,
@@ -489,8 +489,7 @@ class ActorHandle(ActionAttributes):
     """
 
     def __init__(self, client: Client, query: ActorQuery, params: Params) -> None:
-        if params is not None and not callable(params):
-            _codec.check(params)
+        check_params(params)
         self._client = client
         self._query = query
         self._params = params
@@ -746,8 +745,7 @@ class ActorHandle(ActionAttributes):
         client = self._client
         if client._closed:
             raise ActorClientError("the client is closed")
-        if params is not None and not callable(params):
-            _codec.check(params)
+        check_params(params)
         conn = ActorConnection(
             client, self._query, self._params if params is None else params, skip_ready_wait
         )
