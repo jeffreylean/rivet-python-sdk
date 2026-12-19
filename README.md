@@ -831,7 +831,7 @@ A handle names one actor. Getting a handle sends no request; each call on it is 
 A call that never reached a running actor is sent again, as the TypeScript client sends it:
 
 - An action is sent up to 5 times, 25 to 200 ms apart, while its actor restarts, while it moves in from Rivet 2, or while the gateway refuses it, such as with `guard.service_unavailable`. It waits at least the `retry_after_ms` that a refusal carries in its metadata. An action named `destroy` is not sent again.
-- A call on a `get` or `get_or_create` handle, `fetch` included, is sent again every 100 ms while the actor is starting, stopping or gone, or did not start in time: up to 24 times for `get` and 60 for `get_or_create`, which creates a destroyed actor again. A handle by ID sends once.
+- A call on a `get` or `get_or_create` handle, `fetch` included, is sent again every 100 ms while the actor is starting, stopping or gone, or did not start in time without a reason on its record: up to 24 times for `get` and 60 for `get_or_create`, which creates a destroyed actor again. A handle by ID sends once.
 - `create`, `get_or_create`'s `resolve` and `fork` are sent again when Rivet refused them before it did anything, such as a fork while an engine upgrade rolls out, after the hint Rivet gave.
 
 The retry budget bounds all of them. When it is spent, the refusal is raised.
@@ -903,7 +903,7 @@ Errors:
 | `ActorConnDisposed` | An action on a connection after `close()`, or one still pending when it ran. |
 | `ActorClientError` | The base of the two above. A call on a closed client raises it too. |
 
-A connection that closed with a reason such as `actor.destroyed#...` fails its actions with a `RivetError` of that group and code, and one that closed without such a reason with an `ActorClientError`. When a connection that knows its actor's ID fails because the actor did not start in time, the error's message and its metadata `details` carry why the actor failed to start, as Rivet recorded it.
+A connection that closed with a reason such as `actor.destroyed#...` fails its actions with a `RivetError` of that group and code, and one that closed without such a reason with an `ActorClientError`. When an action, a `fetch` by key, or a connection that knows its actor's ID fails because the actor did not start in time, with `guard.actor_ready_timeout` or `guard.actor_runner_failed`, the error's message and its metadata `details` carry why the actor failed to start, as Rivet recorded it, and the call is not sent again. Rivet engine 3.1.4 reports a late actor as `guard.request_timeout` instead, which has no such record.
 
 ### Calling other actors
 

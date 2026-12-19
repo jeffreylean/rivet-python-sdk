@@ -452,18 +452,29 @@ class Client:
         actor_id: str = record["actor_id"]
         return actor_id
 
-    async def _start_failure(self, actor_id: str) -> Any:
-        """Why the actor with this ID failed to start, as Rivet records it, or None."""
-        settings = await self._settings()
-        response = await self._request(
-            "GET",
-            settings,
-            "/actors",
-            JSON,
-            params=[("namespace", settings.namespace), ("actor_ids", actor_id)],
+    async def _with_start_failure(self, error: Exception, query: ActorQuery) -> Exception:
+        """`error`, with why the actor `query` names failed to start when it did not start in
+        time and the engine recorded why, as the TypeScript client's `checkForSchedulingError`
+        adds it. A failed lookup leaves `error` as it is."""
+        if not isinstance(error, RivetError) or not is_scheduling_error(error):
+            return error
+        try:
+            record = await self._actor_record(query)
+        except (HttpRequestError, RivetError) as lookup:
+            log.warning("could not look up why %r failed to start: %s", query, lookup)
+            return error
+        if record is None or record.get("error") is None:
+            return error
+        actor_id, details = record["actor_id"], record["error"]
+        failed = RivetError(
+            error.group,
+            error.code,
+            f"Actor failed to start ({actor_id}): {json.dumps(details, separators=(',', ':'))}",
+            metadata={"actorId": actor_id, "details": details},
+            ray_id=error.ray_id,
         )
-        actors = _parse(lambda body: json.loads(body)["actors"], response)
-        return actors[0].get("error") if actors else None
+        failed.__cause__ = error
+        return failed
 
     async def _open_socket(
         self,
@@ -584,13 +595,17 @@ class ActorHandle(ActionAttributes):
     ) -> _T:
         """`send(last)`, sent again while it fails because the actor the key names is gone or
         not running yet. `last` is whether this is the last send, which returns whatever it
-        gets."""
+        gets. An actor that did not start in time and whose record says why raises at once,
+        with why."""
         attempts = _STALE_ATTEMPTS[type(self._query)]
         for attempt in range(attempts):
             last = attempt == attempts - 1
             try:
                 return await send(last)
             except RivetError as error:
+                failed = await self._client._with_start_failure(error, self._query)
+                if failed is not error:
+                    raise failed from error
                 if not last and _actor_may_be_back(error, destroying=destroying):
                     await asyncio.sleep(_STALE_WAIT)
                     continue

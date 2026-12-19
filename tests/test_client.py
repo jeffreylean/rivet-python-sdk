@@ -903,6 +903,57 @@ def test_an_action_of_another_name_does_not_wait(engine):
     assert [request.method for request in engine.sent("/actors")] == []
 
 
+NOT_READY = RivetError("guard", "actor_ready_timeout", "timed out")
+CRASHED = {"crashed": {"message": "boom"}}
+
+
+@pytest.mark.parametrize("by_id", [False, True])
+def test_an_action_whose_actor_failed_to_start_reports_why_from_its_record(engine, by_id):
+    async def body(client):
+        handle = client.get_or_create("counter", "k")
+        actor_id = await handle.resolve()
+        engine.actors[actor_id].error = CRASHED
+        engine.refuse_next("action", NOT_READY)
+        if by_id:
+            handle = client.get_for_id("counter", actor_id)
+        with pytest.raises(RivetError) as caught:
+            await handle.increment(1)
+        return actor_id, caught.value
+
+    actor_id, error = run(engine, body)
+    assert (error.group, error.code) == ("guard", "actor_ready_timeout")
+    assert error.message == (
+        f'Actor failed to start ({actor_id}): {{"crashed":{{"message":"boom"}}}}'
+    )
+    assert error.metadata == {"actorId": actor_id, "details": CRASHED}
+    assert error.ray_id == RAY_ID
+    # Why it failed is final, so the call is not sent again.
+    assert len(engine.sent_actions()) == 1
+
+
+def test_a_fetch_whose_actor_failed_to_start_raises_why_from_its_record():
+    engine = FakeEngine(on_request={"counter": lambda actor, request: Response(b"up")})
+
+    async def body(client):
+        handle = client.get_or_create("counter", "k")
+        actor_id = await handle.resolve()
+        engine.actors[actor_id].error = CRASHED
+        engine.refuse_next("request", NOT_READY)
+        with pytest.raises(RivetError) as caught:
+            await handle.fetch("/")
+        return actor_id, caught.value
+
+    actor_id, error = run(engine, body)
+    assert error.metadata == {"actorId": actor_id, "details": CRASHED}
+    assert len(engine.sent("/gateway/counter/request/")) == 1
+
+
+def test_an_actor_that_did_not_start_in_time_without_a_recorded_reason_is_sent_again(engine):
+    engine.refuse_next("action", NOT_READY, times=2)
+    assert run(engine, lambda client: client.get_or_create("counter", "k").increment(1)) == 1
+    assert len(engine.sent_actions()) == 3
+
+
 def test_fetch_by_key_is_sent_again_while_its_actor_is_stopping():
     engine = FakeEngine(on_request={"counter": lambda actor, request: Response(b"up")})
     engine.refuse_next("request", STOPPING, times=2, status=500)
