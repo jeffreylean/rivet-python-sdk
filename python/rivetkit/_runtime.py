@@ -522,7 +522,7 @@ async def _limited(hook: str, limit: float | timedelta, fn: Callable[..., Any], 
 def _timed(
     ctx: _protocol.ActorContext,
     hook: _protocol.StartupHook,
-    limit: float,
+    limit: float | timedelta,
     fn: Callable[..., Any],
     *args: Any,
 ) -> Awaitable[Any]:
