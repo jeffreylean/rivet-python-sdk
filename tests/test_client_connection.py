@@ -1,5 +1,5 @@
 """Connections: actions and events over a WebSocket, the lifecycle callbacks, reconnection and
-`disconnect`, against the in-memory engine of `fake_engine`."""
+`close`, against the in-memory engine of `fake_engine`."""
 
 from __future__ import annotations
 
@@ -289,7 +289,7 @@ def test_the_lifecycle_callbacks_follow_the_connection(engine):
         seen = record(conn)
         assert conn.status is ConnectionStatus.IDLE
         await until(lambda: conn.status is CONNECTED)
-        await conn.disconnect()
+        await conn.close()
         return seen, conn.status
 
     seen, status = run(engine, body)
@@ -316,7 +316,7 @@ def test_a_dropped_connection_reopens_and_its_subscriptions_still_deliver(engine
         await until(lambda: engine.open_sockets()[0].subscriptions == {"message"})
         engine.broadcast(actor_id, "message", "after")
         await until(lambda: got)
-        await conn.disconnect()
+        await conn.close()
         return got, seen
 
     got, seen = run(engine, body)
@@ -355,7 +355,7 @@ def test_an_action_sent_before_the_connection_drops_fails(engine, reason, error_
         with pytest.raises(error_type) as caught:
             await hanging
         after = await conn.echo("after")
-        await conn.disconnect()
+        await conn.close()
         return caught.value, after
 
     error, after = run(engine, body)
@@ -374,7 +374,7 @@ def test_an_action_queued_while_the_connection_is_down_is_sent_when_it_reopens(e
         await asyncio.sleep(0.01)
         engine.unreachable = False
         result = await queued
-        await conn.disconnect()
+        await conn.close()
         return result
 
     assert run(engine, body) == ["queued"]
@@ -389,7 +389,7 @@ def test_a_failed_open_reports_its_error_and_is_retried(engine):
         await until(lambda: len(errors) >= 2)
         engine.unreachable = False
         await until(lambda: conn.status is CONNECTED)
-        await conn.disconnect()
+        await conn.close()
         return errors
 
     errors = run(engine, body)
@@ -402,7 +402,7 @@ def test_a_connection_on_before_connect_rejects_reports_that_error(engine):
         errors = []
         conn.on_error(errors.append)
         await until(lambda: errors)
-        await conn.disconnect()
+        await conn.close()
         return errors[0], conn
 
     error, conn = run(engine, body)
@@ -417,12 +417,12 @@ def test_a_connection_on_before_connect_rejects_reports_that_error(engine):
 # Ending the connection
 
 
-def test_disconnect_closes_the_socket_fails_pending_actions_and_stops(engine):
+def test_close_closes_the_socket_fails_pending_actions_and_stops(engine):
     async def body(client):
         conn = client.get_or_create("room", "k").connect()
         hanging = asyncio.ensure_future(conn.hang())
         await until(lambda: engine.open_sockets() and engine.open_sockets()[0].received)
-        await conn.disconnect()
+        await conn.close()
         with pytest.raises(ActorConnDisposed):
             await hanging
         with pytest.raises(ActorConnDisposed):
@@ -487,7 +487,7 @@ def test_a_refused_token_stops_the_connection(engine, reason, stops):
         engine.drop(engine.open_sockets()[0].actor_id, 1008, reason)
         await asyncio.sleep(0.05)
         status = conn.status
-        await conn.disconnect()
+        await conn.close()
         return status
 
     status = run(engine, body)

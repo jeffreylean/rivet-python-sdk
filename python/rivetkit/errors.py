@@ -73,7 +73,7 @@ class HttpRequestError(ActorClientError):
 
 
 class ActorConnDisposed(ActorClientError):
-    """The connection was disconnected, by `disconnect()` or by closing its client."""
+    """The connection was closed, by its `close()` or by closing its client."""
 
     def __init__(self) -> None:
         super().__init__("Attempting to interact with a disposed actor connection.")

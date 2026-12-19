@@ -1,10 +1,10 @@
 """Call Rivet actors from Python: from a backend, from another actor, or from tests.
 
 The client speaks Rivet's public gateway API: HTTP for calls, and a WebSocket for a connection
-that also receives the actor's events. `fetch` and `web_socket` reach an actor's `on_request`
+that also receives the actor's events. `fetch` and `websocket` reach an actor's `on_request`
 and `on_websocket`. Errors an actor raises arrive as `rivetkit.RivetError`,
 or `rivetkit.UserError` for group `user`. A request that gets no answer, or an answer the client
-cannot read, raises `HttpRequestError`; an action on a disconnected connection raises
+cannot read, raises `HttpRequestError`; an action on a closed connection raises
 `ActorConnDisposed`.
 """
 

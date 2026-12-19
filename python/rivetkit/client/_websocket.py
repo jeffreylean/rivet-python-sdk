@@ -9,7 +9,7 @@ from ._transport import Closed, Socket
 
 
 class ActorWebSocket(WebSocketBase):
-    """A plain WebSocket to an actor's `on_websocket`, from `ActorHandle.web_socket`. Leaving
+    """A plain WebSocket to an actor's `on_websocket`, from `ActorHandle.websocket`. Leaving
     `async with` closes it with 1000."""
 
     def __init__(self, socket: Socket) -> None:

@@ -1,4 +1,4 @@
-"""The Python client's `fetch`, `web_socket` and `gateway_url` against a real engine."""
+"""The Python client's `fetch`, `websocket` and `gateway_url` against a real engine."""
 
 import asyncio
 import json
@@ -64,10 +64,10 @@ def test_fetch_returns_an_error_status_as_a_response(host, key):
     assert (failed.json()["group"], failed.json()["code"]) == ("user", "nope")
 
 
-def test_web_socket_echoes_and_reports_the_actors_close(host, key):
+def test_websocket_echoes_and_reports_the_actors_close(host, key):
     async def body(client):
         handle = client.get_or_create("echo", key, params={"user": "bob"})
-        async with await handle.web_socket("/chat") as socket:
+        async with await handle.websocket("/chat") as socket:
             await socket.send("hi")
             await socket.send(b"\x00\x01")
             echoed = [await socket.recv(), await socket.recv()]

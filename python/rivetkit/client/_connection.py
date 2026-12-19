@@ -42,7 +42,7 @@ class ConnectionStatus(enum.Enum):
     CONNECTING = "connecting"
     CONNECTED = "connected"
     DISCONNECTED = "disconnected"
-    """Between attempts, or after `disconnect()`."""
+    """Between attempts, or after `close()`."""
 
 
 class _Listener:
@@ -55,7 +55,7 @@ class _Listener:
 class ActorConnection(ActionAttributes):
     """A connection to one actor, opened in the background and reopened after it drops.
 
-    `conn.increment(5)` is `conn.action("increment", 5)`. Leaving `async with` disconnects.
+    `conn.increment(5)` is `conn.action("increment", 5)`. Leaving `async with` closes it.
     """
 
     def __init__(self, client: Client, query: ActorQuery, params: Any) -> None:
@@ -85,7 +85,7 @@ class ActorConnection(ActionAttributes):
         return self
 
     async def __aexit__(self, *exc_info: Any) -> None:
-        await self.disconnect()
+        await self.close()
 
     @property
     def status(self) -> ConnectionStatus:
@@ -163,7 +163,7 @@ class ActorConnection(ActionAttributes):
         """Calls `callback` with each new status."""
         return _register(self._on_status_change, callback)
 
-    async def disconnect(self) -> None:
+    async def close(self) -> None:
         """Closes the connection and stops reconnecting. Pending actions fail with
         `ActorConnDisposed`."""
         if not self._disposed:
@@ -228,7 +228,7 @@ class ActorConnection(ActionAttributes):
             self._set_status(ConnectionStatus.DISCONNECTED)
             if opened:
                 self._emit(self._on_close)
-            # Last, so a `disconnect()` that interrupts the close skips no bookkeeping.
+            # Last, so a `close()` that interrupts the close skips no bookkeeping.
             await socket.close()
         return opened, closed
 

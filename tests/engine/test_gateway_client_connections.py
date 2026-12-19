@@ -98,7 +98,7 @@ def test_a_connection_on_before_connect_rejects_reports_that_error(host, key):
         errors = asyncio.Queue()
         conn.on_error(errors.put_nowait)
         error = await received(errors)
-        await conn.disconnect()
+        await conn.close()
         return error
 
     error = run(body)
@@ -134,14 +134,14 @@ def test_after_the_actor_sleeps_the_connection_comes_back_and_still_delivers(hos
     assert event == "after sleep"
 
 
-def test_disconnect_ends_the_connection_and_nothing_reconnects(host, key):
+def test_close_ends_the_connection_and_nothing_reconnects(host, key):
     async def body(client):
         room = client.get_or_create("room", key)
         async with room.connect() as observer:
             observer_id = await observer.whoami()
             conn = room.connect()
             conn_id = await conn.whoami()
-            await conn.disconnect()
+            await conn.close()
             await until(lambda: room.disconnected(conn_id))
             await asyncio.sleep(2)
             return observer_id, await observer.conn_ids(), conn.status

@@ -143,7 +143,7 @@ async def _raw_gateway(ws, seen):
             await ws.send(frame)
 
 
-def test_a_plain_web_socket_crosses_the_network():
+def test_a_plain_websocket_crosses_the_network():
     seen = []
 
     async def main():
@@ -154,7 +154,7 @@ def test_a_plain_web_socket_crosses_the_network():
             endpoint = f"http://127.0.0.1:{port}"
             async with Client(endpoint, disable_metadata_lookup=True) as client:
                 handle = client.get_or_create("echo", "k")
-                async with await handle.web_socket("/chat", protocols=["chat.v1"]) as socket:
+                async with await handle.websocket("/chat", protocols=["chat.v1"]) as socket:
                     await socket.send("hi")
                     await socket.send(b"\x00")
                     echoed = [await socket.recv(), await socket.recv()]

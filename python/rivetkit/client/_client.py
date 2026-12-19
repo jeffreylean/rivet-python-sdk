@@ -45,7 +45,7 @@ class Client:
     Unless `disable_metadata_lookup` is set, the first request asks the engine's `/metadata`
     for the endpoint, namespace and token clients should use.
 
-    `close()`, or leaving `async with`, disconnects every connection and releases the network.
+    `close()`, or leaving `async with`, closes every connection and releases the network.
     """
 
     def __init__(
@@ -83,7 +83,7 @@ class Client:
         if self._closed:
             return
         self._closed = True
-        await asyncio.gather(*(conn.disconnect() for conn in list(self._connections)))
+        await asyncio.gather(*(conn.close() for conn in list(self._connections)))
         await self._transport.close()
 
     def get(self, name: str, key: str | Sequence[str], *, params: Any = None) -> ActorHandle:
@@ -375,7 +375,7 @@ class ActorHandle(ActionAttributes):
             body=body.encode() if isinstance(body, str) else body,
         )
 
-    async def web_socket(self, path: str = "/", *, protocols: Sequence[str] = ()) -> ActorWebSocket:
+    async def websocket(self, path: str = "/", *, protocols: Sequence[str] = ()) -> ActorWebSocket:
         """Opens a plain WebSocket to the actor's `on_websocket`, which sees `path` with its
         query. `protocols` go after Rivet's subprotocols, which carry the token and the
         handle's params. Raises `HttpRequestError` when it does not open."""

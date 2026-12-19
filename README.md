@@ -282,7 +282,7 @@ async def main():
         echo = client.get_or_create("echo", ["demo"])
         response = await echo.fetch("/hello", method="POST")
         print(response.status, response.json())
-        async with await echo.web_socket() as socket:
+        async with await echo.websocket() as socket:
             await socket.send("hi")
             print(await socket.recv())
 
@@ -778,10 +778,10 @@ A handle names one actor. Getting a handle sends no request; each call on it is 
 | `await handle.resolve()` | The actor ID. A `get_or_create` handle creates the actor when there is none. |
 | `handle.connect()` | Opens a connection. Call it inside a running event loop. |
 | `await handle.fetch(path="/", *, method="GET", headers=None, body=None)` | Sends a plain HTTP request to `on_request` and returns the `Response`, whatever its status. A query in `path` reaches the actor. |
-| `await handle.web_socket(path="/", *, protocols=())` | Opens a plain WebSocket to `on_websocket` and returns an `ActorWebSocket`. `protocols` go after Rivet's own subprotocols. |
+| `await handle.websocket(path="/", *, protocols=())` | Opens a plain WebSocket to `on_websocket` and returns an `ActorWebSocket`. `protocols` go after Rivet's own subprotocols. |
 | `await handle.gateway_url()` | The actor's URL on the gateway, with its routing and the token, for other HTTP and WebSocket clients. |
 
-`params` reach `on_before_connect` and `conn.params`. `fetch` sends them in the `x-rivet-conn-params` header, and `web_socket` in a subprotocol.
+`params` reach `on_before_connect` and `conn.params`. `fetch` sends them in the `x-rivet-conn-params` header, and `websocket` in a subprotocol.
 
 `fetch` reads the whole body before it returns, so `response.body` is `bytes`, with `text()` and `json()`. It raises `HttpRequestError` only when no response arrives. An `ActorWebSocket` has `send`, `recv`, `async for`, `close`, `close_code` and `close_reason`, as an actor's `WebSocket` has, and `async with` closes it. `recv` raises `rivetkit.WebSocketClosed` with the actor's close code and reason.
 
@@ -805,7 +805,7 @@ async with counter.connect() as conn:
 | `conn.on_error(callback)` | Called with each error that belongs to no action: a failed attempt to connect, an error the actor sent for the connection, such as a refusal from `on_before_connect`, or the error that stopped the connection. |
 | `conn.on_status_change(callback)` | Called with each new `ConnectionStatus`: `IDLE`, `CONNECTING`, `CONNECTED` or `DISCONNECTED`. |
 | `conn.status` | The current `ConnectionStatus`. |
-| `await conn.disconnect()` | Closes the connection. `async with` calls it on exit. |
+| `await conn.close()` | Closes the connection. `async with` calls it on exit. |
 
 Each `on_*` method returns a function that removes the callback. A callback can be a plain function or a coroutine function, which runs as its own task.
 
@@ -819,7 +819,7 @@ Errors:
 | --- | --- |
 | `RivetError`, `UserError` | Rivet or the actor sent an error. |
 | `HttpRequestError` | A request got no answer, or an answer the client could not read. The network library's exception is the `__cause__`. |
-| `ActorConnDisposed` | An action on a connection after `disconnect()`, or one still pending when it ran. |
+| `ActorConnDisposed` | An action on a connection after `close()`, or one still pending when it ran. |
 | `ActorClientError` | The base of the two above. A call on a closed client raises it too. |
 
 A connection that closed with a reason such as `actor.destroyed#...` fails its actions with a `RivetError` of that group and code, and one that closed without such a reason with an `ActorClientError`.

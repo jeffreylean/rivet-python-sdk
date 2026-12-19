@@ -1,4 +1,4 @@
-"""The client's plain HTTP and WebSocket calls, `fetch` and `web_socket`, and `gateway_url`,
+"""The client's plain HTTP and WebSocket calls, `fetch` and `websocket`, and `gateway_url`,
 against the in-memory engine of `fake_engine`."""
 
 from __future__ import annotations
@@ -118,13 +118,13 @@ def test_fetch_on_a_closed_client_raises(engine):
     run(engine, body)
 
 
-# web_socket
+# websocket
 
 
-def test_web_socket_dials_the_path_with_rivets_subprotocols_then_the_callers(engine):
+def test_websocket_dials_the_path_with_rivets_subprotocols_then_the_callers(engine):
     async def body(client):
         handle = client.get_or_create("room", "k", params={"user": "ann"})
-        async with await handle.web_socket("/chat?x=1", protocols=["chat.v1"]):
+        async with await handle.websocket("/chat?x=1", protocols=["chat.v1"]):
             pass
 
     run(engine, body)
@@ -136,9 +136,9 @@ def test_web_socket_dials_the_path_with_rivets_subprotocols_then_the_callers(eng
     assert json.loads(unquote(dial.protocol("rivet_conn_params"))) == {"user": "ann"}
 
 
-def test_web_socket_without_params_or_token_sends_only_rivet(engine):
+def test_websocket_without_params_or_token_sends_only_rivet(engine):
     async def body(client):
-        await (await client.get_or_create("room", "k").web_socket()).close()
+        await (await client.get_or_create("room", "k").websocket()).close()
 
     run(engine, body, endpoint="https://example.com")
     [dial] = engine.dials
@@ -146,9 +146,9 @@ def test_web_socket_without_params_or_token_sends_only_rivet(engine):
     assert dial.protocols == ["rivet"]
 
 
-def test_web_socket_sends_and_receives_text_and_binary(engine):
+def test_websocket_sends_and_receives_text_and_binary(engine):
     async def body(client):
-        async with await client.get_or_create("room", "k").web_socket() as socket:
+        async with await client.get_or_create("room", "k").websocket() as socket:
             await socket.send("hi")
             await socket.send(b"\x00\x01")
             return [await socket.recv(), await socket.recv()]
@@ -160,7 +160,7 @@ def test_web_socket_sends_and_receives_text_and_binary(engine):
 
 def test_recv_raises_the_actors_close_and_async_for_ends(engine):
     async def body(client):
-        socket = await client.get_or_create("room", "k").web_socket()
+        socket = await client.get_or_create("room", "k").websocket()
         await socket.send("last")
         engine.raw_sockets[0].close_from_server(4000, "bye")
         messages = [message async for message in socket]
@@ -181,7 +181,7 @@ def test_recv_raises_the_actors_close_and_async_for_ends(engine):
 
 def test_close_sends_its_code_and_reason_once(engine):
     async def body(client):
-        socket = await client.get_or_create("room", "k").web_socket()
+        socket = await client.get_or_create("room", "k").websocket()
         await socket.close(4001, "done")
         await socket.close(4002, "again")
         with pytest.raises(WebSocketClosed) as closed:
@@ -193,12 +193,12 @@ def test_close_sends_its_code_and_reason_once(engine):
     assert engine.raw_sockets[0].closed == Closed(4001, "done")
 
 
-def test_web_socket_that_does_not_open_raises_http_request_error(engine):
+def test_websocket_that_does_not_open_raises_http_request_error(engine):
     engine.unreachable = True
 
     async def body(client):
         with pytest.raises(HttpRequestError):
-            await client.get_or_create("room", "k").web_socket()
+            await client.get_or_create("room", "k").websocket()
 
     run(engine, body)
 
