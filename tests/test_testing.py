@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import types
 
 import pytest
@@ -13,7 +14,7 @@ from rivetkit.client import ActorClientError
 from rivetkit.testing import serve
 
 
-class FakeNativeRegistry:
+class NativeReadiness:
     def __init__(self) -> None:
         self.joined = asyncio.Event()
         self.ended = asyncio.Event()
@@ -38,8 +39,14 @@ class FakeRegistry:
         config = types.SimpleNamespace(
             endpoint=endpoint, token=token, namespace=namespace, pool_name=pool
         )
-        self._settings = types.SimpleNamespace(resolve=lambda: config)
-        self._native = FakeNativeRegistry()
+        self.pools = []
+
+        def resolve_local(pool_name):
+            self.pools.append(pool_name)
+            return config
+
+        self._settings = types.SimpleNamespace(resolve_local=resolve_local)
+        self._native = NativeReadiness()
         self.error = error
         self.joins = joins
         self.shut_down = asyncio.Event()
@@ -59,6 +66,9 @@ class FakeRegistry:
 
     def shutdown(self):
         self.shut_down.set()
+
+    async def wait_ready(self):
+        await self._native.ready()
 
 
 def test_serve_yields_a_client_of_the_engine_the_registry_joined():
@@ -80,7 +90,7 @@ def test_serve_yields_a_client_of_the_engine_the_registry_joined():
     assert action.headers["x-rivet-token"] == "tok"
 
 
-def test_two_registries_serve_one_after_another():
+def test_two_registries_serve_one_after_another_each_in_a_pool_of_its_own():
     async def main():
         first = FakeRegistry(("http://127.0.0.1:1", None, "default", "default"))
         second = FakeRegistry(("http://127.0.0.1:2", None, "default", "default"))
@@ -88,9 +98,23 @@ def test_two_registries_serve_one_after_another():
             pass
         async with serve(second):
             pass
-        return first.stopped, second.stopped
+        return first, second
 
-    assert asyncio.run(main()) == (True, True)
+    first, second = asyncio.run(main())
+    assert first.stopped and second.stopped
+    [first_pool], [second_pool] = first.pools, second.pools
+    assert first_pool.startswith("rivetkit-test-") and first_pool != second_pool
+
+
+def test_serve_sets_the_inspector_test_token_unless_it_is_set(monkeypatch):
+    async def main():
+        async with serve(FakeRegistry()):
+            return os.environ["_RIVET_TEST_INSPECTOR_TOKEN"]
+
+    monkeypatch.delenv("_RIVET_TEST_INSPECTOR_TOKEN", raising=False)
+    assert asyncio.run(main()) == "token"
+    monkeypatch.setenv("_RIVET_TEST_INSPECTOR_TOKEN", "mine")
+    assert asyncio.run(main()) == "mine"
 
 
 def test_an_error_in_the_body_still_shuts_the_registry_down():

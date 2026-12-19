@@ -56,3 +56,55 @@ def test_two_registries_serve_one_after_another(key):
 
     # The second block's actor runs the second registry's class.
     assert asyncio.run(main()) == (1, 100)
+
+
+def test_registries_served_at_once_each_get_their_own_actors(key):
+    async def block(cls, actor_key):
+        async with serve(registry_of(cls)) as client:
+            return await client.get_or_create("counter", actor_key).increment()
+
+    async def main():
+        # Both register "counter". In one pool, the engine could start either one's actor on
+        # the other's registry.
+        return await asyncio.gather(
+            block(Counter, key + "-small"), block(BigStepCounter, key + "-big")
+        )
+
+    assert asyncio.run(main()) == [1, 100]
+
+
+def test_serve_uses_a_local_engine_whatever_the_endpoint_variables_say(key, monkeypatch):
+    monkeypatch.setenv("RIVET_ENDPOINT", "https://ns:token@rivet.invalid")
+    monkeypatch.setenv("RIVET_POOL", "production-pool")
+    monkeypatch.setenv("NODE_ENV", "production")
+    registry = Registry(endpoint="https://rivet.invalid", namespace="prod")
+    registry.register("counter", Counter)
+
+    async def main():
+        async with serve(registry) as client:
+            return await client.get_or_create("counter", key).increment()
+
+    assert asyncio.run(main()) == 1
+
+
+class Inspected(Actor):
+    @action
+    def ping(self):
+        return "pong"
+
+
+def test_the_inspector_accepts_the_test_token(key, monkeypatch):
+    monkeypatch.delenv("_RIVET_TEST_INSPECTOR_TOKEN", raising=False)
+    registry = Registry()
+    registry.register("inspected", Inspected)
+
+    async def main():
+        async with serve(registry) as client:
+            handle = client.get_or_create("inspected", key)
+            denied = await handle.fetch("/inspector/rpcs")
+            allowed = await handle.fetch(
+                "/inspector/rpcs", headers={"authorization": "Bearer token"}
+            )
+            return denied.status, allowed.status, allowed.json()["rpcs"]
+
+    assert asyncio.run(main()) == (401, 200, ["ping"])

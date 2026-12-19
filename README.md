@@ -970,6 +970,7 @@ A fork is not idempotent: each call makes a new actor. Give the fork a key when 
 
 ```python
 import asyncio
+import uuid
 
 from rivetkit import Registry
 from rivetkit.testing import serve
@@ -981,12 +982,18 @@ def test_increment():
 
     async def main():
         async with serve(registry) as client:
-            return await client.get_or_create("counter", ["test"]).increment(5)
+            return await client.get_or_create("counter", [uuid.uuid4().hex]).increment(5)
 
     assert asyncio.run(main()) == 5
 ```
 
-A registry serves once, so each `serve` block needs a registry of its own. Like `Registry.serve()`, `serve` starts a local engine when `RIVET_ENDPOINT` is not set.
+A registry serves once, so each `serve` block needs a registry of its own.
+
+`serve` always starts a local engine, or reuses the one on the registry's engine port, as the Rust SDK's test helper does. It ignores the endpoint, token, namespace and pool settings and their variables, such as `RIVET_ENDPOINT`, so a test never joins a remote engine. Each block joins a pool of its own, so registries served at once, for example by parallel test processes, never get each other's actors.
+
+The local engine keeps its actors between runs, in `RIVETKIT_STORAGE_PATH`. An actor lives in the pool of the block that created it, and that pool has no host after the block ends. Give each test's actors keys no earlier run used, such as `uuid.uuid4().hex`, as above.
+
+Like TypeScript's `setupTest`, `serve` sets `_RIVET_TEST_INSPECTOR_TOKEN` to `token` unless it is set. Rivet's inspector routes then accept `authorization: Bearer token`.
 
 ## Running in production
 

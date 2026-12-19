@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
+import uuid
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -16,12 +18,18 @@ async def serve(registry: Registry) -> AsyncIterator[Client]:
     """Serves `registry` on the running event loop for the body of `async with`, and yields a
     client of the engine it serves on.
 
+    Like the Rust SDK's test helper, it always starts or reuses a local engine, at the
+    registry's engine host and port, whatever the endpoint settings and `RIVET_ENDPOINT` say,
+    and joins a pool of its own, so registries served at once never get each other's actors.
+    Like TypeScript's `setupTest`, it sets `_RIVET_TEST_INSPECTOR_TOKEN` to `token` unless it
+    is set, so the inspector accepts that token.
+
     The body starts once the registry joined the engine, so it can call the registry's actors
     at once. Leaving closes the client, shuts the registry down and waits until it stopped. A
-    registry serves once, so each block needs a registry of its own. As `Registry.serve()`
-    does, it starts a local engine when `RIVET_ENDPOINT` is not set.
+    registry serves once, so each block needs a registry of its own.
     """
-    config = registry._settings.resolve()
+    os.environ.setdefault("_RIVET_TEST_INSPECTOR_TOKEN", "token")
+    config = registry._settings.resolve_local(f"rivetkit-test-{uuid.uuid4().hex}")
     serving = asyncio.ensure_future(registry._serve(config))
     try:
         await _joined(registry, serving)
@@ -45,7 +53,7 @@ async def serve(registry: Registry) -> AsyncIterator[Client]:
 async def _joined(registry: Registry, serving: asyncio.Future[None]) -> None:
     """Returns once the registry joined the engine. Raises the error serving ended with, if it
     ended first."""
-    ready = asyncio.ensure_future(registry._native.ready())
+    ready = asyncio.ensure_future(registry.wait_ready())
     first: list[asyncio.Future[Any]] = [serving, ready]
     try:
         await asyncio.wait(first, return_when=asyncio.FIRST_COMPLETED)
