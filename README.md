@@ -55,10 +55,12 @@ The package is not on PyPI. Each CI run uploads these wheels and a source packag
 | --- | --- | --- |
 | Linux x86_64 | `manylinux_2_28_x86_64` | glibc 2.28 or later: RHEL 8, Debian 10, Ubuntu 20.04, Amazon Linux 2023 and newer |
 | Linux aarch64 | `manylinux_2_28_aarch64` | the same, on arm64 machines such as AWS Graviton |
+| Linux x86_64 with musl | `musllinux_1_2_x86_64` | musl 1.2 or later: Alpine 3.13 and newer |
+| Linux aarch64 with musl | `musllinux_1_2_aarch64` | the same, on arm64 machines |
 | macOS arm64 | `macosx_11_0_arm64` | macOS 11 or later on Apple silicon |
 | macOS x86_64 | `macosx_10_12_x86_64` | macOS 10.12 or later on Intel |
 
-Each wheel is named `rivetkit-0.1.0-cp310-abi3-<tag>.whl`. It uses CPython's stable ABI, so one wheel serves Python 3.10 and later. CI tests each one on Python 3.10 to 3.14. Free-threaded Python builds, such as 3.14t, cannot load it. On Intel Macs, pip builds the `cbor2` dependency from source, because `cbor2` 6.3 publishes no wheel for them, so that machine needs a Rust toolchain from rustup.
+Each wheel is named `rivetkit-0.1.0-cp310-abi3-<tag>.whl`. It uses CPython's stable ABI, so one wheel serves Python 3.10 and later. CI tests each one on Python 3.10 to 3.14, the musl wheels in Alpine's Python images. Free-threaded Python builds, such as 3.14t, cannot load it. On Intel Macs, pip builds the `cbor2` dependency from source, because `cbor2` 6.3 publishes no wheel for them, so that machine needs a Rust toolchain from rustup.
 
 To build a wheel yourself:
 
@@ -74,6 +76,8 @@ To build a wheel yourself:
 	.venv/bin/pip install 'ziglang==0.17.1'
 	.venv/bin/maturin build --release --zig --compatibility manylinux_2_28
 	```
+
+	For musl, run `rustup target add x86_64-unknown-linux-musl` and build with `--zig --compatibility musllinux_1_2 --target x86_64-unknown-linux-musl`. zig cross-compiles, so this works on macOS too.
 
 	The wheel lands in `target/wheels`, built for the build machine's CPU. To build for another CPU, run `rustup target add <target>` and add `--target <target>`, with a target such as `aarch64-unknown-linux-gnu` or `x86_64-apple-darwin`.
 
@@ -1125,4 +1129,4 @@ await rivetkit.shutdown_telemetry()
 - In the client: the BARE encoding, queues, the SSE transport, and typed clients.
 - Serverless hosts. Rivet 3.1.4 disables serverless, so a host is always a node. See [Running in production](#running-in-production).
 - Spans of your own code joined to Rivet's traces.
-- Platforms other than the four in [Install](#install): Linux with glibc 2.28 or later on x86_64 and aarch64, and macOS on Apple silicon and Intel. Nothing covers Windows, Linux with musl, such as Alpine, or free-threaded Python. The CI workflow that builds and tests these wheels has not run yet.
+- Platforms other than the six in [Install](#install): Linux with glibc 2.28 or later and Linux with musl 1.2 or later, each on x86_64 and aarch64, and macOS on Apple silicon and Intel. Nothing covers Windows or free-threaded Python. The CI workflow that builds and tests these wheels has not run yet.

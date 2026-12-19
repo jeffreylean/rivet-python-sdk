@@ -409,7 +409,8 @@ Python paths are relative to this repository.
 | TypeScript | Python | Status | Reason | Evidence |
 | --- | --- | --- | --- | --- |
 | Native builds for Linux with glibc and macOS, on x86_64 and arm64 (`pkg/rivetkit-napi/package.json:19`) | Wheels for the same four platforms | PARITY | | `.github/workflows/ci.yml:41` |
-| Native builds for Linux with musl and for Windows (`pkg/rivetkit-napi/package.json:24`) | none | NOT DONE | No unit built them. Those machines install the source package and compile it. | |
+| Native builds for Linux with musl (`pkg/rivetkit-napi/package.json:24`) | `musllinux_1_2` wheels for x86_64 and aarch64 | PARITY | | `.github/workflows/ci.yml` jobs `wheel` and `test-musl` |
+| Native builds for Windows (`pkg/rivetkit-napi/package.json:24`) | none | NOT DONE | No Windows build was set up or tested. Windows installs the source package and compiles it. | |
 | Type declarations (`pkg/rivetkit/package.json:27`) | `py.typed`, `_native.pyi`, and `mypy --strict` in CI | PARITY | | `python/rivetkit/py.typed` |
 | The engine binary ships with the package, `@rivetkit/engine-cli` (`pkg/rivetkit/package.json:215`) | Downloaded with `RIVETKIT_ENGINE_AUTO_DOWNLOAD=1` | PENDING U4 | Registry G7. | |
 | Published to npm as `rivetkit` 3.1.4 (`pkg/rivetkit/package.json:3`) | Not on PyPI | NOT DONE | Decision D8 leaves the release workflow to the maintainer. | |
@@ -429,7 +430,7 @@ Python paths are relative to this repository.
 - The inspector's run action without the connection hooks (runtime I2).
 - `inspector.tabs`.
 - `tracing.sampler` and per-action sample rates.
-- Wheels for Linux with musl and for Windows.
+- Wheels for Windows.
 - A PyPI release and a license (decision D8).
 
 ### Pending U4
