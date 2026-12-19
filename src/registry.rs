@@ -5,7 +5,8 @@ use pyo3::prelude::*;
 use pyo3_async_runtimes::TaskLocals;
 use rivetkit_core::registry::CoreEnvoyHandle;
 use rivetkit_core::{
-	ActionDefinition, ActorConfig, ActorConfigInput, ActorFactory, CoreRegistry, Reply, ServeConfig,
+	ActionDefinition, ActorConfig, ActorConfigInput, ActorFactory, CoreRegistry, EngineSpawnMode,
+	Reply, ServeConfig,
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -25,13 +26,54 @@ pub(crate) struct Registry {
 	readiness: watch::Sender<Readiness>,
 }
 
-/// Where a serving registry reaches the engine, as `ServeConfig::from_env()` resolved it.
-#[derive(Clone)]
-struct ServedAt {
+/// The `ServeConfig` of `rivetkit._serve_config`, which resolves the settings in code and the
+/// environment as the TypeScript registry config does. Read by field name.
+#[derive(FromPyObject)]
+pub(crate) struct PyServeConfig {
 	endpoint: String,
 	token: Option<String>,
 	namespace: String,
 	pool_name: String,
+	version: u32,
+	engine_spawn: bool,
+	engine_host: String,
+	engine_port: u16,
+	start_services: bool,
+	engine_binary_path: Option<String>,
+	services_binary_path: Option<String>,
+	engine_auto_download: bool,
+}
+
+/// The `rivetkit-core` version `Cargo.toml` pins. Core's own `ServeConfig::from_env()` reports
+/// it to the engine and in `rivet_rivetkit_info`.
+const RIVETKIT_VERSION: &str = "3.1.4";
+
+impl From<PyServeConfig> for ServeConfig {
+	fn from(config: PyServeConfig) -> Self {
+		ServeConfig {
+			version: config.version,
+			endpoint: config.endpoint,
+			token: config.token,
+			namespace: config.namespace,
+			pool_name: config.pool_name,
+			engine_binary_path: config.engine_binary_path.map(Into::into),
+			start_services: config.start_services,
+			services_binary_path: config.services_binary_path.map(Into::into),
+			engine_host: Some(config.engine_host),
+			engine_port: Some(config.engine_port),
+			engine_spawn: if config.engine_spawn {
+				EngineSpawnMode::Always
+			} else {
+				EngineSpawnMode::Never
+			},
+			engine_auto_download: config.engine_auto_download,
+			serverless_package_version: RIVETKIT_VERSION.to_owned(),
+			serverless_validate_endpoint: true,
+			serverless_max_start_payload_bytes: 1_048_576,
+			serverless_cache_envoy: true,
+			..ServeConfig::default()
+		}
+	}
 }
 
 #[derive(Clone)]
@@ -39,7 +81,7 @@ enum Readiness {
 	Pending,
 	/// Core's envoy got the engine's init, so the engine can route to this registry's actors.
 	/// The handle is that envoy's, whose pings tell whether the engine still reaches it.
-	Ready(ServedAt, CoreEnvoyHandle),
+	Ready(CoreEnvoyHandle),
 	Stopped,
 }
 
@@ -139,30 +181,24 @@ impl Registry {
 		Ok(())
 	}
 
-	/// Serves registered actors on the running event loop until `shutdown()`.
-	fn serve<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+	/// Serves registered actors on the running event loop with `config` until `shutdown()`.
+	fn serve<'py>(
+		&mut self,
+		py: Python<'py>,
+		config: PyServeConfig,
+	) -> PyResult<Bound<'py, PyAny>> {
 		let locals = TaskLocals::with_running_loop(py)?.copy_context(py)?;
 		let registry = self.inner.take().ok_or_else(already_serving)?;
 		let _ = self.locals.set(locals);
 		let shutdown = self.shutdown.clone();
 		let readiness = self.readiness.clone();
 		runtime::future_into_py(py, async move {
-			let result: anyhow::Result<()> = async {
-				let config = ServeConfig::from_env()?;
-				let served_at = ServedAt {
-					endpoint: config.endpoint.clone(),
-					token: config.token.clone(),
-					namespace: config.namespace.clone(),
-					pool_name: config.pool_name.clone(),
-				};
-				let ready = readiness.clone();
-				registry
-					.serve_with_config_and_handle_observer(config, shutdown, move |envoy| {
-						ready.send_replace(Readiness::Ready(served_at.clone(), envoy));
-					})
-					.await
-			}
-			.await;
+			let ready = readiness.clone();
+			let result = registry
+				.serve_with_config_and_handle_observer(config.into(), shutdown, move |envoy| {
+					ready.send_replace(Readiness::Ready(envoy));
+				})
+				.await;
 			readiness.send_replace(Readiness::Stopped);
 			result.map_err(to_py_err)
 		})
@@ -179,13 +215,13 @@ impl Registry {
 			_ if self.shutdown.is_cancelled() => "shutting_down",
 			_ if self.inner.is_some() => "not_started",
 			Readiness::Pending => "starting",
-			Readiness::Ready(_, envoy) if envoy.status().ping_healthy => "ok",
+			Readiness::Ready(envoy) if envoy.status().ping_healthy => "ok",
 			Readiness::Ready(..) => "engine_ping_stale",
 		}
 	}
 
-	/// Resolves to `(endpoint, token, namespace, pool_name)` once the registry joined the
-	/// engine. Raises `RuntimeError` when serving ends first.
+	/// Resolves once the registry joined the engine. Raises `RuntimeError` when serving ends
+	/// first.
 	fn ready<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 		let mut readiness = self.readiness.subscribe();
 		runtime::future_into_py(py, async move {
@@ -194,9 +230,7 @@ impl Registry {
 				.await
 				.map(|state| state.clone());
 			match state {
-				Ok(Readiness::Ready(at, _)) => {
-					Ok((at.endpoint, at.token, at.namespace, at.pool_name))
-				}
+				Ok(Readiness::Ready(_)) => Ok(()),
 				_ => Err(PyRuntimeError::new_err(
 					"the registry stopped serving before it joined the engine",
 				)),

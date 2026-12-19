@@ -3,6 +3,7 @@
 from collections.abc import Awaitable, Callable
 
 from ._protocol import ActorStart
+from ._serve_config import ServeConfig
 
 class Registry:
     def __init__(self) -> None: ...
@@ -23,15 +24,15 @@ class Registry:
         icon: str | None = None,
         actions: list[str] = ...,
     ) -> None: ...
-    def serve(self) -> Awaitable[None]: ...
+    def serve(self, config: ServeConfig) -> Awaitable[None]: ...
     def shutdown(self) -> None: ...
     def health(self) -> str:
         """`not_started`, `starting`, `ok`, `engine_ping_stale`, `shutting_down` or
         `shut_down`."""
         ...
-    def ready(self) -> Awaitable[tuple[str, str | None, str, str]]:
-        """`(endpoint, token, namespace, pool_name)` once `serve()` joined the engine. Raises
-        `RuntimeError` when serving ends first."""
+    def ready(self) -> Awaitable[None]:
+        """Resolves once `serve()` joined the engine. Raises `RuntimeError` when serving ends
+        first."""
         ...
 
 def prometheus_metrics() -> tuple[str, bytes]:

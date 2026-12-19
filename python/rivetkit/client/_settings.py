@@ -4,13 +4,14 @@ resolve them."""
 
 from __future__ import annotations
 
-import ipaddress
 import os
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Any
-from urllib.parse import quote, unquote, urlencode, urlsplit, urlunsplit
+from urllib.parse import quote, urlencode
+
+from .._endpoint import is_local, parse_endpoint
 
 DEFAULT = "default"
 DEFAULT_ENDPOINT = "http://localhost:6420"
@@ -63,45 +64,15 @@ def resolve(
             stacklevel=3,
         )
         endpoint = DEFAULT_ENDPOINT
-    parts = urlsplit(endpoint)
-    if parts.scheme not in ("http", "https") or not parts.hostname:
-        raise ValueError(f"invalid endpoint {endpoint!r}: expected an http or https URL")
-    parts.port  # noqa: B018 - raises ValueError for a port that is not a number
-    if parts.query:
-        raise ValueError("endpoint cannot contain a query string")
-    if parts.fragment:
-        raise ValueError("endpoint cannot contain a fragment")
-    url_namespace = unquote(parts.username) if parts.username else None
-    url_token = unquote(parts.password) if parts.password else None
-    if url_token is not None and url_namespace is None:
-        raise ValueError("endpoint cannot have a token without a namespace")
-
     token = token if token is not None else os.environ.get("RIVET_TOKEN")
     namespace = namespace if namespace is not None else os.environ.get("RIVET_NAMESPACE")
-    if url_namespace is not None and namespace is not None:
-        raise ValueError(
-            "cannot specify namespace both in the endpoint URL and as a separate option"
-        )
-    if url_token is not None and token is not None:
-        raise ValueError("cannot specify token both in the endpoint URL and as a separate option")
-
-    token = url_token if url_token is not None else token
-    if token is None and _is_local(parts.hostname):
+    parsed = parse_endpoint(endpoint, namespace=namespace, token=token)
+    token = parsed.token if parsed.token is not None else token
+    if token is None and is_local(parsed.url):
         token = DEFAULT
-    netloc = parts.netloc.rpartition("@")[2]
     return Settings(
-        endpoint=urlunsplit((parts.scheme, netloc, parts.path, "", "")),
+        endpoint=parsed.url,
         token=token,
-        namespace=url_namespace or namespace or DEFAULT,
+        namespace=parsed.namespace or namespace or DEFAULT,
         pool_name=pool_name or os.environ.get("RIVET_POOL") or DEFAULT,
     )
-
-
-def _is_local(host: str) -> bool:
-    if host == "localhost":
-        return True
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    return address.is_loopback or address.is_unspecified

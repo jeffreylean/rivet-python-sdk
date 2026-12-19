@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import types
 
 import pytest
 from loopback import http_gateway
@@ -13,8 +14,7 @@ from rivetkit.testing import serve
 
 
 class FakeNativeRegistry:
-    def __init__(self, served_at) -> None:
-        self.served_at = served_at
+    def __init__(self) -> None:
         self.joined = asyncio.Event()
         self.ended = asyncio.Event()
 
@@ -26,21 +26,26 @@ class FakeNativeRegistry:
         ended.cancel()
         if not self.joined.is_set():
             raise RuntimeError("the registry stopped serving before it joined the engine")
-        return self.served_at
 
 
 class FakeRegistry:
-    """Serves until `shutdown()`, after joining the engine at `served_at`; or fails with
-    `error`, or returns at once when `joins` is false."""
+    """Serves until `shutdown()`, after joining the engine at `served_at`, a tuple of endpoint,
+    token, namespace and pool; or fails with `error`, or returns at once when `joins` is
+    false."""
 
     def __init__(self, served_at=None, *, error=None, joins=True) -> None:
-        self._native = FakeNativeRegistry(served_at)
+        endpoint, token, namespace, pool = served_at or ("http://127.0.0.1:1", None, "d", "d")
+        config = types.SimpleNamespace(
+            endpoint=endpoint, token=token, namespace=namespace, pool_name=pool
+        )
+        self._settings = types.SimpleNamespace(resolve=lambda: config)
+        self._native = FakeNativeRegistry()
         self.error = error
         self.joins = joins
         self.shut_down = asyncio.Event()
         self.stopped = False
 
-    async def serve(self):
+    async def _serve(self, config):
         try:
             await asyncio.sleep(0.01)
             if self.error is not None:

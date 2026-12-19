@@ -21,16 +21,20 @@ async def serve(registry: Registry) -> AsyncIterator[Client]:
     registry serves once, so each block needs a registry of its own. As `Registry.serve()`
     does, it starts a local engine when `RIVET_ENDPOINT` is not set.
     """
-    serving = asyncio.ensure_future(registry.serve())
+    config = registry._settings.resolve()
+    serving = asyncio.ensure_future(registry._serve(config))
     try:
-        endpoint, token, namespace, pool_name = await _joined(registry, serving)
+        await _joined(registry, serving)
     except BaseException:
         registry.shutdown()
         await asyncio.wait([serving])
         raise
     try:
         async with Client(
-            endpoint, token=token, namespace=namespace, pool_name=pool_name
+            config.endpoint,
+            token=config.token,
+            namespace=config.namespace,
+            pool_name=config.pool_name,
         ) as client:
             yield client
     finally:
@@ -38,11 +42,9 @@ async def serve(registry: Registry) -> AsyncIterator[Client]:
         await serving
 
 
-async def _joined(
-    registry: Registry, serving: asyncio.Future[None]
-) -> tuple[str, str | None, str, str]:
-    """Where the registry reaches the engine, once it joined. Raises the error serving ended
-    with, if it ended first."""
+async def _joined(registry: Registry, serving: asyncio.Future[None]) -> None:
+    """Returns once the registry joined the engine. Raises the error serving ended with, if it
+    ended first."""
     ready = asyncio.ensure_future(registry._native.ready())
     first: list[asyncio.Future[Any]] = [serving, ready]
     try:
@@ -51,7 +53,7 @@ async def _joined(
         ready.cancel()
         raise
     if ready.done() and ready.exception() is None:
-        return ready.result()
+        return
     ready.cancel()
     await asyncio.wait([serving])
     serving.result()

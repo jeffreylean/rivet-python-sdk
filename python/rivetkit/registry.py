@@ -3,19 +3,57 @@ from __future__ import annotations
 import asyncio
 import functools
 import importlib.metadata
+import logging
+import os
 import signal
 
 from . import _logging, _native
 from ._protocol import milliseconds
 from ._runtime import run_actor
+from ._serve_config import ServeConfig, ServeSettings
 from .actor import Actor, ActorDefinition, ActorOptions, define_actor
 from .http import Response
 
 
-class Registry:
-    """The actors this process hosts."""
+log = logging.getLogger("rivetkit")
 
-    def __init__(self) -> None:
+
+class Registry:
+    """The actors this process hosts, and where it serves them.
+
+    Each connection setting left None falls back to its environment variable, in the order
+    RivetKit for TypeScript reads them: `endpoint` to `RIVET_ENGINE`, then `RIVET_ENDPOINT`;
+    `token` to `RIVET_TOKEN`; `namespace` to `RIVET_NAMESPACE`; `pool_name` to `RIVET_POOL`;
+    `version` to `RIVET_NODE_VERSION`, then `RIVET_ENVOY_VERSION`; `start_engine` to
+    `RIVET_RUN_ENGINE=1`; `engine_host` and `engine_port` to `RIVET_RUN_ENGINE_HOST` and
+    `RIVET_RUN_ENGINE_PORT`; `start_services` to `RIVET_RUN_SERVICES`. `serve()` reads the
+    environment, so a variable set before it counts.
+    """
+
+    def __init__(
+        self,
+        *,
+        endpoint: str | None = None,
+        token: str | None = None,
+        namespace: str | None = None,
+        pool_name: str | None = None,
+        version: int | None = None,
+        start_engine: bool | None = None,
+        engine_host: str | None = None,
+        engine_port: int | None = None,
+        start_services: bool | None = None,
+    ) -> None:
+        self._settings = ServeSettings(
+            endpoint=endpoint,
+            token=token,
+            namespace=namespace,
+            pool_name=pool_name,
+            version=version,
+            start_engine=start_engine,
+            engine_host=engine_host,
+            engine_port=engine_port,
+            start_services=start_services,
+        )
         self._native = _native.Registry()
         self._definitions: dict[str, ActorDefinition] = {}
 
@@ -43,8 +81,32 @@ class Registry:
         self._definitions[name] = definition
 
     async def serve(self) -> None:
-        """Serves the registered actors on the running event loop until `shutdown()`."""
-        await self._native.serve()
+        """Serves the registered actors on the running event loop until `shutdown()`.
+
+        Raises `ValueError` for invalid or conflicting settings, and the `RivetError`
+        `native.endpoint_not_configured` when `NODE_ENV` is `production` and no setting names
+        an endpoint. Outside production, a registry with no endpoint starts a local engine, or
+        reuses the one on its port."""
+        await self._serve(self._settings.resolve())
+
+    async def _serve(self, config: ServeConfig) -> None:
+        log.info(
+            "starting rivetkit envoy",
+            extra={
+                "rivetkit_version": _version(),
+                "envoy_version": config.version,
+                "envoy_version_source": config.version_source,
+            },
+        )
+        if config.version_source == "default" and os.environ.get("NODE_ENV") == "production":
+            log.error(
+                "node version defaulted because neither Registry(version=...) nor RIVET_NODE_VERSION is "
+                "set; "
+                "actors will not drain automatically across deploys. See "
+                "https://rivet.dev/docs/actors/versions",
+                extra={"envoy_version": config.version},
+            )
+        await self._native.serve(config)
 
     def shutdown(self) -> None:
         """Stops serving: actors sleep and `serve()` returns."""

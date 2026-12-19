@@ -743,6 +743,26 @@ registry.register("room", Room, options=ActorOptions(sleep_timeout=300, action_t
 
 ### Registry
 
+`Registry(...)` takes the connection settings in code. Each one left out falls back to its environment variable. See [Running in production](#running-in-production).
+
+```python
+registry = Registry(endpoint="https://rivet.example.com", token=token, pool_name="workers", version=42)
+```
+
+| Setting | Variable | Default |
+| --- | --- | --- |
+| `endpoint` | `RIVET_ENGINE`, then `RIVET_ENDPOINT` | A local engine, outside production |
+| `token` | `RIVET_TOKEN` | `default` for an engine on this machine, else none |
+| `namespace` | `RIVET_NAMESPACE` | `default` |
+| `pool_name` | `RIVET_POOL` | `default` |
+| `version` | `RIVET_NODE_VERSION`, then `RIVET_ENVOY_VERSION` | 1 |
+| `start_engine` | `RIVET_RUN_ENGINE=1` | `False` |
+| `engine_host` | `RIVET_RUN_ENGINE_HOST` | `127.0.0.1` |
+| `engine_port` | `RIVET_RUN_ENGINE_PORT` | 6420 |
+| `start_services` | `RIVET_RUN_SERVICES` | See [Running in production](#running-in-production) |
+
+The registry reads the variables when it starts serving, so a variable set before that counts. A setting of the wrong type raises at once. A conflict, such as a namespace both in the endpoint URL and in `namespace`, or `start_engine` with an endpoint, raises `ValueError` when the registry starts serving.
+
 - `Registry.register(name, cls, options=ActorOptions())` hosts an actor class. It raises at once when the class or the options are invalid.
 - `Registry.start()` serves the actors until the process gets SIGINT or SIGTERM. It blocks. It sets up logging before it serves and exports the queued spans after. See [Running in production](#running-in-production).
 - `await Registry.serve()` serves on an event loop that is already running, until `Registry.shutdown()`.
@@ -963,15 +983,31 @@ A registry serves once, so each `serve` block needs a registry of its own. Like 
 
 A host is a node: a long-running process that connects out to Rivet and runs the actors Rivet assigns to it. Actor traffic comes over that connection, so the host needs no public URL and no inbound port.
 
-These environment variables connect the host to Rivet. Rivet's `docs/general/content/environment-variables.mdx` describes them.
+These environment variables connect the host to Rivet. Rivet's `docs/general/content/environment-variables.mdx` describes them. A setting given to `Registry(...)` wins over its variable. See [Registry](#registry).
 
 | Variable | Description |
 | --- | --- |
-| `RIVET_ENDPOINT` | The URL of Rivet. It can hold the namespace and the token, as in `https://my-namespace:<rivet-token>@rivet.example.com`. Without it, the host starts a local engine. |
+| `RIVET_ENDPOINT` | The URL of Rivet. It can hold the namespace and the token, as in `https://my-namespace:<rivet-token>@rivet.example.com`. `RIVET_ENGINE` wins over it. Without either, the host starts a local engine, outside production. |
 | `RIVET_TOKEN` | The token, when the URL does not hold it. |
 | `RIVET_NAMESPACE` | The namespace, when the URL does not hold it. The default is `default`. |
 | `RIVET_POOL` | The node pool to join. The default is `default`. |
 | `RIVET_NODE_VERSION` | The version number of this node. The default is 1. Increase it on every deploy. |
+| `NODE_ENV` | `production` turns on production mode. Rivet's core reads it too, for the `runtime_type` label of `rivet_rivetkit_info`. |
+
+In production mode, the host does not start a local engine. With no endpoint, `registry.start()` and `registry.serve()` raise the `RivetError` `native.endpoint_not_configured`. When the version is not set, the host logs an error: without a new version on each deploy, Rivet does not move actors to the new nodes.
+
+These variables control the local engine, for development:
+
+| Variable | Description |
+| --- | --- |
+| `RIVET_RUN_ENGINE` | `1` starts a local engine even in production mode. It cannot be used with an endpoint. |
+| `RIVET_RUN_ENGINE_HOST`, `RIVET_RUN_ENGINE_PORT` | The address the local engine binds to. The defaults are `127.0.0.1` and 6420. |
+| `RIVET_ENGINE_BINARY_PATH` | The engine binary to run. |
+| `RIVETKIT_ENGINE_AUTO_DOWNLOAD` | `1` downloads the engine binary when none is found. |
+| `RIVET_SERVICES_BINARY` | The binary of Rivet's first-party Services host. When it is set, the host starts Services with a local engine it starts. |
+| `RIVET_RUN_SERVICES` | `0` keeps Services off, and `1` starts them, which fails without `RIVET_SERVICES_BINARY`. |
+
+`RIVETKIT_RUNTIME_MODE` may be `node`, or left unset. `serverless` raises `ValueError`, because Rivet 3.1.4 disables serverless, as does any other value.
 
 The pool must exist before the host connects: a remote engine refuses a node whose pool does not exist. Rivet's `docs/general/content/nodes.mdx` shows how to create one. When the host starts a local engine, or connects to one on `localhost`, it creates the pool itself.
 
@@ -1043,6 +1079,5 @@ The work an action or a plain request does belongs to its span, as in Rivet's Ty
 - Streamed request bodies. Rivet buffers the body before `on_request` sees it.
 - In the client: the BARE encoding, queues, the SSE transport, and typed clients.
 - Serverless hosts. Rivet 3.1.4 disables serverless, so a host is always a node. See [Running in production](#running-in-production).
-- Connection settings in code. The environment variables are the only way to set the endpoint, the token, the namespace and the pool.
 - Spans of your own code joined to Rivet's traces.
 - Platforms other than the four in [Install](#install): Linux with glibc 2.28 or later on x86_64 and aarch64, and macOS on Apple silicon and Intel. Nothing covers Windows, Linux with musl, such as Alpine, or free-threaded Python. The CI workflow that builds and tests these wheels has not run yet.
