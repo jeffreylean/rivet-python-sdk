@@ -18,10 +18,16 @@ from fakes import (
     until,
 )
 from loopback import http_gateway
+from opentelemetry import baggage, context
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 from rivetkit import Actor, Response, UserError, _codec, action
 from rivetkit._runtime import run_actor
 from rivetkit.actor import define_actor
+from rivetkit.client import Client
 
 
 class Worker(Actor):
@@ -217,6 +223,14 @@ class Caller(Actor):
         response = await self.ctx.client().get_or_create("echo", ["k"]).fetch(headers=headers)
         return response.status
 
+    @action
+    async def call_with_baggage(self, ray_id):
+        token = context.attach(baggage.set_baggage("rivet.ray.id", ray_id))
+        try:
+            return await self.call("echo")
+        finally:
+            context.detach(token)
+
     def on_wake(self):
         if Caller.calls_on_wake:
             self.ctx.wait_until(self.call("echo"))
@@ -284,6 +298,79 @@ def test_a_call_without_a_span_of_its_own_carries_the_invocations_span():
 def test_a_call_outside_an_invocation_carries_no_trace():
     _, _, request = calls_through_the_gateway(on_wake=True)
     assert telemetry(request) == {}
+
+
+@pytest.mark.parametrize(
+    ("trace", "sent"),
+    [
+        (TRACED, {"x-rivet-ray-id": "ray-1", "traceparent": f"00-{TRACE_ID}-{SPAN_ID}-01"}),
+        (None, {"x-rivet-ray-id": "ray-9"}),
+    ],
+)
+def test_an_actions_call_sends_the_ray_id_in_baggage_only_when_its_invocation_has_none(trace, sent):
+    def event(start):
+        return FakeActionEvent("call_with_baggage", "ray-9", ctx=start.ctx.bound(trace=trace))
+
+    _, _, request = calls_through_the_gateway(event)
+    assert telemetry(request) == sent
+
+
+provider = TracerProvider()
+exported = InMemorySpanExporter()
+provider.add_span_processor(SimpleSpanProcessor(exported))
+tracer = provider.get_tracer("tests")
+"""A tracer of the OpenTelemetry SDK, as an application installs one. Its spans end up in
+`exported`."""
+
+UPSTREAM = {
+    "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+    "tracestate": "vendor=1",
+}
+"""The trace context of a request the program received."""
+
+
+def outside_an_actor(send, ray_id="ray-9"):
+    """Runs `send(handle)` on a client of no actor, in a span the program started for a
+    request that came with `UPSTREAM` and `ray_id` in its baggage. Returns the request the
+    gateway saw and the span."""
+
+    async def main(endpoint):
+        upstream = TraceContextTextMapPropagator().extract(UPSTREAM)
+        token = context.attach(baggage.set_baggage("rivet.ray.id", ray_id, upstream))
+        try:
+            async with Client(endpoint, disable_metadata_lookup=True) as client:
+                with tracer.start_as_current_span("handle request") as span:
+                    await send(client.get_or_create("echo", "k"))
+        finally:
+            context.detach(token)
+        return span.get_span_context()
+
+    with http_gateway() as (endpoint, seen):
+        span = asyncio.run(main(endpoint))
+    [request] = seen
+    return request, span
+
+
+@pytest.mark.parametrize(
+    "send", [lambda handle: handle.action("echo"), lambda handle: handle.fetch("/")]
+)
+def test_a_call_outside_an_actor_sends_the_ray_id_in_baggage_and_the_active_span(send):
+    request, span = outside_an_actor(send)
+    assert telemetry(request) == {
+        "x-rivet-ray-id": "ray-9",
+        "traceparent": f"00-{span.trace_id:032x}-{span.span_id:016x}-01",
+        "tracestate": "vendor=1",
+    }
+    assert f"{span.trace_id:032x}" == UPSTREAM["traceparent"].split("-")[1]
+
+
+@pytest.mark.parametrize(
+    ("ray_id", "sent"),
+    [("a" * 30, True), ("A-z_09", True), ("a" * 31, False), ("ray 9", False), ("", False)],
+)
+def test_a_ray_id_in_baggage_is_sent_only_as_core_accepts_it(ray_id, sent):
+    request, _ = outside_an_actor(lambda handle: handle.action("echo"), ray_id)
+    assert request.headers.get("x-rivet-ray-id") == (ray_id if sent else None)
 
 
 @pytest.mark.parametrize(

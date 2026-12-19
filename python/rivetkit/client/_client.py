@@ -508,7 +508,9 @@ class ActorHandle(ActionAttributes):
         does not reach the actor it destroyed.
 
         From `ctx.client()` inside an action or a request, the call carries its ray ID and
-        trace context, under a span of the call, so the other actor joins its trace.
+        trace context, under a span of the call, so the other actor joins its trace. Elsewhere it
+        carries the ray ID in the OpenTelemetry baggage entry `rivet.ray.id` and the active
+        OpenTelemetry span.
         """
         client = self._client
         encoding = client._encoding
@@ -661,8 +663,9 @@ class ActorHandle(ActionAttributes):
         as the TypeScript client's `fetch` does.
 
         From `ctx.client()` inside an action or a request, the request carries its ray ID and
-        trace context, unless `headers` set them: a `traceparent` or `tracestate` there keeps
-        both out."""
+        trace context, and elsewhere the ray ID in the OpenTelemetry baggage entry `rivet.ray.id`
+        and the active OpenTelemetry span, unless `headers` set them: a `traceparent` or
+        `tracestate` there keeps both out."""
         client = self._client
         content = body.encode() if isinstance(body, str) else body
         headers = with_outbound(headers or {}, outbound_headers(client._calling()))
