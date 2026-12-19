@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import dataclasses
 import itertools
+import math
 import sqlite3
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
@@ -793,3 +794,37 @@ def on_context(body):
         return await body(ActorContext(native), native)
 
     return asyncio.run(main())
+
+
+class FakeNativeRegistry:
+    """Stands in for `_native.Registry` while it serves: `serve` waits for `shutdown()`, then
+    for `drain` seconds, which may be `math.inf`, and records both in `events`. `budget` is the
+    engine shutdown budget it reports. Set `drain` and `budget` on a subclass."""
+
+    drain = 0.0
+    budget: float | None = None
+
+    def __init__(self) -> None:
+        self.stopped = asyncio.Event()
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.events: list[str] = []
+
+    async def serve(self, config: Any, on_active_actor_count: Callable[[int], object]) -> None:
+        self.loop = asyncio.get_running_loop()
+        self.events.append("serving")
+        await self.stopped.wait()
+        await asyncio.sleep(self.drain if math.isfinite(self.drain) else 3600)
+        self.events.append("drained")
+
+    def shutdown(self) -> None:
+        # From any thread, as the native registry's.
+        if self.loop is None:
+            self.stopped.set()
+        else:
+            self.loop.call_soon_threadsafe(self.stopped.set)
+
+    async def shutdown_requested(self) -> None:
+        await self.stopped.wait()
+
+    async def shutdown_budget(self) -> float | None:
+        return self.budget

@@ -248,6 +248,28 @@ impl Registry {
 		self.shutdown.cancel();
 	}
 
+	/// Resolves once `shutdown()` was called, from any thread.
+	fn shutdown_requested<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+		let shutdown = self.shutdown.clone();
+		runtime::future_into_py(py, async move {
+			shutdown.cancelled().await;
+			Ok(())
+		})
+	}
+
+	/// The engine's shutdown budget in seconds: the longest a graceful shutdown of this node
+	/// takes. None before the envoy got the engine's metadata, or while it does not serve.
+	fn shutdown_budget<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+		let envoy = self.serving.current();
+		runtime::future_into_py(py, async move {
+			let budget_ms = match envoy {
+				Some(envoy) => envoy.shutdown_budget_ms().await,
+				None => None,
+			};
+			Ok(budget_ms.filter(|ms| *ms > 0).map(|ms| ms as f64 / 1000.0))
+		})
+	}
+
 	/// The status word of `Registry.health()`, as the Node binding reports it.
 	fn health(&self) -> &'static str {
 		match &*self.readiness.borrow() {

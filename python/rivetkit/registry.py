@@ -4,9 +4,13 @@ import asyncio
 import functools
 import importlib.metadata
 import logging
+import math
 import os
 import signal
+import sys
 from collections.abc import Callable
+from datetime import timedelta
+from typing import NoReturn
 
 from . import _logging, _native
 from ._protocol import MAX_U32, check_whole, milliseconds
@@ -17,6 +21,13 @@ from .http import Response
 
 
 log = logging.getLogger("rivetkit")
+
+DEFAULT_SHUTDOWN_GRACE_PERIOD = 30.0
+"""The engine's default shutdown budget, for a registry that has not learned its own: a pool
+without an eviction delay or period, plus the default actor stop threshold."""
+LOCAL_DEV_SHUTDOWN_GRACE_PERIOD = 4.0
+"""Core gives local actors three seconds to stop; this leaves time to close the connection
+while staying below the five seconds a file watcher waits before it kills the process."""
 
 
 class Registry:
@@ -34,6 +45,11 @@ class Registry:
     and from every actor of the registry: action arguments, an action's result, a plain HTTP
     body. A larger one fails with the `RivetError` `message.incoming_too_long` or
     `message.outgoing_too_long`.
+
+    `shutdown_grace_period`, at least one second, caps how long `serve()` waits for actors to
+    stop once shutdown began. By default it is the engine's shutdown budget, 30 seconds before
+    the registry learned it, and 4 seconds after a signal to a host that runs a local engine in
+    development.
     """
 
     def __init__(
@@ -50,6 +66,7 @@ class Registry:
         start_services: bool | None = None,
         max_incoming_message_size: int = 65_536,
         max_outgoing_message_size: int = 1_048_576,
+        shutdown_grace_period: float | timedelta | None = None,
     ) -> None:
         self._settings = ServeSettings(
             endpoint=endpoint,
@@ -68,8 +85,23 @@ class Registry:
             "max_incoming_message_size": max_incoming_message_size,
             "max_outgoing_message_size": max_outgoing_message_size,
         }
+        if isinstance(shutdown_grace_period, timedelta):
+            shutdown_grace_period = shutdown_grace_period.total_seconds()
+        if shutdown_grace_period is not None and not (
+            isinstance(shutdown_grace_period, (int, float))
+            and not isinstance(shutdown_grace_period, bool)
+            and math.isfinite(shutdown_grace_period)
+            and shutdown_grace_period >= 1
+        ):
+            raise ValueError(
+                "shutdown_grace_period must be a finite number of seconds, at least 1, or a "
+                f"timedelta, got {shutdown_grace_period!r}"
+            )
+        self._shutdown_grace_period = shutdown_grace_period
         self._native = _native.Registry()
         self._definitions: dict[str, ActorDefinition] = {}
+        self._stopping = False
+        self._shutdown_signal: int | None = None
         self._count_listeners: set[Callable[[int], object]] = set()
         self._last_active_actor_count: int | None = None
         self._serving_loop: asyncio.AbstractEventLoop | None = None
@@ -99,7 +131,10 @@ class Registry:
         self._definitions[name] = definition
 
     async def serve(self) -> None:
-        """Serves the registered actors on the running event loop until `shutdown()`.
+        """Serves the registered actors on the running event loop until `shutdown()`. Then
+        actors sleep, and `serve()` returns once they stopped, or once the shutdown grace
+        period ended. Cancelling the task that runs `serve()` shuts down the same way before
+        the cancellation goes on.
 
         Raises `ValueError` for invalid or conflicting settings, and the `RivetError`
         `native.endpoint_not_configured` when `NODE_ENV` is `production` and no setting names
@@ -124,10 +159,47 @@ class Registry:
                 extra={"envoy_version": config.version},
             )
         self._serving_loop = asyncio.get_running_loop()
+        serving = asyncio.ensure_future(
+            self._native.serve(config, self._deliver_active_actor_count)
+        )
+        stopping = asyncio.ensure_future(self._native.shutdown_requested())
         try:
-            await self._native.serve(config, self._deliver_active_actor_count)
+            try:
+                await asyncio.wait([serving, stopping], return_when=asyncio.FIRST_COMPLETED)
+            except asyncio.CancelledError:
+                self.shutdown()
+                await self._drain(serving, config)
+                raise
+            if not serving.done():
+                await self._drain(serving, config)
+            if serving.done():
+                serving.result()
         finally:
+            stopping.cancel()
             self._serving_loop = None
+
+    async def _drain(self, serving: asyncio.Future[None], config: ServeConfig) -> None:
+        """Waits for `serving` to end, at most for the shutdown grace period."""
+        grace_period = await self._grace_period(config)
+        done, _ = await asyncio.wait([serving], timeout=grace_period)
+        if not done:
+            log.warning(
+                "actors did not stop within the shutdown grace period; serve() returns without "
+                "them",
+                extra={"grace_period": grace_period},
+            )
+
+    async def _grace_period(self, config: ServeConfig) -> float:
+        if self._shutdown_grace_period is not None:
+            return self._shutdown_grace_period
+        if (
+            self._shutdown_signal is not None
+            and os.environ.get("NODE_ENV") != "production"
+            and config.manages_local_engine
+        ):
+            return LOCAL_DEV_SHUTDOWN_GRACE_PERIOD
+        budget = await self._native.shutdown_budget()
+        return DEFAULT_SHUTDOWN_GRACE_PERIOD if budget is None else budget
 
     async def wait_ready(self) -> None:
         """Returns once the registry joined the engine, so the engine routes to its actors.
@@ -167,7 +239,9 @@ class Registry:
             log.exception("an active actor count callback raised")
 
     def shutdown(self) -> None:
-        """Stops serving: actors sleep and `serve()` returns."""
+        """Stops serving: actors sleep and `serve()` returns once they stopped, or once the
+        shutdown grace period ended."""
+        self._stopping = True
         self._native.shutdown()
 
     def health(self) -> Response:
@@ -189,19 +263,24 @@ class Registry:
         return Response(body, headers={"content-type": content_type})
 
     def start(self) -> None:
-        """Serves until SIGINT or SIGTERM, then shuts down cleanly. Blocks.
+        """Serves until SIGINT or SIGTERM, then shuts down cleanly, and ends the process with
+        that signal: its exit status is 130 after SIGINT and 143 after SIGTERM. A second signal
+        ends it at once. Blocks.
 
         Unless the program set up logging itself, it first sends the SDK's log records to stderr
         as logfmt lines, at the level of `RIVET_LOG_LEVEL`. Once serving ended, it exports the
         spans still queued, when trace export is on."""
         _logging.configure()
-        asyncio.run(self._serve_until_signal())
+        signum = asyncio.run(self._serve_until_signal())
+        if signum is not None:
+            _end_with_signal(signum, at_once=False)
 
-    async def _serve_until_signal(self) -> None:
+    async def _serve_until_signal(self) -> int | None:
+        """Serves until a signal ended serving, and returns that signal."""
         loop = asyncio.get_running_loop()
         signals = (signal.SIGINT, signal.SIGTERM)
         for sig in signals:
-            loop.add_signal_handler(sig, self.shutdown)
+            loop.add_signal_handler(sig, self._on_signal, sig)
         try:
             await self.serve()
         finally:
@@ -209,6 +288,33 @@ class Registry:
                 loop.remove_signal_handler(sig)
             # Trace export is process-wide, so only `start()`, which owns the process, ends it.
             await _native.shutdown_telemetry()
+        return self._shutdown_signal
+
+    def _on_signal(self, signum: int) -> None:
+        if self._stopping:
+            # A second signal, or one after `shutdown()`: stop waiting for actors.
+            _end_with_signal(signum, at_once=True)
+        self._shutdown_signal = signum
+        self.shutdown()
+
+
+def _end_with_signal(signum: int, *, at_once: bool) -> NoReturn:
+    """Ends the process as `signum` would have ended it without a handler, so a supervisor sees
+    a signal and the shell an exit status of 128 plus its number. As PID 1, where the kernel
+    drops a signal the process does not handle, exits with that status instead: at once, or
+    through `SystemExit`, which runs `atexit` hooks."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:  # noqa: S110 - a closed or broken stream must not keep the process up
+            pass
+    if os.getpid() == 1:
+        if at_once:
+            os._exit(128 + signum)
+        sys.exit(128 + signum)
+    signal.signal(signum, signal.SIG_DFL)
+    signal.raise_signal(signum)
+    os._exit(128 + signum)
 
 
 @functools.cache

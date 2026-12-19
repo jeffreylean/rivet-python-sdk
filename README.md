@@ -766,8 +766,8 @@ registry = Registry(endpoint="https://rivet.example.com", token=token, pool_name
 The registry reads the variables when it starts serving, so a variable set before that counts. A setting of the wrong type raises at once. A conflict, such as a namespace both in the endpoint URL and in `namespace`, or `start_engine` with an endpoint, raises `ValueError` when the registry starts serving.
 
 - `Registry.register(name, cls, options=ActorOptions())` hosts an actor class. It raises at once when the class or the options are invalid.
-- `Registry.start()` serves the actors until the process gets SIGINT or SIGTERM. It blocks. It sets up logging before it serves and exports the queued spans after. See [Running in production](#running-in-production).
-- `await Registry.serve()` serves on an event loop that is already running, until `Registry.shutdown()`.
+- `Registry.start()` serves the actors until the process gets SIGINT or SIGTERM, then ends the process with that signal. It blocks. It sets up logging before it serves and exports the queued spans after. See [Running in production](#running-in-production).
+- `await Registry.serve()` serves on an event loop that is already running, until `Registry.shutdown()`. It then returns once the actors stopped, or once the shutdown grace period ended. Cancelling the task that runs it shuts the registry down the same way before the cancellation goes on, so actors still sleep.
 - `await Registry.wait_ready()` returns once the registry joined the engine, so the engine routes to its actors. It waits while the registry has not started to serve, and raises `RuntimeError` when serving ends first.
 - `Registry.active_actor_count()` returns how many actors the process hosts now, and 0 while it does not serve.
 - `Registry.on_active_actor_count_change(callback)` calls `callback` with that count, and again whenever it changes, while the registry serves. Rapid changes can coalesce. The last call, with 0, comes before `serve()` returns. The calls run on the event loop that serves. A callback that raises is logged. It returns a function that removes the callback. Use it, for example, to protect a task from scale-in while it hosts actors:
@@ -1020,7 +1020,11 @@ These variables control the local engine, for development:
 
 The pool must exist before the host connects: a remote engine refuses a node whose pool does not exist. Rivet's `docs/general/content/nodes.mdx` shows how to create one. When the host starts a local engine, or connects to one on `localhost`, it creates the pool itself.
 
-When the process gets SIGINT or SIGTERM, `registry.start()` stops taking actors and returns once its actors stopped. Rivet stops them for the host, paced by the pool's eviction settings, and each actor then has the actor stop threshold, 30 seconds by default, to finish. Whatever supervises the process must allow the pool's `actor_eviction_delay` plus its `actor_eviction_period` plus that threshold, for example with Kubernetes `terminationGracePeriodSeconds`.
+When the process gets SIGINT or SIGTERM, `registry.start()` stops taking actors and waits until its actors stopped. Rivet stops them for the host, paced by the pool's eviction settings, and each actor then has the actor stop threshold, 30 seconds by default, to finish. Whatever supervises the process must allow the pool's `actor_eviction_delay` plus its `actor_eviction_period` plus that threshold, for example with Kubernetes `terminationGracePeriodSeconds`.
+
+The wait has a ceiling, the shutdown grace period. By default it is the shutdown budget the engine sends: that same sum. Before the host learned it, the ceiling is 30 seconds. After a signal to a host that started a local engine outside production, it is 4 seconds, so a file watcher can restart the host quickly. `Registry(shutdown_grace_period=...)` sets it, in seconds or as a `timedelta`, at least 1 second. Past the ceiling, the host logs a warning and stops waiting.
+
+Then `start()` ends the process with the same signal, as RivetKit for TypeScript does, so its exit status is 130 after SIGINT and 143 after SIGTERM, and code after `start()` does not run. As PID 1, for example in a container without an init process, it raises `SystemExit` with that status instead. A second signal ends the process at once, without waiting for actors.
 
 Before Python exits, the SDK stops its native runtime. It waits up to 5 seconds for calls still in flight.
 

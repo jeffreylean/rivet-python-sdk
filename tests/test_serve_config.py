@@ -8,6 +8,7 @@ import logging
 import types
 
 import pytest
+from fakes import FakeNativeRegistry
 
 from rivetkit import Registry, RivetError
 from rivetkit._serve_config import ServeSettings
@@ -196,7 +197,7 @@ def test_registry_rejects_settings_of_the_wrong_type_or_range_at_once(settings, 
         Registry(**settings)
 
 
-class NativeRegistry:
+class NativeRegistry(FakeNativeRegistry):
     """Records the config `serve()` got, and serves nothing."""
 
     configs: list = []

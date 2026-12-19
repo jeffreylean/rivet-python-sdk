@@ -9,7 +9,7 @@ import logging
 import types
 
 import pytest
-from fakes import FakeContext
+from fakes import FakeContext, FakeNativeRegistry
 
 from rivetkit import ActorContext, Registry
 from rivetkit._logging import LogfmtFormatter, configure
@@ -194,14 +194,11 @@ def test_configure_logs_at_warn_and_names_an_unknown_level(monkeypatch, capsys):
 def test_start_sets_up_logging_then_serves_then_flushes_trace_export(monkeypatch, fails):
     seen = []
 
-    class NativeRegistry:
+    class NativeRegistry(FakeNativeRegistry):
         async def serve(self, config, on_active_actor_count):
             seen.append(("serve", len(logging.getLogger("rivetkit").handlers)))
             if fails:
                 raise RuntimeError("serving failed")
-
-        def shutdown(self):
-            pass
 
     async def shutdown_telemetry():
         seen.append("shutdown_telemetry")

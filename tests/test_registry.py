@@ -6,6 +6,7 @@ import types
 from datetime import timedelta
 
 import pytest
+from fakes import FakeNativeRegistry
 
 from rivetkit import Actor, ActorOptions, Registry, action
 from rivetkit.actor import define_actor
@@ -383,7 +384,7 @@ def test_a_registry_that_does_not_serve_hosts_no_actors():
     assert Registry().active_actor_count() == 0
 
 
-class CountingNative:
+class CountingNative(FakeNativeRegistry):
     """Serves by reporting `counts` the way the native half does, then returns after `linger`
     seconds."""
 
@@ -415,8 +416,8 @@ def test_count_callbacks_get_each_count_until_removed(monkeypatch):
 
     async def main():
         serving = asyncio.ensure_future(registry.serve())
-        await asyncio.sleep(0)
-        await asyncio.sleep(0)
+        while not early:
+            await asyncio.sleep(0)
         remove()
         await serving
 

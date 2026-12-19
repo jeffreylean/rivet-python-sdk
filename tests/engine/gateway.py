@@ -60,7 +60,8 @@ class Host:
             raise
         finally:
             self.process = None
-        assert code == 0, f"{self.script.name} exited with {code} after SIGINT"
+        # `start()` drains, then ends the process with the signal, as TypeScript does.
+        assert code == -signal.SIGINT, f"{self.script.name} exited with {code} after SIGINT"
 
     def restart(self) -> None:
         self.stop()
