@@ -1,3 +1,4 @@
+import asyncio
 import contextlib
 import json
 import threading
@@ -6,7 +7,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from gateway import Host, call, eventually, fetch
+from gateway import BASE_URL, Host, call, eventually, fetch
+from opentelemetry import baggage, context
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.trace import format_span_id, format_trace_id
+
+from rivetkit.client import Client
 
 HOST_SCRIPT = Path(__file__).parent / "hosts" / "tracing_host.py"
 
@@ -62,8 +68,8 @@ class Collector(ThreadingHTTPServer):
             None,
         )
 
-    def children(self, parent: Span) -> list[Span]:
-        return [span for span in self.spans() if span.parent_id == parent.span_id]
+    def children(self, parent_id: str) -> list[Span]:
+        return [span for span in self.spans() if span.parent_id == parent_id]
 
 
 class _Export(BaseHTTPRequestHandler):
@@ -135,7 +141,7 @@ def test_an_actions_sql_is_under_its_span_and_its_schedule_links_back_to_it(coll
     with exporting(collector, every_ms=200):
         assert output(call("traced", "write", key)) == "write"
         write = eventually(lambda: collector.actor_span("traced/write", key))
-        [sql] = eventually(lambda: collector.children(write))
+        [sql] = eventually(lambda: collector.children(write.span_id))
         scheduled = eventually(lambda: collector.actor_span("traced/scheduled", key))
     assert (sql.name, sql.trace_id) == ("rivet.sqlite.execute", write.trace_id)
     assert scheduled.links == ((write.trace_id, write.span_id),)
@@ -146,7 +152,7 @@ def test_a_plain_requests_sql_is_under_its_span(collector, key):
         status, _, body = fetch("traced", key, "/count")
         assert (status, body) == (200, b"counted")
         request = eventually(lambda: collector.actor_span("traced/onRequest", key))
-        [sql] = eventually(lambda: collector.children(request))
+        [sql] = eventually(lambda: collector.children(request.span_id))
     assert (sql.name, sql.trace_id) == ("rivet.sqlite.execute", request.trace_id)
 
 
@@ -166,11 +172,47 @@ def test_an_actor_called_from_an_action_joins_its_trace_under_a_span_of_the_call
         relayed = call("traced", "relay", key, callee_key, headers={"x-rivet-ray-id": ray_id})
         assert output(relayed) == "first"
         relay = eventually(lambda: collector.actor_span("traced/relay", key))
-        [call_span] = eventually(lambda: collector.children(relay))
+        [call_span] = eventually(lambda: collector.children(relay.span_id))
         callee = eventually(lambda: collector.actor_span("traced/first", callee_key))
     assert (call_span.name, call_span.trace_id) == ("traced/first", relay.trace_id)
     assert (callee.trace_id, callee.parent_id) == (relay.trace_id, call_span.span_id)
     assert callee.attributes["rivet.ray.id"] == ray_id
+
+
+def test_an_application_span_in_an_action_is_under_its_span_and_over_its_sql(collector, key):
+    with exporting(collector, every_ms=200):
+        app = output(call("traced", "nested", key))
+        nested = eventually(lambda: collector.actor_span("traced/nested", key))
+        [sql] = eventually(lambda: collector.children(app["span_id"]))
+    assert (app["trace_id"], app["parent_id"]) == (nested.trace_id, nested.span_id)
+    assert (sql.name, sql.trace_id) == ("rivet.sqlite.execute", nested.trace_id)
+    assert collector.children(nested.span_id) == []
+
+
+def test_a_client_call_outside_an_actor_joins_the_active_span_with_the_ray_id_in_baggage(
+    collector, key
+):
+    ray_id = f"ray-{key[:20]}"
+    tracer = TracerProvider().get_tracer("test")
+
+    async def main():
+        token = context.attach(baggage.set_baggage("rivet.ray.id", ray_id))
+        try:
+            async with Client(BASE_URL) as client:
+                with tracer.start_as_current_span("app") as span:
+                    assert await client.get_or_create("traced", key).first() == "first"
+        finally:
+            context.detach(token)
+        return span.get_span_context()
+
+    with exporting(collector, every_ms=200):
+        app = asyncio.run(main())
+        first = eventually(lambda: collector.actor_span("traced/first", key))
+    assert (first.trace_id, first.parent_id) == (
+        format_trace_id(app.trace_id),
+        format_span_id(app.span_id),
+    )
+    assert first.attributes["rivet.ray.id"] == ray_id
 
 
 def test_core_times_each_startup_hook_under_the_node_bindings_name(collector, key):

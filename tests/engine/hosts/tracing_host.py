@@ -4,9 +4,15 @@ import os
 import re
 import signal
 
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.trace import format_span_id, format_trace_id
+
 from rivetkit import Actor, ActorOptions, Registry, Response, action, shutdown_telemetry
 
 TRACE_FIELDS = ("ray_id", "trace_id", "span_id")
+
+tracer = TracerProvider().get_tracer("tracing-host")
+"""The application's own tracer. It exports nothing, so `nested` returns its span's IDs."""
 
 
 class Kept(logging.Handler):
@@ -39,6 +45,17 @@ class Traced(Actor):
     @action
     def scheduled(self):
         return "scheduled"
+
+    @action
+    async def nested(self):
+        with tracer.start_as_current_span("app") as span:
+            await self.ctx.sql.execute("INSERT INTO notes (body) VALUES (?)", "nested")
+        app, parent = span.get_span_context(), span.parent
+        return {
+            "trace_id": format_trace_id(app.trace_id),
+            "span_id": format_span_id(app.span_id),
+            "parent_id": None if parent is None else format_span_id(parent.span_id),
+        }
 
     @action
     def logged(self):
