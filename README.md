@@ -44,19 +44,37 @@ The package has two halves. The Rust half binds `rivetkit-core`, the engine-faci
 	.venv/bin/mypy
 	```
 
-	CI runs the same checks in [`.github/workflows/ci.yml`](.github/workflows/ci.yml). It also builds the wheel on Linux and macOS, runs the tests on Python 3.10 to 3.13, and runs the engine tests on Linux.
+	CI runs the same checks in [`.github/workflows/ci.yml`](.github/workflows/ci.yml). It also builds the wheels and the source package described in [Install](#install), runs the tests against each wheel on Python 3.10 to 3.14, and runs the engine tests on Linux x86_64.
 
 ## Install
 
-The package is not on PyPI. Build a wheel from this repository and install it into the environment that runs your actors.
+The package is not on PyPI. Each CI run uploads these wheels and a source package as workflow artifacts:
 
-1. Build the wheel with the tools from [Build](#build):
+| Platform | Wheel tag | Runs on |
+| --- | --- | --- |
+| Linux x86_64 | `manylinux_2_28_x86_64` | glibc 2.28 or later: RHEL 8, Debian 10, Ubuntu 20.04, Amazon Linux 2023 and newer |
+| Linux aarch64 | `manylinux_2_28_aarch64` | the same, on arm64 machines such as AWS Graviton |
+| macOS arm64 | `macosx_11_0_arm64` | macOS 11 or later on Apple silicon |
+| macOS x86_64 | `macosx_10_12_x86_64` | macOS 10.12 or later on Intel |
+
+Each wheel is named `rivetkit-0.1.0-cp310-abi3-<tag>.whl`. It uses CPython's stable ABI, so one wheel serves Python 3.10 and later. CI tests each one on Python 3.10 to 3.14. Free-threaded Python builds, such as 3.14t, cannot load it. On Intel Macs, pip builds the `cbor2` dependency from source, because `cbor2` 6.3 publishes no wheel for them, so that machine needs a Rust toolchain from rustup.
+
+To build a wheel yourself:
+
+1. Build it with the tools from [Build](#build). On macOS:
 
 	```sh
 	.venv/bin/maturin build --release
 	```
 
-	The wheel lands in `target/wheels`, named `rivetkit-0.1.0-cp310-abi3-<platform>.whl`. It uses CPython's stable ABI, so one wheel serves Python 3.10 to 3.13. It runs only on the operating system and CPU that built it, such as macOS on Apple silicon or Linux on x86_64. A wheel built on Linux also needs a glibc at least as new as the build machine's. Built on Ubuntu 24.04, it is tagged `manylinux_2_39` and installs on glibc 2.39 or later.
+	On Linux, build against glibc 2.28 with zig, as CI does. Without `--zig`, the wheel needs a glibc at least as new as the build machine's:
+
+	```sh
+	.venv/bin/pip install 'ziglang==0.17.1'
+	.venv/bin/maturin build --release --zig --compatibility manylinux_2_28
+	```
+
+	The wheel lands in `target/wheels`, built for the build machine's CPU. To build for another CPU, run `rustup target add <target>` and add `--target <target>`, with a target such as `aarch64-unknown-linux-gnu` or `x86_64-apple-darwin`.
 
 2. Install it with the other environment's pip. pip also installs `cbor2`, `httpx` and `websockets`:
 
@@ -64,7 +82,7 @@ The package is not on PyPI. Build a wheel from this repository and install it in
 	/path/to/app/.venv/bin/pip install target/wheels/rivetkit-0.1.0-cp310-abi3-*.whl
 	```
 
-To build on another machine, make a source package. Installing it compiles the Rust half, so that machine needs a Rust toolchain from rustup:
+On any other platform, install the source package. Installing it compiles the Rust half, so that machine needs a Rust toolchain from rustup:
 
 ```sh
 .venv/bin/maturin sdist
@@ -965,4 +983,4 @@ Rivet's `docs/general/content/tracing.mdx` describes them. Each action, each pla
 - Spans for SQL statements and for calls to other actors. Rivet's Node binding records both.
 - Spans of your own code joined to Rivet's traces.
 - Ray IDs in log lines.
-- Platforms other than macOS on Apple silicon and Linux with glibc on arm64 and x86_64. The Linux builds and tests ran in Ubuntu 24.04 containers, the x86_64 ones under emulation. The CI workflow has not run yet. Nothing covers Windows, Intel Macs or Linux with musl, such as Alpine.
+- Platforms other than the four in [Install](#install): Linux with glibc 2.28 or later on x86_64 and aarch64, and macOS on Apple silicon and Intel. Nothing covers Windows, Linux with musl, such as Alpine, or free-threaded Python. The CI workflow that builds and tests these wheels has not run yet.
