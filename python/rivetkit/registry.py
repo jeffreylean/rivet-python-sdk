@@ -50,6 +50,10 @@ class Registry:
     stop once shutdown began. By default it is the engine's shutdown budget, 30 seconds before
     the registry learned it, and 4 seconds after a signal to a host that runs a local engine in
     development.
+
+    `log_level` sets the level of the SDK's log lines: `trace`, `debug`, `info`, `warn`,
+    `error`, `fatal` or `silent`. When it is None, `RIVET_LOG_LEVEL` and then `LOG_LEVEL` set
+    it. The Rust half's level is that of the process's first registry.
     """
 
     def __init__(
@@ -67,6 +71,7 @@ class Registry:
         max_incoming_message_size: int = 65_536,
         max_outgoing_message_size: int = 1_048_576,
         shutdown_grace_period: float | timedelta | None = None,
+        log_level: str | None = None,
     ) -> None:
         self._settings = ServeSettings(
             endpoint=endpoint,
@@ -98,7 +103,12 @@ class Registry:
                 f"timedelta, got {shutdown_grace_period!r}"
             )
         self._shutdown_grace_period = shutdown_grace_period
-        self._native = _native.Registry()
+        if log_level is not None and log_level not in _logging.LEVELS:
+            raise ValueError(
+                f"log_level must be one of {', '.join(_logging.LEVELS)}, got {log_level!r}"
+            )
+        self._log_level = log_level
+        self._native = _native.Registry(log_level)
         self._definitions: dict[str, ActorDefinition] = {}
         self._stopping = False
         self._shutdown_signal: int | None = None
@@ -268,9 +278,9 @@ class Registry:
         ends it at once. Blocks.
 
         Unless the program set up logging itself, it first sends the SDK's log records to stderr
-        as logfmt lines, at the level of `RIVET_LOG_LEVEL`. Once serving ended, it exports the
-        spans still queued, when trace export is on."""
-        _logging.configure()
+        as logfmt lines, at the registry's `log_level`. Once serving ended, it exports the spans
+        still queued, when trace export is on."""
+        _logging.configure(self._log_level)
         signum = asyncio.run(self._serve_until_signal())
         if signum is not None:
             _end_with_signal(signum, at_once=False)

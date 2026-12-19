@@ -20,6 +20,18 @@ LEVELS = {
 }
 """The `logging` level of each `RIVET_LOG_LEVEL` word."""
 
+_LEVEL_VARIABLES = ("RIVET_LOG_LEVEL", "LOG_LEVEL")
+"""The variables that set the level when the code does not, first one first."""
+
+_WORDS = {
+    logging.DEBUG: "debug",
+    logging.INFO: "info",
+    logging.WARNING: "warn",
+    logging.ERROR: "error",
+    logging.CRITICAL: "fatal",
+}
+"""The word a line names each standard `logging` level by, Rivet's as in `LEVELS`."""
+
 ACTOR_FIELDS = ("actor", "key", "actor_id")
 """The fields `ctx.log` adds to each record, written right after `level`."""
 
@@ -61,12 +73,22 @@ class ActorLog(_LoggerAdapter):
 
 
 class LogfmtFormatter(logging.Formatter):
-    """One line per record: `level`, the actor fields the record has, `msg`, the other fields
-    that came through `extra` in the order given, then `error` with the exception text. No
-    timestamp."""
+    """One line per record: `level`, `ts` and `target` when turned on, the actor fields the record
+    has, `msg`, the other fields that came through `extra` in the order given, then `error` with
+    the exception text. `ts` is the time in milliseconds since the epoch and `target` the
+    logger's name, as in Rivet's TypeScript logger."""
+
+    def __init__(self, *, timestamp: bool = False, target: bool = False) -> None:
+        super().__init__()
+        self._timestamp = timestamp
+        self._target = target
 
     def format(self, record: logging.LogRecord) -> str:
-        fields = [f"level={record.levelname}"]
+        fields = [f"level={_value(_WORDS.get(record.levelno, record.levelname.lower()))}"]
+        if self._timestamp:
+            fields.append(f"ts={int(record.created * 1000)}")
+        if self._target:
+            fields.append(f"target={_value(record.name)}")
         fields += [
             f"{name}={_value(getattr(record, name))}"
             for name in ACTOR_FIELDS
@@ -85,21 +107,32 @@ class LogfmtFormatter(logging.Formatter):
         return " ".join(fields)
 
 
-def configure() -> None:
-    """Writes the records of the `rivetkit` logger to stderr as logfmt lines, at the level of
-    `RIVET_LOG_LEVEL`. Does nothing when the root logger or the `rivetkit` logger already has
-    a handler, so a program's own logging setup wins."""
+def configure(level: str | None = None) -> None:
+    """Writes the records of the `rivetkit` logger to stderr as logfmt lines, at `level`, else
+    the level of `RIVET_LOG_LEVEL`, else of `LOG_LEVEL`. `RIVET_LOG_TIMESTAMP=1` and
+    `RIVET_LOG_TARGET=1` add `ts` and `target`. Does nothing when the root logger or the
+    `rivetkit` logger already has a handler, so a program's own logging setup wins."""
     logger = logging.getLogger("rivetkit")
     if logging.getLogger().handlers or logger.handlers:
         return
     handler = logging.StreamHandler()
-    handler.setFormatter(LogfmtFormatter())
+    handler.setFormatter(
+        LogfmtFormatter(
+            timestamp=os.environ.get("RIVET_LOG_TIMESTAMP") == "1",
+            target=os.environ.get("RIVET_LOG_TARGET") == "1",
+        )
+    )
     logger.addHandler(handler)
-    word = os.environ.get("RIVET_LOG_LEVEL") or "warn"
-    level = LEVELS.get(word.lower())
-    logger.setLevel(LEVELS["warn"] if level is None else level)
-    if level is None:
-        logger.warning("RIVET_LOG_LEVEL %r is not a log level; logging at warn", word)
+    name, word = "log_level", level
+    if word is None:
+        name, word = next(
+            ((name, os.environ[name]) for name in _LEVEL_VARIABLES if os.environ.get(name)),
+            (name, "warn"),
+        )
+    found = LEVELS.get(word.lower())
+    logger.setLevel(LEVELS["warn"] if found is None else found)
+    if found is None:
+        logger.warning("%s %r is not a log level; logging at warn", name, word)
 
 
 def _value(value: object) -> str:

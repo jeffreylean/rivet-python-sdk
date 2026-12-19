@@ -763,6 +763,8 @@ registry = Registry(endpoint="https://rivet.example.com", token=token, pool_name
 
 `max_incoming_message_size` and `max_outgoing_message_size` cap, in bytes, each message to and from every actor of the registry: action arguments and results, event payloads and plain HTTP bodies. The defaults are 65,536 and 1,048,576, as in TypeScript. A larger message fails with the `RivetError` `message.incoming_too_long` or `message.outgoing_too_long`. Each must be a whole number from 0 to 4,294,967,295.
 
+`log_level` sets the level of the log lines. See [Logging](#logging).
+
 The registry reads the variables when it starts serving, so a variable set before that counts. A setting of the wrong type raises at once. A conflict, such as a namespace both in the endpoint URL and in `namespace`, or `start_engine` with an endpoint, raises `ValueError` when the registry starts serving.
 
 - `Registry.register(name, cls, options=ActorOptions())` hosts an actor class. It raises at once when the class or the options are invalid.
@@ -1055,16 +1057,31 @@ self.ctx.log.info("user connected", extra={"user_id": 123})
 `registry.start()` writes the records of the `rivetkit` logger, which holds the SDK's own records and those of `ctx.log`, to stderr, one line each:
 
 ```text
-level=INFO actor=room key=lobby actor_id=44096d46632fd087 msg="user connected" user_id=123
+level=info actor=room key=lobby actor_id=44096d46632fd087 msg="user connected" user_id=123
 ```
 
-A line has `level`, then `actor`, `key` and `actor_id` when the record has them, then `msg`, then `ray_id`, `trace_id` and `span_id` when the record has them, then the other `extra` fields in the order you gave them, then `error` with the traceback when the record has an exception. A value that holds a space, a quote, `=`, a backslash or a character outside printable ASCII is quoted as a JSON string. A line has no timestamp.
+A line has `level`, then `actor`, `key` and `actor_id` when the record has them, then `msg`, then `ray_id`, `trace_id` and `span_id` when the record has them, then the other `extra` fields in the order you gave them, then `error` with the traceback when the record has an exception. `level` is Rivet's word for the level, as in TypeScript: `warn` for `WARNING` and `fatal` for `CRITICAL`. A value that holds a space, a quote, `=`, a backslash or a character outside printable ASCII is quoted as a JSON string.
 
-`RIVET_LOG_LEVEL` sets the level: `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent`. The default is `warn`. In these lines `trace` is the same as `debug`, because `logging` has no lower level. An unknown value logs at `warn`, with a warning that names the value.
+`RIVET_LOG_TIMESTAMP=1` adds `ts`, the time in milliseconds since the epoch, after `level`. `RIVET_LOG_TARGET=1` adds `target`, the logger's name, such as `rivetkit.actor`, after that. Without them a line has neither, as in TypeScript.
+
+`Registry(log_level=...)` sets the level: `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent`. Another word raises `ValueError`. Without it, `RIVET_LOG_LEVEL` sets the level, then `LOG_LEVEL`. The default is `warn`. In these lines `trace` is the same as `debug`, because `logging` has no lower level. An unknown word in a variable logs at `warn`, with a warning that names the variable and the value.
 
 `start()` sets up nothing when the root logger or the `rivetkit` logger already has a handler, for example after `logging.basicConfig()`. Your own setup then decides the format and the level, and the fields are attributes of each record, such as `record.actor_id`. `await registry.serve()` and `rivetkit.testing.serve` never set up logging.
 
-The Rust half writes its own log lines to stderr, such as warnings about the connection to the engine, from the first `Registry()` on. `RIVET_LOG_LEVEL` sets their level too. When it is not set, `LOG_LEVEL` and then `RUST_LOG` do, and `RUST_LOG` also takes `tracing` filter directives such as `warn,rivetkit_core=debug`. An unknown word in `RIVET_LOG_LEVEL` or `LOG_LEVEL` logs at `warn` here too, with a warning. These lines have the `tracing` format, with a timestamp, and have colors only when stderr is a terminal.
+The Rust half writes its own log lines to stderr, such as warnings about the connection to the engine, from the first `Registry()` on. The `log_level` of that first registry sets their level. Without it, `RIVET_LOG_LEVEL`, `LOG_LEVEL` and then `RUST_LOG` do, and `RUST_LOG` also takes `tracing` filter directives such as `warn,rivetkit_core=debug`. An unknown word in `RIVET_LOG_LEVEL` or `LOG_LEVEL` logs at `warn` here too, with a warning. These lines have the format of TypeScript's native half:
+
+```text
+ts=2026-12-19T08:21:11.160879Z level=warn message="OpenTelemetry trace export could not be initialized" error="..."
+```
+
+| Variable | Effect on the Rust half's lines |
+| --- | --- |
+| `RUST_LOG_FORMAT=gcp` | One JSON object per line, in the format of Google Cloud Logging, with `severity` |
+| `RIVET_LOG_TARGET=1` or `RUST_LOG_TARGET=1` | Adds `target`, the Rust module |
+| `RUST_LOG_LOCATION=1` | Adds the source file and line |
+| `RUST_LOG_MODULE_PATH=1` | Adds the module path |
+| `RUST_LOG_SPAN_NAME=1`, `RUST_LOG_SPAN_PATH=1` | Add the current span's name, and the path of spans |
+| `RUST_LOG_ANSI_COLOR=1` | Colors the line |
 
 ### Tracing
 

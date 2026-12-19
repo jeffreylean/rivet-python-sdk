@@ -90,9 +90,11 @@ enum Readiness {
 
 #[pymethods]
 impl Registry {
+	/// `log_level` is the level of core's log lines when this is the process's first registry.
 	#[new]
-	fn new() -> Self {
-		crate::telemetry::init_tracing();
+	#[pyo3(signature = (log_level=None))]
+	fn new(log_level: Option<&str>) -> Self {
+		crate::telemetry::init_tracing(log_level);
 		Self {
 			inner: Some(CoreRegistry::new()),
 			locals: Arc::new(OnceLock::new()),

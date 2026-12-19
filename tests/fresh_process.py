@@ -10,11 +10,11 @@ import sys
 def run(code: str, **env: str) -> str:
     """Runs `code` after `import rivetkit` in a fresh process with `env` and none of the log
     and OTel variables of this one. Returns its stderr; fails when it exits with an error."""
-    names = ("RIVET_LOG_LEVEL", "LOG_LEVEL", "RUST_LOG")
+    names = ("RIVET_LOG_LEVEL", "LOG_LEVEL", "RIVET_LOG_TARGET", "RIVET_LOG_TIMESTAMP")
     clean = {
         name: value
         for name, value in os.environ.items()
-        if name not in names and not name.startswith("OTEL_")
+        if name not in names and not name.startswith(("OTEL_", "RUST_LOG"))
     }
     done = subprocess.run(
         [sys.executable, "-c", f"import rivetkit\n{code}"],

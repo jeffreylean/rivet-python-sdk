@@ -24,20 +24,20 @@ def formatted(msg, *args, level=logging.INFO, extra=None, exc_info=None):
 
 
 def test_a_plain_message_is_its_level_and_quoted_msg():
-    assert formatted("user %s connected", "ada") == 'level=INFO msg="user ada connected"'
+    assert formatted("user %s connected", "ada") == 'level=info msg="user ada connected"'
 
 
 def test_the_actor_fields_come_first_in_a_fixed_order():
     extra = {"actor_id": "44096d46", "key": "lobby", "actor": "room"}
     assert (
-        formatted("hi", extra=extra) == 'level=INFO actor=room key=lobby actor_id=44096d46 msg="hi"'
+        formatted("hi", extra=extra) == 'level=info actor=room key=lobby actor_id=44096d46 msg="hi"'
     )
 
 
 def test_extra_fields_follow_msg_in_the_order_given():
     extra = {"user_id": 123, "plan": "pro", "actor": "room"}
     assert formatted("hi", extra=extra, level=logging.WARNING) == (
-        'level=WARNING actor=room msg="hi" user_id=123 plan=pro'
+        'level=warn actor=room msg="hi" user_id=123 plan=pro'
     )
 
 
@@ -59,7 +59,7 @@ def test_extra_fields_follow_msg_in_the_order_given():
     ],
 )
 def test_only_a_value_that_is_not_a_plain_token_is_quoted(value, written):
-    assert formatted("m", extra={"field": value}) == f'level=INFO msg="m" field={written}'
+    assert formatted("m", extra={"field": value}) == f'level=info msg="m" field={written}'
 
 
 def test_an_exception_is_the_quoted_traceback_on_the_same_line():
@@ -68,7 +68,7 @@ def test_an_exception_is_the_quoted_traceback_on_the_same_line():
     exc_info = (raised.type, raised.value, raised.tb)
     line = formatted("failed", level=logging.ERROR, extra={"step": 2}, exc_info=exc_info)
     head, error = line.split(" error=", 1)
-    assert head == 'level=ERROR msg="failed" step=2'
+    assert head == 'level=error msg="failed" step=2'
     assert "\n" not in line
     traceback = json.loads(error)
     assert traceback.startswith("Traceback (most recent call last):\n")
@@ -77,6 +77,31 @@ def test_an_exception_is_the_quoted_traceback_on_the_same_line():
 
 def actor_log(**identity):
     return ActorContext(FakeContext(**identity)).log
+
+
+@pytest.mark.parametrize(
+    "level, word",
+    [
+        (logging.DEBUG, "debug"),
+        (logging.INFO, "info"),
+        (logging.WARNING, "warn"),
+        (logging.ERROR, "error"),
+        (logging.CRITICAL, "fatal"),
+        # A level `logging` has no name for.
+        (25, '"level 25"'),
+    ],
+)
+def test_the_level_is_rivets_word_for_it(level, word):
+    assert formatted("m", level=level) == f'level={word} msg="m"'
+
+
+def test_ts_and_target_follow_the_level_when_turned_on():
+    record = logging.getLogger("rivetkit.test").makeRecord(
+        "rivetkit.test", logging.INFO, __file__, 1, "hi", (), None, extra={"actor": "room"}
+    )
+    record.created = 1_700_000_000.1234
+    line = LogfmtFormatter(timestamp=True, target=True).format(record)
+    assert line == 'level=info ts=1700000000123 target=rivetkit.test actor=room msg="hi"'
 
 
 def test_ctx_log_adds_the_actor_name_key_and_id_to_each_record(caplog):
@@ -111,8 +136,9 @@ def test_ctx_log_joins_a_key_of_several_parts_with_slashes(caplog):
 
 
 @pytest.fixture(autouse=True)
-def no_rivet_log_level(monkeypatch):
-    monkeypatch.delenv("RIVET_LOG_LEVEL", raising=False)
+def no_log_variables(monkeypatch):
+    for name in ("RIVET_LOG_LEVEL", "LOG_LEVEL", "RIVET_LOG_TIMESTAMP", "RIVET_LOG_TARGET"):
+        monkeypatch.delenv(name, raising=False)
 
 
 @contextlib.contextmanager
@@ -140,7 +166,7 @@ def test_configure_writes_logfmt_lines_to_stderr_at_warn_once(capsys):
         log.info("hidden")
         log.warning("shown", extra={"actor": "room", "n": 1})
     assert handlers == 1
-    assert capsys.readouterr().err == 'level=WARNING actor=room msg="shown" n=1\n'
+    assert capsys.readouterr().err == 'level=warn actor=room msg="shown" n=1\n'
 
 
 def test_configure_does_nothing_when_the_root_logger_has_a_handler():
@@ -186,8 +212,73 @@ def test_configure_logs_at_warn_and_names_an_unknown_level(monkeypatch, capsys):
         configure()
         assert logger.level == logging.WARNING
     assert capsys.readouterr().err == (
-        "level=WARNING msg=\"RIVET_LOG_LEVEL 'verbose' is not a log level; logging at warn\"\n"
+        "level=warn msg=\"RIVET_LOG_LEVEL 'verbose' is not a log level; logging at warn\"\n"
     )
+
+
+@pytest.mark.parametrize(
+    "variables, level",
+    [
+        ({"LOG_LEVEL": "error"}, logging.ERROR),
+        ({"RIVET_LOG_LEVEL": "info", "LOG_LEVEL": "error"}, logging.INFO),
+        ({"RIVET_LOG_LEVEL": "", "LOG_LEVEL": "error"}, logging.ERROR),
+    ],
+)
+def test_configure_falls_back_from_rivet_log_level_to_log_level(monkeypatch, variables, level):
+    for name, value in variables.items():
+        monkeypatch.setenv(name, value)
+    with unconfigured() as logger:
+        configure()
+        assert logger.level == level
+
+
+def test_a_level_in_code_wins_over_the_variables(monkeypatch):
+    monkeypatch.setenv("RIVET_LOG_LEVEL", "error")
+    monkeypatch.setenv("LOG_LEVEL", "error")
+    with unconfigured() as logger:
+        configure("debug")
+        assert logger.level == logging.DEBUG
+
+
+def test_configure_names_an_unknown_log_level(monkeypatch, capsys):
+    monkeypatch.setenv("LOG_LEVEL", "verbose")
+    with unconfigured():
+        configure()
+    assert "LOG_LEVEL 'verbose' is not a log level" in capsys.readouterr().err
+
+
+def test_configure_adds_ts_and_target_when_the_variables_are_1(monkeypatch, capsys):
+    monkeypatch.setenv("RIVET_LOG_TIMESTAMP", "1")
+    monkeypatch.setenv("RIVET_LOG_TARGET", "1")
+    with unconfigured():
+        configure()
+        logging.getLogger("rivetkit.actor").warning("shown")
+    level, ts, target, msg = capsys.readouterr().err.split()
+    assert (level, target, msg) == ("level=warn", "target=rivetkit.actor", 'msg="shown"')
+    assert ts.startswith("ts=") and int(ts.removeprefix("ts=")) > 1_700_000_000_000
+
+
+def test_registry_refuses_a_log_level_that_is_no_rivet_word():
+    with pytest.raises(ValueError, match="log_level must be one of trace, debug"):
+        Registry(log_level="warning")
+
+
+def test_start_logs_at_the_registrys_level_and_gives_it_to_the_rust_half(monkeypatch):
+    levels = []
+
+    class NativeRegistry(FakeNativeRegistry):
+        async def serve(self, config, on_active_actor_count):
+            levels.append((self.log_level, logging.getLogger("rivetkit").level))
+
+    async def shutdown_telemetry():
+        pass
+
+    native = types.SimpleNamespace(Registry=NativeRegistry, shutdown_telemetry=shutdown_telemetry)
+    monkeypatch.setattr("rivetkit.registry._native", native)
+    monkeypatch.setenv("RIVET_LOG_LEVEL", "error")
+    with unconfigured():
+        Registry(log_level="info").start()
+    assert levels == [("info", logging.INFO)]
 
 
 @pytest.mark.parametrize("fails", [False, True])

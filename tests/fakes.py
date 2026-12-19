@@ -804,7 +804,8 @@ class FakeNativeRegistry:
     drain = 0.0
     budget: float | None = None
 
-    def __init__(self) -> None:
+    def __init__(self, log_level: str | None = None) -> None:
+        self.log_level = log_level
         self.stopped = asyncio.Event()
         self.loop: asyncio.AbstractEventLoop | None = None
         self.events: list[str] = []

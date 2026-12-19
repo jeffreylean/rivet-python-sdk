@@ -6,7 +6,7 @@ from ._protocol import ActorStart
 from ._serve_config import ServeConfig
 
 class Registry:
-    def __init__(self) -> None: ...
+    def __init__(self, log_level: str | None = None) -> None: ...
     def register(
         self,
         name: str,

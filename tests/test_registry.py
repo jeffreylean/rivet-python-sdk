@@ -183,7 +183,7 @@ class Fine(Actor):
 def test_register_hands_core_the_options_and_the_sorted_action_names(monkeypatch):
     registered = {}
 
-    class NativeRegistry:
+    class NativeRegistry(FakeNativeRegistry):
         def register(self, name, entry, **options):
             registered[name] = options
 
@@ -272,7 +272,7 @@ def test_timedelta_options_keep_their_value_and_reach_core_in_milliseconds(monke
 def test_the_registry_message_sizes_go_to_every_actor(monkeypatch):
     sizes = []
 
-    class NativeRegistry:
+    class NativeRegistry(FakeNativeRegistry):
         def register(self, name, entry, **options):
             sizes.append(
                 (name, options["max_incoming_message_size"], options["max_outgoing_message_size"])
@@ -343,7 +343,7 @@ def test_health_of_a_registry_told_to_shut_down_is_shutting_down():
     ],
 )
 def test_health_is_200_only_while_ok(monkeypatch, word, status):
-    class NativeRegistry:
+    class NativeRegistry(FakeNativeRegistry):
         def health(self):
             return word
 
