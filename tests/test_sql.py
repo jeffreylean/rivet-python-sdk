@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 
 import pytest
 from fakes import FakeDatabase
@@ -270,7 +271,16 @@ def test_opening_a_transaction_inside_one_raises_at_once():
     assert db.rows("SELECT name FROM t") == [("kept",)]
 
 
-@pytest.mark.parametrize("timeout", [0, -1.0])
+def test_a_transaction_timeout_can_be_a_timedelta():
+    async def scenario(sql, db):
+        async with sql.transaction(timeout=timedelta(minutes=2)):
+            pass
+        return db
+
+    assert with_table(scenario).log[0] == ("begin", None, 120_000)
+
+
+@pytest.mark.parametrize("timeout", [0, -1.0, timedelta(0), timedelta(seconds=-1)])
 def test_a_transaction_timeout_must_be_positive(timeout):
     async def scenario(sql, db):
         async with sql.transaction(timeout=timeout):

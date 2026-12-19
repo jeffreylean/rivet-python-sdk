@@ -8,6 +8,7 @@ import inspect
 import math
 from collections.abc import Awaitable, Mapping
 from dataclasses import dataclass
+from datetime import timedelta
 from types import MappingProxyType
 from typing import Any, Callable, TypeVar, overload
 
@@ -137,13 +138,16 @@ def _option(default: Any, check: Callable[[dataclasses.Field[Any], Any], None]) 
 
 
 def _duration(option: dataclasses.Field[Any], value: Any) -> None:
-    """A number of seconds: finite, greater than zero and at most core's u32 of milliseconds.
-    None only where it is the default, which keeps Rivet's."""
+    """A number of seconds or a `timedelta`: finite, greater than zero and at most core's u32
+    of milliseconds. None only where it is the default, which keeps Rivet's."""
     if value is None and option.default is None:
         return
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError(f"{option.name} must be a number of seconds, not {type(value).__name__}")
-    if not (math.isfinite(value) and value > 0 and _protocol.milliseconds(value) <= _MAX_U32):
+    if isinstance(value, bool) or not isinstance(value, (int, float, timedelta)):
+        raise TypeError(
+            f"{option.name} must be a number of seconds or a timedelta, not {type(value).__name__}"
+        )
+    secs = _protocol.seconds(value)
+    if not (math.isfinite(secs) and secs > 0 and _protocol.milliseconds(secs) <= _MAX_U32):
         raise ValueError(
             f"{option.name} must be finite, greater than zero and at most "
             f"{_MAX_U32} ms, got {value!r}"
@@ -175,21 +179,21 @@ def _text(option: dataclasses.Field[Any], value: Any) -> None:
 
 @dataclass(frozen=True, kw_only=True)
 class ActorOptions:
-    """Per-actor options. Each duration is in seconds and must be a finite number greater than
-    zero."""
+    """Per-actor options. Each duration is a number of seconds or a `timedelta`, greater than
+    zero. A field keeps the value as given."""
 
-    sleep_timeout: float | None = _option(None, _duration)
+    sleep_timeout: float | timedelta | None = _option(None, _duration)
     """Idle time before the actor starts to sleep. None keeps Rivet's default, 30 s."""
-    sleep_grace_period: float | None = _option(None, _duration)
+    sleep_grace_period: float | timedelta | None = _option(None, _duration)
     """The whole shutdown window for sleep and destroy, cleanup hooks included. None keeps
     Rivet's default, 15 s."""
-    on_migrate_timeout: float = _option(30.0, _duration)
+    on_migrate_timeout: float | timedelta = _option(30.0, _duration)
     """Time limit for `on_migrate`."""
-    action_timeout: float = _option(60.0, _duration)
+    action_timeout: float | timedelta = _option(60.0, _duration)
     """Time limit for one action, and on its own for `on_before_action_response`."""
-    on_before_connect_timeout: float = _option(5.0, _duration)
+    on_before_connect_timeout: float | timedelta = _option(5.0, _duration)
     """Time limit for `on_before_connect` and `on_subscribe`."""
-    on_connect_timeout: float = _option(5.0, _duration)
+    on_connect_timeout: float | timedelta = _option(5.0, _duration)
     """Time limit for `on_connect` and `on_disconnect`. An `on_disconnect` for a connection
     closed by sleep or destroy has no limit and runs until the actor stops. Rivet also gives a
     WebSocket this long to connect, both hooks included."""

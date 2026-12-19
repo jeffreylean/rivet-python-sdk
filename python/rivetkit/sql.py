@@ -7,6 +7,7 @@ import re
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, Union, overload
 
 from . import _protocol
@@ -107,15 +108,16 @@ class Sql:
 
     @contextlib.asynccontextmanager
     async def transaction(
-        self, *, name: str | None = None, timeout: float | None = None
+        self, *, name: str | None = None, timeout: float | timedelta | None = None
     ) -> AsyncIterator[None]:
         """Runs the block in one transaction: it commits on exit and rolls back on an exception.
 
-        `timeout` is in seconds; core's default is 60. Transactions do not nest.
+        `timeout` is a number of seconds or a `timedelta`; core's default is 60 seconds.
+        Transactions do not nest.
         """
         if _active.get() is not None:
             raise RuntimeError("a transaction is already open in this context")
-        if timeout is not None and not timeout > 0:
+        if timeout is not None and not _protocol.seconds(timeout) > 0:
             raise ValueError("transaction timeout must be greater than zero")
         tx = await self._native.begin(name, _protocol.milliseconds(timeout))
         token = _active.set((self, tx))

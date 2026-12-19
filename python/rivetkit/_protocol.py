@@ -7,6 +7,7 @@ it with fakes and no engine.
 from __future__ import annotations
 
 import math
+from datetime import timedelta
 from typing import Any, Awaitable, Callable, Literal, Protocol, Union, overload
 
 
@@ -274,26 +275,31 @@ class ActorContext(Protocol):
         ...
 
 
-@overload
-def milliseconds(seconds: float) -> int: ...
-@overload
-def milliseconds(seconds: None) -> None: ...
-@overload
-def milliseconds(seconds: float | None) -> int | None: ...
-def milliseconds(seconds: float | None) -> int | None:
-    """A duration, or a Unix time, in whole milliseconds, as the native half takes it; None
-    stays None, which keeps core's default. Rounds up, so a duration greater than zero stays
-    greater than zero."""
-    return None if seconds is None else math.ceil(seconds * 1000)
+def seconds(value: float | timedelta) -> float:
+    """A duration the user gave, as a number of seconds or a `timedelta`, in seconds."""
+    return value.total_seconds() if isinstance(value, timedelta) else value
 
 
 @overload
-def seconds(milliseconds: int) -> float: ...
+def milliseconds(value: float | timedelta) -> int: ...
 @overload
-def seconds(milliseconds: None) -> None: ...
+def milliseconds(value: None) -> None: ...
 @overload
-def seconds(milliseconds: int | None) -> float | None: ...
-def seconds(milliseconds: int | None) -> float | None:
+def milliseconds(value: float | timedelta | None) -> int | None: ...
+def milliseconds(value: float | timedelta | None) -> int | None:
+    """A duration, or a Unix time in seconds, in whole milliseconds, as the native half takes
+    it; None stays None, which keeps core's default. Rounds up, so a duration greater than zero
+    stays greater than zero."""
+    return None if value is None else math.ceil(seconds(value) * 1000)
+
+
+@overload
+def from_milliseconds(milliseconds: int) -> float: ...
+@overload
+def from_milliseconds(milliseconds: None) -> None: ...
+@overload
+def from_milliseconds(milliseconds: int | None) -> float | None: ...
+def from_milliseconds(milliseconds: int | None) -> float | None:
     """The inverse of `milliseconds`, for a duration or a Unix time the native half returns."""
     return None if milliseconds is None else milliseconds / 1000
 

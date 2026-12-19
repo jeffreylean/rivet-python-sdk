@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from datetime import datetime, timedelta, timezone
 
 import cbor2
 import pytest
@@ -54,6 +55,35 @@ def test_at_schedules_the_action_at_a_unix_time_in_seconds():
     assert (info.action, info.args, info.run_at) == ("remind", [], 1_800_000_000.25)
 
 
+def test_after_takes_a_timedelta():
+    async def body(ctx, native):
+        id = await ctx.schedule.after(timedelta(minutes=2, milliseconds=5), "remind")
+        return native.schedule.events[id].run_at
+
+    assert on_context(body) == 1_700_000_120_005
+
+
+def test_at_takes_a_datetime_with_a_timezone():
+    async def body(ctx, native):
+        plus_two = timezone(timedelta(hours=2))
+        id = await ctx.schedule.at(datetime(2027, 1, 15, 10, 0, 0, 250_000, plus_two), "remind")
+        return await ctx.schedule.get(id), native.schedule.events[id]
+
+    info, stored = on_context(body)
+    instant = datetime(2027, 1, 15, 8, 0, 0, 250_000, timezone.utc).timestamp()
+    assert stored.run_at == round(instant * 1000)
+    assert info.run_at == instant
+
+
+def test_at_rejects_a_datetime_without_a_timezone_and_schedules_nothing():
+    async def body(ctx, native):
+        with pytest.raises(ValueError, match="timezone"):
+            await ctx.schedule.at(datetime(2027, 1, 15, 10, 0), "remind")
+        return await ctx.schedule.list()
+
+    assert on_context(body) == []
+
+
 def test_list_gives_every_pending_schedule_and_cancel_removes_one():
     async def body(ctx, native):
         first = await ctx.schedule.after(10, "remind", "a")
@@ -75,6 +105,7 @@ def test_list_gives_every_pending_schedule_and_cancel_removes_one():
         ("after", -1),
         ("after", math.nan),
         ("after", math.inf),
+        ("after", timedelta(seconds=-1)),
         ("at", math.nan),
         ("at", math.inf),
         ("at", -math.inf),
@@ -118,6 +149,14 @@ def test_every_sets_a_job_with_its_interval_in_seconds():
         interval=7.5,
         max_history=100,
     )
+
+
+def test_every_takes_a_timedelta():
+    async def body(ctx, native):
+        await ctx.cron.every("tick", timedelta(minutes=1, seconds=30), "tick")
+        return (await ctx.cron.get("tick")).interval, native.cron.jobs["tick"].interval_ms
+
+    assert on_context(body) == (90.0, 90_000)
 
 
 def test_set_passes_the_expression_timezone_and_history_limit():
@@ -181,7 +220,7 @@ def test_list_gives_every_job_and_delete_removes_one():
     assert [job.name for job in left] == ["daily"]
 
 
-@pytest.mark.parametrize("interval", [0, -5, math.nan, math.inf])
+@pytest.mark.parametrize("interval", [0, -5, math.nan, math.inf, timedelta(0), timedelta(days=-1)])
 def test_an_interval_that_is_not_positive_and_finite_raises_value_error_and_sets_nothing(
     interval,
 ):

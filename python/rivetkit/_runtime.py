@@ -9,6 +9,7 @@ import json
 import logging
 from collections.abc import AsyncIterable, Awaitable, Callable, Coroutine
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Any, TypeVar, Union
 
 from . import _codec, _protocol
@@ -380,7 +381,9 @@ class _Server:
             self.sockets.pop(conn.id, None)
             socket._release()
 
-    async def _guard(self, event: _Guarded, hook: str, limit: float, *args: Any) -> None:
+    async def _guard(
+        self, event: _Guarded, hook: str, limit: float | timedelta, *args: Any
+    ) -> None:
         """Runs `hook` with `args` within `limit`: the event is done when the hook returns, and
         fails with what it raises."""
         if _overrides(self.definition, hook):
@@ -493,21 +496,20 @@ async def _call(fn: Callable[..., Any], *args: Any) -> Any:
     return result
 
 
-async def _within(seconds: float, work: Awaitable[_T], timed_out: RivetError) -> _T:
-    """Awaits `work` for at most `seconds`. Past that, cancels it and raises `timed_out`."""
+async def _within(limit: float | timedelta, work: Awaitable[_T], timed_out: RivetError) -> _T:
+    """Awaits `work` for at most `limit`. Past that, cancels it and raises `timed_out`."""
     task = asyncio.ensure_future(work)
     try:
-        return await asyncio.wait_for(task, seconds)
+        return await asyncio.wait_for(task, _protocol.seconds(limit))
     except asyncio.TimeoutError:
         if task.cancelled():
             raise timed_out
         raise  # `work` raised the TimeoutError itself
 
 
-async def _limited(hook: str, limit: float, fn: Callable[..., Any], *args: Any) -> Any:
-    """Runs `hook`, the user's `fn`, with `args` for at most `limit` seconds, as the Node
-    binding's `with_timeout` runs a callback: past it, cancels it and raises
-    `callback_timed_out`."""
+async def _limited(hook: str, limit: float | timedelta, fn: Callable[..., Any], *args: Any) -> Any:
+    """Runs `hook`, the user's `fn`, with `args` for at most `limit`, as the Node binding's
+    `with_timeout` runs a callback: past it, cancels it and raises `callback_timed_out`."""
     return await _within(limit, _call(fn, *args), _callback_timed_out(hook, limit))
 
 
@@ -516,9 +518,9 @@ def _is_stopping(exc: Exception) -> bool:
     return isinstance(exc, RivetError) and (exc.group, exc.code) == ("actor", "stopping")
 
 
-def _callback_timed_out(hook: str, seconds: float) -> RivetError:
+def _callback_timed_out(hook: str, limit: float | timedelta) -> RivetError:
     """The Node adapter's error for a lifecycle hook that overran its limit."""
-    ms = _protocol.milliseconds(seconds)
+    ms = _protocol.milliseconds(limit)
     return RivetError(
         "actor",
         "callback_timed_out",

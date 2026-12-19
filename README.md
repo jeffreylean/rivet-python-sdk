@@ -619,13 +619,13 @@ class Reminders(Actor):
 
 | Method | Description |
 | --- | --- |
-| `await schedule.after(delay, action, *args)` | Runs `action` with `args` once, `delay` seconds from now. Returns the schedule ID. |
-| `await schedule.at(when, action, *args)` | Runs `action` with `args` once at `when`, a Unix time in seconds. Returns the schedule ID. |
+| `await schedule.after(delay, action, *args)` | Runs `action` with `args` once, `delay` from now. Returns the schedule ID. |
+| `await schedule.at(when, action, *args)` | Runs `action` with `args` once at `when`, a Unix time in seconds or a `datetime` with a timezone. Returns the schedule ID. |
 | `await schedule.get(id)` | The pending schedule as a `ScheduledEventInfo`, or `None` once it ran or was cancelled. |
 | `await schedule.list()` | Every pending schedule. |
 | `await schedule.cancel(id)` | Cancels the schedule. Returns `False` when no pending schedule has the ID. |
 
-Durations are in seconds and points in time are Unix seconds, as `time.time()` returns them. Rivet's TypeScript documentation uses milliseconds for both. A delay that is negative or not finite raises `ValueError`, and so does a time that is not finite. The arguments must be values an action can return. Rivet does not check that the action exists when you schedule it.
+In the actor API, a duration is a number of seconds or a `datetime.timedelta`. A point in time you pass is a Unix time in seconds, as `time.time()` returns it, or a `datetime` with a timezone, and one the SDK returns is Unix seconds. Rivet's TypeScript documentation uses milliseconds for both. A delay that is negative or not finite raises `ValueError`, and so does a time that is not finite or a `datetime` without a timezone, whose instant is ambiguous. The arguments must be values an action can return. Rivet does not check that the action exists when you schedule it.
 
 A `ScheduledEventInfo` has the `id`, the `action`, the decoded `args` and `run_at`, the time the schedule is due.
 
@@ -657,7 +657,7 @@ class Reports(Actor):
 | Method | Description |
 | --- | --- |
 | `await cron.set(name, expression, action, *, args=(), timezone=None, max_history=None)` | Runs `action` with `args` on a five-field cron expression in `timezone`. The default timezone is UTC. |
-| `await cron.every(name, interval, action, *, args=(), max_history=None)` | Runs `action` with `args` every `interval` seconds. The minimum interval is 5 seconds. |
+| `await cron.every(name, interval, action, *, args=(), max_history=None)` | Runs `action` with `args` every `interval`. The minimum interval is 5 seconds. |
 | `await cron.get(name)` | The job as a `CronJobInfo`, or `None`. |
 | `await cron.list()` | Every job. |
 | `await cron.delete(name)` | Deletes the job and its history. Returns `False` when there is no such job. |
@@ -718,7 +718,7 @@ class Ticker(Actor):
 
 ### Options
 
-Pass `ActorOptions` when you register an actor. Every duration is in seconds and must be a finite number greater than zero.
+Pass `ActorOptions` when you register an actor. Every duration must be finite and greater than zero. An option keeps the value you gave, `float` or `timedelta`, and the defaults below are in seconds.
 
 ```python
 from rivetkit import ActorOptions

@@ -1,7 +1,8 @@
 """Schedules and cron jobs: an action of the actor that runs later, once or again and again.
 Rivet keeps them in the actor's SQLite database and wakes the actor when one is due.
 
-Every duration is in seconds and every point in time is Unix seconds, as `time.time()` gives.
+Every duration is a number of seconds or a `timedelta`. A point in time you give is Unix seconds,
+as `time.time()` gives, or a `datetime` with a timezone; one this module returns is Unix seconds.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ import json
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from . import _codec, _protocol
@@ -75,17 +77,22 @@ class Schedule:
     def __init__(self, native: _protocol.Schedule) -> None:
         self._native = native
 
-    async def after(self, delay: float, action: str, *args: Any) -> str:
-        """Runs `action` with `args` once, `delay` seconds from now. Returns the schedule ID."""
-        if not (math.isfinite(delay) and delay >= 0):
+    async def after(self, delay: float | timedelta, action: str, *args: Any) -> str:
+        """Runs `action` with `args` once, `delay` from now. Returns the schedule ID."""
+        secs = _protocol.seconds(delay)
+        if not (math.isfinite(secs) and secs >= 0):
             raise ValueError(f"delay must be a finite number of seconds, zero or more: {delay}")
         return await self._native.after(
-            _protocol.milliseconds(delay), action, _codec.encode_args(args)
+            _protocol.milliseconds(secs), action, _codec.encode_args(args)
         )
 
-    async def at(self, when: float, action: str, *args: Any) -> str:
-        """Runs `action` with `args` once at `when`, in Unix seconds. A time in the past runs at
-        once. Returns the schedule ID."""
+    async def at(self, when: float | datetime, action: str, *args: Any) -> str:
+        """Runs `action` with `args` once at `when`, in Unix seconds or as a `datetime` with a
+        timezone. A time in the past runs at once. Returns the schedule ID."""
+        if isinstance(when, datetime):
+            if when.utcoffset() is None:
+                raise ValueError(f"when must be a datetime with a timezone: {when!r}")
+            when = when.timestamp()
         if not math.isfinite(when):
             raise ValueError(f"when must be a finite Unix time in seconds: {when}")
         return await self._native.at(_protocol.milliseconds(when), action, _codec.encode_args(args))
@@ -132,20 +139,21 @@ class Cron:
     async def every(
         self,
         name: str,
-        interval: float,
+        interval: float | timedelta,
         action: str,
         *,
         args: Sequence[Any] = (),
         max_history: int | None = None,
     ) -> None:
-        """Runs `action` with `args` every `interval` seconds, at least 5. Each run is due one
+        """Runs `action` with `args` every `interval`, at least 5 seconds. Each run is due one
         interval after the previous one was due."""
-        if not (math.isfinite(interval) and interval > 0):
+        secs = _protocol.seconds(interval)
+        if not (math.isfinite(secs) and secs > 0):
             raise ValueError(
                 f"interval must be a finite number of seconds greater than zero: {interval}"
             )
         await self._native.every(
-            name, _protocol.milliseconds(interval), action, _codec.encode_args(args), max_history
+            name, _protocol.milliseconds(secs), action, _codec.encode_args(args), max_history
         )
 
     async def get(self, name: str) -> CronJobInfo | None:
@@ -170,8 +178,8 @@ def fire_info(native: _protocol.ScheduledFireInfo) -> ScheduledFireInfo:
         kind=native.kind,
         id=native.id,
         name=native.name,
-        scheduled_at=_protocol.seconds(native.scheduled_at),
-        fired_at=_protocol.seconds(native.fired_at),
+        scheduled_at=_protocol.from_milliseconds(native.scheduled_at),
+        fired_at=_protocol.from_milliseconds(native.fired_at),
     )
 
 
@@ -180,7 +188,7 @@ def _event_info(native: _protocol.ScheduledEventInfo) -> ScheduledEventInfo:
         id=native.id,
         action=native.action,
         args=_codec.decode_args(native.args),
-        run_at=_protocol.seconds(native.run_at),
+        run_at=_protocol.from_milliseconds(native.run_at),
     )
 
 
@@ -190,11 +198,11 @@ def _job_info(native: _protocol.CronJobInfo) -> CronJobInfo:
         kind=native.kind,
         action=native.action,
         args=_codec.decode_args(native.args),
-        next_run_at=_protocol.seconds(native.next_run_at),
-        last_run_at=_protocol.seconds(native.last_run_at),
+        next_run_at=_protocol.from_milliseconds(native.next_run_at),
+        last_run_at=_protocol.from_milliseconds(native.last_run_at),
         expression=native.expression,
         timezone=native.timezone,
-        interval=_protocol.seconds(native.interval_ms),
+        interval=_protocol.from_milliseconds(native.interval_ms),
         max_history=native.max_history,
     )
 
@@ -208,9 +216,9 @@ def _cron_fire(native: _protocol.CronFire) -> CronFire:
         )
     return CronFire(
         action=native.action,
-        scheduled_at=_protocol.seconds(native.scheduled_at),
-        fired_at=_protocol.seconds(native.fired_at),
-        finished_at=_protocol.seconds(native.finished_at),
+        scheduled_at=_protocol.from_milliseconds(native.scheduled_at),
+        fired_at=_protocol.from_milliseconds(native.fired_at),
+        finished_at=_protocol.from_milliseconds(native.finished_at),
         result=native.result,
         error=error,
     )

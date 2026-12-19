@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.metadata
 import types
+from datetime import timedelta
 
 import pytest
 
@@ -111,6 +112,9 @@ LIMITS = ["on_migrate_timeout", "action_timeout", "on_before_connect_timeout", "
         (float("nan"), ValueError),
         # Core takes each option as a u32 count of milliseconds.
         (4_294_967.296, ValueError),
+        (timedelta(0), ValueError),
+        (timedelta(seconds=-1), ValueError),
+        (timedelta(milliseconds=4_294_967_296), ValueError),
         ("5", TypeError),
         (True, TypeError),
     ],
@@ -228,6 +232,34 @@ def test_register_hands_core_the_options_and_the_sorted_action_names(monkeypatch
             "icon": "gauge",
             "actions": ["add", "getCount", "ping"],
         },
+    }
+
+
+def test_timedelta_options_keep_their_value_and_reach_core_in_milliseconds(monkeypatch):
+    registered = {}
+
+    class NativeRegistry:
+        def register(self, name, entry, **options):
+            registered.update(options)
+
+    monkeypatch.setattr("rivetkit.registry._native", types.SimpleNamespace(Registry=NativeRegistry))
+    options = ActorOptions(
+        sleep_timeout=timedelta(minutes=5),
+        sleep_grace_period=timedelta(seconds=20),
+        on_migrate_timeout=timedelta(milliseconds=1),
+        action_timeout=timedelta(minutes=2),
+        on_before_connect_timeout=timedelta(seconds=3),
+        on_connect_timeout=timedelta(milliseconds=4_294_967_295),
+    )
+    assert options.action_timeout == timedelta(minutes=2)
+    Registry().register("tuned", Fine, options=options)
+    assert {key: value for key, value in registered.items() if key.endswith("_ms")} == {
+        "sleep_timeout_ms": 300_000,
+        "sleep_grace_period_ms": 20_000,
+        "on_migrate_timeout_ms": 1,
+        "action_timeout_ms": 120_000,
+        "on_before_connect_timeout_ms": 3_000,
+        "on_connect_timeout_ms": 4_294_967_295,
     }
 
 

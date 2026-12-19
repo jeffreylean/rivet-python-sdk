@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import timedelta
 
 import cbor2
 import pytest
@@ -601,6 +602,22 @@ def test_on_migrate_past_on_migrate_timeout_fails_the_start_with_callback_timed_
     assert (exc.group, exc.code) == ("actor", "callback_timed_out")
     assert exc.message == "callback `on_migrate` timed out after 10 ms"
     assert exc.metadata == {"callback_name": "on_migrate", "duration_ms": 10}
+
+
+def test_a_timedelta_limit_times_out_a_hook_as_the_same_number_of_seconds_does():
+    class Hangs(Actor):
+        async def on_migrate(self, is_new):
+            await asyncio.Event().wait()
+
+    async def main():
+        start = FakeStart()
+        with pytest.raises(RivetError):
+            options = ActorOptions(on_migrate_timeout=timedelta(milliseconds=10))
+            await asyncio.wait_for(run_actor(define_actor("hangs", Hangs, options), start), 5)
+        return start
+
+    exc = asyncio.run(main()).startup.outcome[1]
+    assert exc.message == "callback `on_migrate` timed out after 10 ms"
 
 
 def test_on_migrate_that_raises_timeout_error_itself_keeps_its_own_error():

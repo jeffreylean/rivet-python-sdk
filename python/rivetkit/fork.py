@@ -35,9 +35,11 @@ class Fork(ForkLink):
 
 def fork_link(native: _protocol.ForkLink) -> ForkLink:
     actor_id, key, forked_at = native
-    return ForkLink(actor_id, key, _protocol.seconds(forked_at))
+    return ForkLink(actor_id, key, _protocol.from_milliseconds(forked_at))
 
 
 def fork_start(native: _protocol.ForkStart) -> Fork:
     (actor_id, key, forked_at), input = native
-    return Fork(actor_id, key, _protocol.seconds(forked_at), _codec.decode_optional(input))
+    return Fork(
+        actor_id, key, _protocol.from_milliseconds(forked_at), _codec.decode_optional(input)
+    )
