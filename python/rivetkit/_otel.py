@@ -17,14 +17,16 @@ _RAY_ID = re.compile(r"[A-Za-z0-9_-]{1,30}")
 
 
 def active_span() -> SpanContext | None:
-    """The span active in the current context, when it is valid."""
+    """The span active in the current context, when it is valid. Of its trace flags it keeps the
+    sampled flag alone: core 3.1.4 drops a `traceparent` whose flags exceed `02`, such as the
+    `03` of a sampled span whose trace ID the OpenTelemetry SDK marks random."""
     span = trace.get_current_span().get_span_context()
     if not span.is_valid:
         return None
     return (
         trace.format_trace_id(span.trace_id),
         trace.format_span_id(span.span_id),
-        int(span.trace_flags),
+        span.trace_flags & trace.TraceFlags.SAMPLED,
         span.trace_state.to_header() or None,
     )
 

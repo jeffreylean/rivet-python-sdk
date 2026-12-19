@@ -329,14 +329,14 @@ UPSTREAM = {
 """The trace context of a request the program received."""
 
 
-def outside_an_actor(send, ray_id="ray-9"):
+def outside_an_actor(send, ray_id="ray-9", upstream=UPSTREAM):
     """Runs `send(handle)` on a client of no actor, in a span the program started for a
-    request that came with `UPSTREAM` and `ray_id` in its baggage. Returns the request the
-    gateway saw and the span."""
+    request that came with the trace context `upstream` and `ray_id` in its baggage. Returns
+    the request the gateway saw and the span."""
 
     async def main(endpoint):
-        upstream = TraceContextTextMapPropagator().extract(UPSTREAM)
-        token = context.attach(baggage.set_baggage("rivet.ray.id", ray_id, upstream))
+        upstream_context = TraceContextTextMapPropagator().extract(upstream)
+        token = context.attach(baggage.set_baggage("rivet.ray.id", ray_id, upstream_context))
         try:
             async with Client(endpoint, disable_metadata_lookup=True) as client:
                 with tracer.start_as_current_span("handle request") as span:
@@ -362,6 +362,12 @@ def test_a_call_outside_an_actor_sends_the_ray_id_in_baggage_and_the_active_span
         "tracestate": "vendor=1",
     }
     assert f"{span.trace_id:032x}" == UPSTREAM["traceparent"].split("-")[1]
+
+
+def test_a_call_from_a_root_span_sends_its_sampled_flag_alone():
+    request, span = outside_an_actor(lambda handle: handle.action("echo"), upstream={})
+    assert span.trace_flags == 0x03
+    assert request.headers["traceparent"] == f"00-{span.trace_id:032x}-{span.span_id:016x}-01"
 
 
 @pytest.mark.parametrize(
