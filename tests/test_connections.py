@@ -443,7 +443,8 @@ def test_broadcast_sends_the_positional_args_as_one_list():
 def test_an_event_arg_outside_the_value_model_fails_the_action_and_sends_nothing():
     async def main():
         start = FakeStart()
-        event = FakeActionEvent("say", raw_args=b"\x81\xf9\x7e\x00")  # [NaN]
+        # [tag 27], as cbor-x writes a RegExp, which Python has no type for.
+        event = FakeActionEvent("say", raw_args=b"\x81\xd8\x1b\x80")
         await serve(Chat, event, start=start)
         return event.outcome, start.ctx.broadcasts
 

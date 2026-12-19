@@ -55,7 +55,7 @@ class Counter(Actor):
 
     @action
     def unencodable(self):
-        return {1, 2}
+        return object()
 
 
 def call(cls, name, *args):

@@ -6,7 +6,6 @@ and `registry/actor_connect.rs` for the messages of a connection.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -116,9 +115,7 @@ def error_from(value: Any) -> RivetError:
 
 
 def _action_id(value: Any) -> int:
-    """An action ID: a number, or the `["$BigInt", "7"]` core writes in JSON."""
-    if isinstance(value, list) and len(value) == 2 and value[0] == "$BigInt":
-        value = int(value[1]) if isinstance(value[1], str) and value[1].isdigit() else None
+    """An action ID. Core writes it in JSON as `["$BigInt", "7"]`, which decodes to an int."""
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         raise ValueError(f"not an action ID: {value!r}")
     return value
@@ -130,11 +127,6 @@ def _fields(value: Any, *names: str) -> list[Any]:
     return [value[name] for name in names]
 
 
-def _json_dumps(value: Any) -> bytes:
-    _codec.check(value)
-    return json.dumps(value, separators=(",", ":")).encode()
-
-
 CBOR = Encoding("cbor", "application/octet-stream", _codec.encode, _codec.decode, text=False)
-JSON = Encoding("json", "application/json", _json_dumps, json.loads, text=True)
+JSON = Encoding("json", "application/json", _codec.encode_json, _codec.decode_json, text=True)
 ENCODINGS = {encoding.name: encoding for encoding in (CBOR, JSON)}

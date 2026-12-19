@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime
 
 import pytest
 from fake_engine import FakeEngine
@@ -409,9 +410,9 @@ def test_values_outside_the_value_model_raise_type_error(engine):
     with pytest.raises(TypeError):
         client.get("counter", "k", params={"when": object()})
     with pytest.raises(TypeError):
-        client.get_or_create("counter", "k", create_with_input=float("nan"))
+        client.get_or_create("counter", "k", create_with_input=[datetime.now()])
     with pytest.raises(TypeError):
-        asyncio.run(client.get("counter", "k").echo({1, 2}))
+        asyncio.run(client.get("counter", "k").echo({"at": object()}))
     with pytest.raises(TypeError):
         client.get("counter", ["room", 42])
     assert engine.requests == []

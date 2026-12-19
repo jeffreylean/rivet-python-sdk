@@ -376,7 +376,24 @@ registry.register("room", Room)
 registry.start()
 ```
 
-The runtime passes the arguments of a call to the method as positional arguments. An action returns `None`, a `bool`, an `int` that fits in 64 bits, a finite `float`, a `str`, a `list` or `tuple` of these, or a `dict` with `str` keys.
+The runtime passes the arguments of a call to the method as positional arguments. Arguments, outputs, events, connection params and create input use the TypeScript SDK's values, with these Python types:
+
+| TypeScript | Python |
+| --- | --- |
+| `null`, `undefined` | `None` |
+| `boolean` | `bool` |
+| `number`, `bigint` | `int`, `float` |
+| `string` | `str` |
+| `Uint8Array`, `ArrayBuffer` | `bytes`. `bytearray` and `memoryview` send as `bytes`. |
+| `Array` | `list`. A `tuple` sends as a list. |
+| `Set` | `set`. A `frozenset` sends as a set. Inside a set item or a `Map` key, lists arrive as tuples and sets as frozensets. |
+| plain object | `dict` with `str` keys |
+| `Map` | `dict` with a key that is not a `str` |
+| `Date` | `datetime` with a timezone. It arrives in UTC. |
+
+An `int` up to 2**53 - 1 either way reaches TypeScript as a `number`, and a larger one as a `bigint`, so no digits are lost. A whole number that TypeScript sends beyond 32 bits arrives as an `int`, though cbor-x writes it as a float. A value of another type raises `TypeError`, and the message names where the value sits, such as `a.b[1]`.
+
+The JSON encoding carries less, as it does in TypeScript. A `datetime` travels as ISO text and arrives as a `str`. NaN and the infinities become `None`. A `dict` with keys that are not `str` raises `TypeError`, and a `Map` that an actor returns reaches a JSON client as `{}`.
 
 One instance of the class lives for each start of an actor. Fields you set in `__init__` are lost when the actor sleeps.
 
@@ -977,7 +994,6 @@ Rivet's `docs/general/content/tracing.mdx` describes them. Each action, each pla
 - WebSockets that stay open while the actor sleeps, with Rivet engine 3.1.4. The option exists, but the engine closes every WebSocket when its actor sleeps. See [Hibernating WebSockets](#hibernating-websockets).
 - Streamed request bodies. Rivet buffers the body before `on_request` sees it.
 - In the client: the BARE encoding, reading the body of a `fetch` response as a stream, queues, the SSE transport, and typed clients.
-- Rivet's tagged values, such as `["$BigInt", "..."]`. They arrive as plain lists, in actors and in the client.
 - Serverless hosts. Rivet 3.1.4 disables serverless, so a host is always a node. See [Running in production](#running-in-production).
 - Connection settings in code. The environment variables are the only way to set the endpoint, the token, the namespace and the pool.
 - Spans for SQL statements and for calls to other actors. Rivet's Node binding records both.

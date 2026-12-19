@@ -179,7 +179,7 @@ def test_arguments_outside_the_value_model_raise_type_error(engine):
     async def body(client):
         async with client.get_or_create("room", "k").connect() as conn:
             with pytest.raises(TypeError):
-                await conn.echo({1, 2})
+                await conn.echo({object()})
             return await conn.echo(1)
 
     assert run(engine, body) == [1]
