@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Host Rivet actors in Python, on top of rivetkit-core"
 readme = "README.md"
 requires-python = ">=3.10"
-dependencies = ["cbor2>=6.3", "httpx>=0.23.1", "websockets>=15"]
+dependencies = ["cbor2>=6.3", "httpx>=0.23.1", "opentelemetry-api>=1.27", "websockets>=15"]
 keywords = ["rivet", "actors", "actor model", "asyncio", "sqlite"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -27,7 +27,13 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "maturin>=1.16,<2", "ruff>=0.15,<0.16", "mypy>=1.13"]
+dev = [
+    "pytest>=8",
+    "maturin>=1.16,<2",
+    "ruff>=0.15,<0.16",
+    "mypy>=1.13",
+    "opentelemetry-sdk>=1.27",
+]
 
 [tool.maturin]
 module-name = "rivetkit._native"

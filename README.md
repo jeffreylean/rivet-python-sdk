@@ -19,7 +19,7 @@ The package has two halves. The Rust half binds `rivetkit-core`, the engine-faci
 
 	```sh
 	python3 -m venv .venv
-	.venv/bin/pip install 'maturin>=1.16,<2' 'ruff>=0.15,<0.16' 'mypy>=1.13' cbor2 httpx pytest websockets
+	.venv/bin/pip install 'maturin>=1.16,<2' 'ruff>=0.15,<0.16' 'mypy>=1.13' cbor2 httpx opentelemetry-api opentelemetry-sdk pytest websockets
 	```
 
 2. Build the Rust half and install `rivetkit` into the virtual environment:
@@ -83,7 +83,7 @@ To build a wheel yourself:
 
 	The wheel lands in `target/wheels`, built for the build machine's CPU. To build for another CPU, run `rustup target add <target>` and add `--target <target>`, with a target such as `aarch64-unknown-linux-gnu` or `x86_64-apple-darwin`.
 
-2. Install it with the other environment's pip. pip also installs `cbor2`, `httpx` and `websockets`:
+2. Install it with the other environment's pip. pip also installs `cbor2`, `httpx`, `opentelemetry-api` and `websockets`:
 
 	```sh
 	/path/to/app/.venv/bin/pip install target/wheels/rivetkit-0.1.0-cp310-abi3-*.whl
