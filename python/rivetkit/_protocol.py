@@ -329,6 +329,19 @@ def seconds(value: float | timedelta) -> float:
     return value.total_seconds() if isinstance(value, timedelta) else value
 
 
+MAX_U32 = 2**32 - 1
+"""The largest count core takes: it takes each count, and each duration in milliseconds, as a
+u32."""
+
+
+def check_whole(name: str, value: object, low: int, high: int) -> None:
+    """Raises unless `value` is an int from `low` to `high`; a bool is no int here."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an int, not {type(value).__name__}")
+    if not low <= value <= high:
+        raise ValueError(f"{name} must be from {low} to {high}, got {value!r}")
+
+
 @overload
 def milliseconds(value: float | timedelta) -> int: ...
 @overload

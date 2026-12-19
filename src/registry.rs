@@ -103,7 +103,8 @@ impl Registry {
 	/// `max_schedules` caps the pending schedules and cron jobs together.
 	/// `can_hibernate_websocket` lets a WebSocket stay open while the actor sleeps.
 	/// `display_name` and `icon` show in Rivet's dashboard, and Rivet's inspector lists
-	/// `actions`, the action names.
+	/// `actions`, the action names. The message sizes are in bytes; the registry passes the
+	/// same ones for every actor, as the Node binding does.
 	// Python passes each option as a keyword argument, so each is a parameter here.
 	#[allow(clippy::too_many_arguments)]
 	#[pyo3(signature = (
@@ -117,6 +118,8 @@ impl Registry {
 		on_before_connect_timeout_ms=None,
 		on_connect_timeout_ms=None,
 		max_schedules=None,
+		max_incoming_message_size=None,
+		max_outgoing_message_size=None,
 		can_hibernate_websocket=false,
 		display_name=None,
 		icon=None,
@@ -133,6 +136,8 @@ impl Registry {
 		on_before_connect_timeout_ms: Option<u32>,
 		on_connect_timeout_ms: Option<u32>,
 		max_schedules: Option<u32>,
+		max_incoming_message_size: Option<u32>,
+		max_outgoing_message_size: Option<u32>,
 		can_hibernate_websocket: bool,
 		display_name: Option<String>,
 		icon: Option<String>,
@@ -153,6 +158,8 @@ impl Registry {
 			on_before_connect_timeout_ms,
 			on_connect_timeout_ms,
 			max_schedules,
+			max_incoming_message_size,
+			max_outgoing_message_size,
 			can_hibernate_websocket: Some(can_hibernate_websocket),
 			actions: Some(
 				actions

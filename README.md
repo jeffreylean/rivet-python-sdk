@@ -761,6 +761,8 @@ registry = Registry(endpoint="https://rivet.example.com", token=token, pool_name
 | `engine_port` | `RIVET_RUN_ENGINE_PORT` | 6420 |
 | `start_services` | `RIVET_RUN_SERVICES` | See [Running in production](#running-in-production) |
 
+`max_incoming_message_size` and `max_outgoing_message_size` cap, in bytes, each message to and from every actor of the registry: action arguments and results, event payloads and plain HTTP bodies. The defaults are 65,536 and 1,048,576, as in TypeScript. A larger message fails with the `RivetError` `message.incoming_too_long` or `message.outgoing_too_long`. Each must be a whole number from 0 to 4,294,967,295.
+
 The registry reads the variables when it starts serving, so a variable set before that counts. A setting of the wrong type raises at once. A conflict, such as a namespace both in the endpoint URL and in `namespace`, or `start_engine` with an endpoint, raises `ValueError` when the registry starts serving.
 
 - `Registry.register(name, cls, options=ActorOptions())` hosts an actor class. It raises at once when the class or the options are invalid.

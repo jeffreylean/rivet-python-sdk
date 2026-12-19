@@ -21,8 +21,7 @@ from .websocket import WebSocket
 
 _F = TypeVar("_F", bound=Callable[..., Any])
 _ACTION_MARK = "__rivetkit_action__"
-# Core takes each duration as a u32 count of milliseconds, and each count as a u32.
-_MAX_U32 = 2**32 - 1
+_MAX_U32 = _protocol.MAX_U32
 
 
 class Actor:
@@ -156,10 +155,7 @@ def _duration(option: dataclasses.Field[Any], value: Any) -> None:
 
 def _count(option: dataclasses.Field[Any], value: Any) -> None:
     """A whole number from zero to core's u32 maximum."""
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"{option.name} must be an int, not {type(value).__name__}")
-    if not 0 <= value <= _MAX_U32:
-        raise ValueError(f"{option.name} must be from 0 to {_MAX_U32}, got {value!r}")
+    _protocol.check_whole(option.name, value, 0, _MAX_U32)
 
 
 def _flag(option: dataclasses.Field[Any], value: Any) -> None:

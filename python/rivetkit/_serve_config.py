@@ -10,12 +10,12 @@ from dataclasses import dataclass, replace
 from typing import Literal, TypeVar, overload
 
 from ._endpoint import is_local, parse_endpoint
+from ._protocol import MAX_U32, check_whole
 from .errors import RivetError
 
 ENGINE_HOST = "127.0.0.1"
 ENGINE_PORT = 6420
 DEFAULT = "default"
-_MAX_U32 = 2**32 - 1
 _T = TypeVar("_T")
 
 CONNECTION_VARIABLES = ("RIVET_ENGINE", "RIVET_ENDPOINT", "RIVET_TOKEN", "RIVET_NAMESPACE")
@@ -71,9 +71,9 @@ class ServeSettings:
             if value is not None and not isinstance(value, bool):
                 raise TypeError(f"{name} must be a bool, not {type(value).__name__}")
         if self.version is not None:
-            _check_whole("version", self.version, 0, _MAX_U32)
+            check_whole("version", self.version, 0, MAX_U32)
         if self.engine_port is not None:
-            _check_whole("engine_port", self.engine_port, 1, 65_535)
+            check_whole("engine_port", self.engine_port, 1, 65_535)
 
     def resolve(self, env: Mapping[str, str] = os.environ) -> ServeConfig:
         """The config to serve with. Raises `ValueError` for invalid or conflicting settings,
@@ -152,7 +152,7 @@ class ServeSettings:
             return self.version, "code"
         # The legacy platform deployment still sets the old name.
         name = "RIVET_NODE_VERSION" if "RIVET_NODE_VERSION" in env else "RIVET_ENVOY_VERSION"
-        version = _env_whole(env, name, 0, _MAX_U32)
+        version = _env_whole(env, name, 0, MAX_U32)
         return (1, "default") if version is None else (version, "environment")
 
 
@@ -181,13 +181,6 @@ def _first(*values: _T | None, default: _T | None = None) -> _T | None:
     return next((value for value in values if value is not None), default)
 
 
-def _check_whole(name: str, value: object, low: int, high: int) -> None:
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise TypeError(f"{name} must be an int, not {type(value).__name__}")
-    if not low <= value <= high:
-        raise ValueError(f"{name} must be from {low} to {high}, got {value!r}")
-
-
 def _env_whole(env: Mapping[str, str], name: str, low: int, high: int) -> int | None:
     raw = env.get(name)
     if raw is None:
@@ -196,5 +189,5 @@ def _env_whole(env: Mapping[str, str], name: str, low: int, high: int) -> int | 
         value = int(raw)
     except ValueError:
         raise ValueError(f"{name} must be a whole number from {low} to {high}, got {raw!r}")
-    _check_whole(name, value, low, high)
+    check_whole(name, value, low, high)
     return value

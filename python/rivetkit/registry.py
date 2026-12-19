@@ -8,7 +8,7 @@ import os
 import signal
 
 from . import _logging, _native
-from ._protocol import milliseconds
+from ._protocol import MAX_U32, check_whole, milliseconds
 from ._runtime import run_actor
 from ._serve_config import ServeConfig, ServeSettings
 from .actor import Actor, ActorDefinition, ActorOptions, define_actor
@@ -28,6 +28,11 @@ class Registry:
     `RIVET_RUN_ENGINE=1`; `engine_host` and `engine_port` to `RIVET_RUN_ENGINE_HOST` and
     `RIVET_RUN_ENGINE_PORT`; `start_services` to `RIVET_RUN_SERVICES`. `serve()` reads the
     environment, so a variable set before it counts.
+
+    `max_incoming_message_size` and `max_outgoing_message_size` cap, in bytes, a message to
+    and from every actor of the registry: action arguments, an action's result, a plain HTTP
+    body. A larger one fails with the `RivetError` `message.incoming_too_long` or
+    `message.outgoing_too_long`.
     """
 
     def __init__(
@@ -42,6 +47,8 @@ class Registry:
         engine_host: str | None = None,
         engine_port: int | None = None,
         start_services: bool | None = None,
+        max_incoming_message_size: int = 65_536,
+        max_outgoing_message_size: int = 1_048_576,
     ) -> None:
         self._settings = ServeSettings(
             endpoint=endpoint,
@@ -54,6 +61,12 @@ class Registry:
             engine_port=engine_port,
             start_services=start_services,
         )
+        check_whole("max_incoming_message_size", max_incoming_message_size, 0, MAX_U32)
+        check_whole("max_outgoing_message_size", max_outgoing_message_size, 0, MAX_U32)
+        self._message_sizes = {
+            "max_incoming_message_size": max_incoming_message_size,
+            "max_outgoing_message_size": max_outgoing_message_size,
+        }
         self._native = _native.Registry()
         self._definitions: dict[str, ActorDefinition] = {}
 
@@ -73,6 +86,7 @@ class Registry:
             on_before_connect_timeout_ms=milliseconds(options.on_before_connect_timeout),
             on_connect_timeout_ms=milliseconds(options.on_connect_timeout),
             max_schedules=options.max_schedules,
+            **self._message_sizes,
             can_hibernate_websocket=options.can_hibernate_websocket,
             display_name=options.name,
             icon=options.icon,

@@ -214,6 +214,8 @@ def test_register_hands_core_the_options_and_the_sorted_action_names(monkeypatch
             "on_before_connect_timeout_ms": 5_000,
             "on_connect_timeout_ms": 5_000,
             "max_schedules": 1000,
+            "max_incoming_message_size": 65_536,
+            "max_outgoing_message_size": 1_048_576,
             "can_hibernate_websocket": False,
             "display_name": None,
             "icon": None,
@@ -227,6 +229,8 @@ def test_register_hands_core_the_options_and_the_sorted_action_names(monkeypatch
             "on_before_connect_timeout_ms": 250,
             "on_connect_timeout_ms": 7_000,
             "max_schedules": 0,
+            "max_incoming_message_size": 65_536,
+            "max_outgoing_message_size": 1_048_576,
             "can_hibernate_websocket": True,
             "display_name": "Tuned",
             "icon": "gauge",
@@ -261,6 +265,29 @@ def test_timedelta_options_keep_their_value_and_reach_core_in_milliseconds(monke
         "on_before_connect_timeout_ms": 3_000,
         "on_connect_timeout_ms": 4_294_967_295,
     }
+
+
+def test_the_registry_message_sizes_go_to_every_actor(monkeypatch):
+    sizes = []
+
+    class NativeRegistry:
+        def register(self, name, entry, **options):
+            sizes.append(
+                (name, options["max_incoming_message_size"], options["max_outgoing_message_size"])
+            )
+
+    monkeypatch.setattr("rivetkit.registry._native", types.SimpleNamespace(Registry=NativeRegistry))
+    registry = Registry(max_incoming_message_size=1, max_outgoing_message_size=2**32 - 1)
+    registry.register("a", Fine)
+    registry.register("b", Fine, ActorOptions(action_timeout=1))
+    assert sizes == [("a", 1, 2**32 - 1), ("b", 1, 2**32 - 1)]
+
+
+@pytest.mark.parametrize("name", ["max_incoming_message_size", "max_outgoing_message_size"])
+@pytest.mark.parametrize("value, error", [(-1, ValueError), (2**32, ValueError), (1.5, TypeError)])
+def test_message_sizes_are_whole_numbers_core_can_hold(name, value, error):
+    with pytest.raises(error, match=name):
+        Registry(**{name: value})
 
 
 def test_the_native_registry_accepts_every_option():
