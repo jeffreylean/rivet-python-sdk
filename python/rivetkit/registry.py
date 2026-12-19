@@ -102,16 +102,15 @@ class Registry:
         self._remote_sqlite = sqlite == "remote"
         if shutdown_grace_period is not None:
             shutdown_grace_period = seconds(shutdown_grace_period)
-        if shutdown_grace_period is not None and not (
-            isinstance(shutdown_grace_period, (int, float))
-            and not isinstance(shutdown_grace_period, bool)
-            and math.isfinite(shutdown_grace_period)
-            and shutdown_grace_period >= 1
-        ):
-            raise ValueError(
-                "shutdown_grace_period must be a finite number of seconds, at least 1, or a "
-                f"timedelta, got {shutdown_grace_period!r}"
-            )
+            if isinstance(shutdown_grace_period, bool) or not (
+                isinstance(shutdown_grace_period, (int, float))
+                and math.isfinite(shutdown_grace_period)
+                and shutdown_grace_period >= 1
+            ):
+                raise ValueError(
+                    "shutdown_grace_period must be a finite number of seconds, at least 1, or a "
+                    f"timedelta, got {shutdown_grace_period!r}"
+                )
         self._shutdown_grace_period = shutdown_grace_period
         if log_level is not None and log_level not in _logging.LEVELS:
             raise ValueError(
