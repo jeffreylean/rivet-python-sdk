@@ -1,12 +1,16 @@
 """Host for test_gateway_tracing.py: actions, each with a span of its own, an action and a plain
 request that run SQL and make a schedule, an action that logs, one that calls another actor, and
 one that reads which startup hooks core timed. The test sets the OTel variables that turn
-trace export on."""
+trace export on. With `TRACING_HOST_SERVES=1` the host awaits `serve()` itself and flushes the
+spans with `shutdown_telemetry()`."""
 
+import asyncio
 import logging
+import os
 import re
+import signal
 
-from rivetkit import Actor, Registry, Response, action
+from rivetkit import Actor, Registry, Response, action, shutdown_telemetry
 
 TRACE_FIELDS = ("ray_id", "trace_id", "span_id")
 
@@ -74,4 +78,18 @@ class Traced(Actor):
 logging.getLogger("rivetkit.actor").addHandler(Kept())
 registry = Registry()
 registry.register("traced", Traced)
-registry.start()
+
+
+async def serve_then_flush() -> None:
+    asyncio.get_running_loop().add_signal_handler(signal.SIGINT, registry.shutdown)
+    await registry.serve()
+    await shutdown_telemetry()
+
+
+if os.environ.get("TRACING_HOST_SERVES") == "1":
+    asyncio.run(serve_then_flush())
+    # End with the signal, as `start()` does, which is what `Host.stop()` expects.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.raise_signal(signal.SIGINT)
+else:
+    registry.start()

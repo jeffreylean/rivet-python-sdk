@@ -1106,7 +1106,14 @@ Rivet's `docs/general/content/tracing.mdx` describes them. Each action, each pla
 
 The work an action or a plain request does belongs to its span, as in Rivet's TypeScript runtime. Each SQL statement and transaction step gets a span under it, such as `rivet.sqlite.execute`, and the run of a schedule or a cron job it makes links back to it. Work outside them, such as in `on_wake`, gets no SQL spans. A call to another actor gets a span under it too, and the other actor's span joins the same trace. See [Calling other actors](#calling-other-actors).
 
-`registry.start()` exports the spans still queued once serving ended, and waits at most 5 seconds for the collector. A process that calls `await registry.serve()` itself does not, because export belongs to the whole process, which can serve more than one registry. Such a process can lose the spans of its last seconds.
+`registry.start()` exports the spans still queued once serving ended, and waits at most 5 seconds for the collector. `await registry.serve()` does not, because export belongs to the whole process, which can serve more than one registry. A process that calls `serve()` itself awaits `rivetkit.shutdown_telemetry()` after its last `serve()` returns, or it can lose the spans of its last seconds:
+
+```python
+await registry.serve()
+await rivetkit.shutdown_telemetry()
+```
+
+`shutdown_telemetry()` stops export for the rest of the process. It does nothing when export is off or already stopped.
 
 ## Not yet supported
 

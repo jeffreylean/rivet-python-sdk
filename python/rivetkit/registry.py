@@ -297,7 +297,7 @@ class Registry:
             for sig in signals:
                 loop.remove_signal_handler(sig)
             # Trace export is process-wide, so only `start()`, which owns the process, ends it.
-            await _native.shutdown_telemetry()
+            await shutdown_telemetry()
         return self._shutdown_signal
 
     def _on_signal(self, signum: int) -> None:
@@ -306,6 +306,14 @@ class Registry:
             _end_with_signal(signum, at_once=True)
         self._shutdown_signal = signum
         self.shutdown()
+
+
+async def shutdown_telemetry() -> None:
+    """Exports the spans still queued and stops trace export for the rest of the process. Waits
+    at most 5 seconds for the collector. `Registry.start()` calls it once serving ended; a
+    program that awaits `Registry.serve()` itself calls it after its last `serve()` returns.
+    Does nothing when trace export is off or already stopped."""
+    await _native.shutdown_telemetry()
 
 
 def _end_with_signal(signum: int, *, at_once: bool) -> NoReturn:

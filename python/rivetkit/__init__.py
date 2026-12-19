@@ -7,7 +7,7 @@ from .context import ActorContext
 from .errors import RivetError, UserError, WebSocketClosed
 from .fork import Fork, ForkLink
 from .http import Request, Response
-from .registry import Registry
+from .registry import Registry, shutdown_telemetry
 from .schedule import CronFire, CronJobInfo, ScheduledEventInfo, ScheduledFireInfo
 from .sql import Sql, SqlResult
 from .websocket import WebSocket
@@ -34,4 +34,5 @@ __all__ = [
     "WebSocket",
     "WebSocketClosed",
     "action",
+    "shutdown_telemetry",
 ]

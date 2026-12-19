@@ -97,9 +97,10 @@ def collector():
 
 
 @contextlib.contextmanager
-def exporting(collector: Collector, every_ms: int):
+def exporting(collector: Collector, every_ms: int, serves: bool = False):
     """A started host that exports to `collector` and sends what it queued every `every_ms`
-    milliseconds. Stops the host at the end, unless the block already did."""
+    milliseconds. With `serves`, the host awaits `serve()` itself instead of calling `start()`.
+    Stops the host at the end, unless the block already did."""
     endpoint = f"http://127.0.0.1:{collector.server_address[1]}/v1/traces"
     host = Host(
         HOST_SCRIPT,
@@ -108,6 +109,7 @@ def exporting(collector: Collector, every_ms: int):
             "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL": "http/json",
             "OTEL_SERVICE_NAME": "rivetkit-python-test",
             "OTEL_BSP_SCHEDULE_DELAY": str(every_ms),
+            "TRACING_HOST_SERVES": "1" if serves else "0",
         },
     )
     host.start()
@@ -185,3 +187,12 @@ def test_core_times_each_startup_hook_under_the_node_bindings_name(collector, ke
     # were timed, not how often.
     with exporting(collector, every_ms=1000):
         assert output(call("traced", "timed_callbacks", key)) == ["onMigrate", "onWake"]
+
+
+def test_shutdown_telemetry_exports_the_queued_spans_of_a_host_that_awaits_serve(collector, key):
+    # The other tests' spans share these names.
+    collector.bodies.clear()
+    with exporting(collector, every_ms=3_600_000, serves=True) as host:
+        assert output(call("traced", "first", key)) == "first"
+        host.stop()
+    assert "traced/first" in collector.span_names()

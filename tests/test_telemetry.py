@@ -16,12 +16,13 @@ WARNING = "OpenTelemetry trace export could not be initialized"
 
 
 @pytest.mark.parametrize("level", [{}, {"RIVET_LOG_LEVEL": "silent"}])
-def test_trace_export_starts_with_a_registry_and_shuts_down_quietly(level):
+def test_trace_export_starts_with_a_registry_and_shuts_down_quietly_once(level):
     code = """
 import asyncio
 
 async def shut_down():
-    await rivetkit._native.shutdown_telemetry()
+    await rivetkit.shutdown_telemetry()
+    await rivetkit.shutdown_telemetry()
 
 rivetkit.Registry()
 asyncio.run(shut_down())
