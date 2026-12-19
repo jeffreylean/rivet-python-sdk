@@ -825,7 +825,7 @@ registry = Registry(endpoint="https://rivet.example.com", token=token, pool_name
 | `engine_port` | `RIVET_RUN_ENGINE_PORT` | 6420 |
 | `start_services` | `RIVET_RUN_SERVICES` | See [Running in production](#running-in-production) |
 
-`max_incoming_message_size` and `max_outgoing_message_size` cap, in bytes, each message to and from every actor of the registry: action arguments and results, event payloads and plain HTTP bodies. The defaults are 65,536 and 1,048,576, as in TypeScript. A larger message fails with the `RivetError` `message.incoming_too_long` or `message.outgoing_too_long`. Each must be a whole number from 0 to 4,294,967,295.
+`max_incoming_message_size` and `max_outgoing_message_size` cap, in bytes, each message to and from every actor of the registry: action arguments and results, over HTTP or a connection, and a connection's events. Core does not cap a plain HTTP body to `on_request`. The defaults are 65,536 and 1,048,576, as in TypeScript. A larger message fails with the `RivetError` `message.incoming_too_long` or `message.outgoing_too_long`. Each must be a whole number from 0 to 4,294,967,295.
 
 `sqlite="remote"` runs the SQLite database of every actor of the registry in the engine instead of the host process. See [SQL](#sql).
 

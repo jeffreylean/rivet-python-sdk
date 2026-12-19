@@ -42,8 +42,9 @@ class Registry:
     environment, so a variable set before it counts.
 
     `max_incoming_message_size` and `max_outgoing_message_size` cap, in bytes, a message to
-    and from every actor of the registry: action arguments, an action's result, a plain HTTP
-    body. A larger one fails with the `RivetError` `message.incoming_too_long` or
+    and from every actor of the registry: action arguments and results, over HTTP or a
+    connection, and a connection's events. Core does not cap a plain HTTP body. A larger
+    message fails with the `RivetError` `message.incoming_too_long` or
     `message.outgoing_too_long`.
 
     `sqlite` is where every actor's SQLite database runs: `local`, in this process, which
