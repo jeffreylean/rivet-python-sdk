@@ -570,7 +570,8 @@ class Room(Actor):
 | --- | --- |
 | `actor_id` | The actor ID. |
 | `name` | The name the actor class is registered under. |
-| `key` | The key segments, as a tuple of `str` and `float`. |
+| `key` | The key segments, as a tuple of `str`. A number segment arrives as the string JavaScript writes for it, such as `"2"` for `2`, as in Rivet's TypeScript runtime. |
+| `namespace` | The namespace the actor runs in. |
 | `region` | The region the actor runs in. |
 | `log` | A `logging.LoggerAdapter` that adds the actor's name, key and ID to each record. See [Logging](#logging). |
 | `fork_chain` | The forks behind the actor, oldest first. See [Forking](#forking). |

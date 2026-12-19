@@ -43,6 +43,10 @@ def test_on_migrate_is_told_whether_the_start_is_the_actor_first(host, key):
     assert eventually(lambda: served("lifecycle", "migrations", key) == [True, False])
 
 
+def test_the_actor_knows_its_namespace_and_key(host, key):
+    assert output(call("lifecycle", "identity", key)) == {"namespace": "default", "key": [key]}
+
+
 def test_an_actor_created_without_input_gets_none(host, key):
     assert output(call("lifecycle", "hooks", key))["input"] is None
 

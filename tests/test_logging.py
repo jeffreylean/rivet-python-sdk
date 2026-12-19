@@ -104,10 +104,10 @@ def test_ctx_log_merges_the_callers_extra_and_the_caller_wins(caplog):
 
 
 def test_ctx_log_joins_a_key_of_several_parts_with_slashes(caplog):
-    log = actor_log(key=("eu", "lobby", 7.0))
+    log = actor_log(key=("eu", "lobby", "7"))
     with caplog.at_level(logging.INFO, logger="rivetkit.actor"):
         log.info("hi")
-    assert caplog.records[0].key == "eu/lobby/7.0"
+    assert caplog.records[0].key == "eu/lobby/7"
 
 
 @pytest.fixture(autouse=True)

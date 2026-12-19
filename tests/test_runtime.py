@@ -171,7 +171,7 @@ def recorder(order):
     return Room
 
 
-FORK = (("source-1", ("doc", 2.0), 1_700_000_000_250), cbor2.dumps({"title": "Copy"}))
+FORK = (("source-1", ("doc", "2"), 1_700_000_000_250), cbor2.dumps({"title": "Copy"}))
 """A native fork start: the source's ID and key, when it was forked and the CBOR input."""
 
 
@@ -241,7 +241,7 @@ def test_a_fork_runs_on_fork_after_on_create_if_new_and_before_on_wake(is_new, r
         await serve(recorder(order), FakeActionEvent("ping"), start=start)
 
     asyncio.run(main())
-    fork = Fork(actor_id="source-1", key=("doc", 2.0), forked_at=1_700_000_000.25, input=decoded)
+    fork = Fork(actor_id="source-1", key=("doc", "2"), forked_at=1_700_000_000.25, input=decoded)
     created = [("on_create", None)] if is_new else []
     assert order == [
         "init",
@@ -303,12 +303,12 @@ def test_a_start_hook_past_its_limit_fails_the_start_with_callback_timed_out(
 def test_fork_chain_is_the_forks_behind_the_actor_oldest_first():
     async def body(ctx, native):
         never_forked = ctx.fork_chain
-        native.fork_chain = [("first", ("doc", 1.0), 1_000), ("second", (), 2_500)]
+        native.fork_chain = [("first", ("doc", "1"), 1_000), ("second", (), 2_500)]
         return never_forked, ctx.fork_chain
 
     assert on_context(body) == (
         (),
-        (ForkLink("first", ("doc", 1.0), 1.0), ForkLink("second", (), 2.5)),
+        (ForkLink("first", ("doc", "1"), 1.0), ForkLink("second", (), 2.5)),
     )
 
 
@@ -338,9 +338,9 @@ def test_context_identity_reaches_the_actor():
         @action
         def who(self):
             ctx = self.ctx
-            return [ctx.actor_id, ctx.name, list(ctx.key), ctx.region]
+            return [ctx.actor_id, ctx.name, list(ctx.key), ctx.namespace, ctx.region]
 
-    assert call(Who, "who") == ["actor-1", "counter", ["key-1"], "local"]
+    assert call(Who, "who") == ["actor-1", "counter", ["key-1"], "default", "local"]
 
 
 def test_actions_interleave_at_each_await():

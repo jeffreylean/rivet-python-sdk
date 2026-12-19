@@ -59,7 +59,7 @@ class ActorContext:
             logging.getLogger("rivetkit.actor"),
             {
                 "actor": native.name,
-                "key": "/".join(str(part) for part in native.key),
+                "key": "/".join(native.key),
                 "actor_id": native.actor_id,
             },
         )
@@ -77,9 +77,15 @@ class ActorContext:
         return self._native.name
 
     @property
-    def key(self) -> tuple[str | float, ...]:
-        """The key segment values the actor was created with."""
+    def key(self) -> tuple[str, ...]:
+        """The key segments the actor was created with, each a `str`, as the TypeScript
+        runtime gives them: a number segment is written as JavaScript writes the number."""
         return self._native.key
+
+    @property
+    def namespace(self) -> str:
+        """The namespace the actor runs in."""
+        return self._native.namespace
 
     @property
     def region(self) -> str:

@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyFloat, PyString, PyTuple};
+use pyo3::types::{PyBytes, PyTuple};
 use pyo3_async_runtimes::TaskLocals;
 use rivet_error::RivetError;
 use rivetkit_core::{
@@ -118,10 +118,16 @@ impl ActorContext {
 		self.inner.name()
 	}
 
-	/// The key segment values: `str` or `float`.
+	/// The key segments, each a `str`.
 	#[getter]
 	fn key<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyTuple>> {
 		key(py, self.inner.key())
+	}
+
+	/// The namespace the actor runs in.
+	#[getter]
+	fn namespace(&self) -> &str {
+		self.inner.namespace()
 	}
 
 	/// The forks behind the actor, oldest first; empty when it was never forked.
@@ -315,13 +321,38 @@ fn link<'py>(py: Python<'py>, fork: &ForkLink) -> PyResult<Link<'py>> {
 	Ok((fork.actor_id.clone(), key(py, &fork.key)?, fork.forked_at))
 }
 
-/// A key as a tuple of its segment values: `str` or `float`.
+/// A key as a tuple of `str` segments, as the TypeScript runtime gives a key to an actor: a
+/// number segment becomes the string JavaScript's `String(number)` makes of it.
 fn key<'py>(py: Python<'py>, key: &ActorKey) -> PyResult<Bound<'py, PyTuple>> {
 	let segments = key.iter().map(|segment| match segment {
-		ActorKeySegment::String(value) => PyString::new(py, value).into_any(),
-		ActorKeySegment::Number(value) => PyFloat::new(py, *value).into_any(),
+		ActorKeySegment::String(value) => value.clone(),
+		ActorKeySegment::Number(value) => js_number(*value),
 	});
 	PyTuple::new(py, segments)
+}
+
+/// `value` as JavaScript's `String(number)` writes it: the shortest digits that read back as
+/// `value`, in exponent form below 1e-6 and from 1e21 on.
+fn js_number(value: f64) -> String {
+	if value.is_nan() {
+		return "NaN".to_owned();
+	}
+	if value.is_infinite() {
+		return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_owned();
+	}
+	if value == 0.0 {
+		// Negative zero too.
+		return "0".to_owned();
+	}
+	if (1e-6..1e21).contains(&value.abs()) {
+		return value.to_string();
+	}
+	// Rust writes `1e21` and `1.5e-7`; JavaScript signs a positive exponent: `1e+21`.
+	let written = format!("{value:e}");
+	match written.split_once('e') {
+		Some((digits, exponent)) if !exponent.starts_with('-') => format!("{digits}e+{exponent}"),
+		_ => written,
+	}
 }
 
 /// Work core counts as running until `release()`, or until Python drops the region: shutdown
@@ -347,5 +378,32 @@ impl WorkRegion {
 			.lock()
 			.unwrap_or_else(PoisonError::into_inner)
 			.take();
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::js_number;
+
+	#[test]
+	fn numbers_are_written_as_javascript_writes_them() {
+		let cases = [
+			(2.0, "2"),
+			(-3.0, "-3"),
+			(1.5, "1.5"),
+			(0.1, "0.1"),
+			(-0.0, "0"),
+			(1e-6, "0.000001"),
+			(1.5e-7, "1.5e-7"),
+			(123456789012345680000.0, "123456789012345680000"),
+			(1e21, "1e+21"),
+			(-2.5e300, "-2.5e+300"),
+			(f64::NAN, "NaN"),
+			(f64::INFINITY, "Infinity"),
+			(f64::NEG_INFINITY, "-Infinity"),
+		];
+		for (value, written) in cases {
+			assert_eq!(js_number(value), written, "{value}");
+		}
 	}
 }

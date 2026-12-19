@@ -18,7 +18,7 @@ class ForkLink:
 
     actor_id: str
     """The source actor's ID."""
-    key: tuple[str | float, ...]
+    key: tuple[str, ...]
     """The source actor's key, in the shape of `ctx.key`."""
     forked_at: float
     """When the fork was made, in Unix seconds."""

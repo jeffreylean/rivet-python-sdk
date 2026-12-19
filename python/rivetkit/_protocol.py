@@ -183,7 +183,7 @@ class Abortable(Protocol):
         ...
 
 
-ForkLink = tuple[str, tuple[Union[str, float], ...], int]
+ForkLink = tuple[str, tuple[str, ...], int]
 """`(actor_id, key, forked_at)` of one fork: the source actor and when the fork was made, in Unix
 milliseconds."""
 
@@ -203,7 +203,9 @@ class ActorContext(Protocol):
     @property
     def name(self) -> str: ...
     @property
-    def key(self) -> tuple[str | float, ...]: ...
+    def key(self) -> tuple[str, ...]: ...
+    @property
+    def namespace(self) -> str: ...
     @property
     def region(self) -> str: ...
     @property

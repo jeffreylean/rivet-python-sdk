@@ -57,6 +57,10 @@ class Lifecycle(Actor):
         }
 
     @action
+    def identity(self):
+        return {"namespace": self.ctx.namespace, "key": list(self.ctx.key)}
+
+    @action
     def aborted(self):
         return self.ctx.aborted
 
