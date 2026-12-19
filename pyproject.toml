@@ -32,7 +32,7 @@ dev = [
     "maturin>=1.16,<2",
     "ruff>=0.15,<0.16",
     "mypy>=1.13",
-    "opentelemetry-sdk>=1.27",
+    "opentelemetry-sdk>=1.42",
 ]
 
 [tool.maturin]
