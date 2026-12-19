@@ -11,9 +11,8 @@ from dataclasses import dataclass, replace
 from typing import Any
 from urllib.parse import quote, urlencode
 
-from .._endpoint import is_local, parse_endpoint
+from .._endpoint import DEFAULT, is_local, parse_endpoint
 
-DEFAULT = "default"
 DEFAULT_ENDPOINT = "http://localhost:6420"
 
 

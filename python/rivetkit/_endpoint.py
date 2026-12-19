@@ -4,6 +4,8 @@ import ipaddress
 from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit, urlunsplit
 
+DEFAULT = "default"
+
 
 @dataclass(frozen=True)
 class Endpoint:

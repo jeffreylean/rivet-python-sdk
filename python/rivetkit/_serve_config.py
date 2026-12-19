@@ -5,13 +5,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import Literal, TypeVar, overload
 
-from ._endpoint import is_local, parse_endpoint
+from ._endpoint import DEFAULT, is_local, parse_endpoint
 from ._protocol import MAX_U32, check_whole
 from .errors import RivetError
 
 ENGINE_HOST = "127.0.0.1"
 ENGINE_PORT = 6420
-DEFAULT = "default"
 _T = TypeVar("_T")
 
 CONNECTION_VARIABLES = ("RIVET_ENGINE", "RIVET_ENDPOINT", "RIVET_TOKEN", "RIVET_NAMESPACE")
