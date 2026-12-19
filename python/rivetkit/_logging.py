@@ -6,7 +6,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import MutableMapping
+from collections.abc import Callable, Mapping, MutableMapping
 from typing import TYPE_CHECKING, Any
 
 LEVELS = {
@@ -38,12 +38,25 @@ else:
 
 
 class ActorLog(_LoggerAdapter):
-    """`ctx.log`: adds the actor's fields to each record. The caller's own `extra` wins over
-    them."""
+    """`ctx.log`: adds the actor's fields to each record, then the fields `invocation()` gives
+    for the invocation that makes the record. The caller's own `extra` wins over them."""
+
+    def __init__(
+        self,
+        logger: logging.Logger,
+        extra: Mapping[str, object],
+        invocation: Callable[[], Mapping[str, object]],
+    ) -> None:
+        super().__init__(logger, extra)
+        self._invocation = invocation
 
     def process(self, msg: Any, kwargs: MutableMapping[str, Any]) -> tuple[Any, Any]:
         # Before Python 3.13 the base class replaces the caller's `extra` with the adapter's.
-        kwargs["extra"] = {**(self.extra or {}), **(kwargs.get("extra") or {})}
+        kwargs["extra"] = {
+            **(self.extra or {}),
+            **self._invocation(),
+            **(kwargs.get("extra") or {}),
+        }
         return msg, kwargs
 
 

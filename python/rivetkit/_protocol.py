@@ -192,6 +192,15 @@ ForkStart = tuple[ForkLink, Union[bytes, None]]
 """`(link, input)` of the fork whose hook runs in a start, with the CBOR-encoded fork input."""
 
 
+SpanContext = tuple[str, str, int, Union[str, None]]
+"""`(trace_id, span_id, trace_flags, tracestate)` of a span, as W3C trace context carries it: the
+IDs in lowercase hex."""
+
+TraceContext = tuple[Union[str, None], Union[SpanContext, None]]
+"""`(ray_id, span)` of a running invocation: the ray ID it carries, if any, and its span while
+tracing records one."""
+
+
 class WorkRegion(Protocol):
     def release(self) -> None:
         """Ends the work. Later calls do nothing."""
@@ -280,6 +289,11 @@ class ActorContext(Protocol):
 
     def same_actor(self, other: ActorContext) -> bool:
         """True when `other` is a handle of the same start of the same actor."""
+        ...
+
+    def invocation_trace_context(self) -> TraceContext | None:
+        """The trace context of the invocation this handle serves, while it runs. None for the
+        actor's own handle."""
         ...
 
 

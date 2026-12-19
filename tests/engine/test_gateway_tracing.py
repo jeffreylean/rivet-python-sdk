@@ -1,5 +1,5 @@
-"""Trace export against a real engine: the spans of actions reach an OTLP collector, and the
-work of an action or a request belongs to its span."""
+"""Trace export against a real engine: the spans of actions reach an OTLP collector, the work of
+an action or a request belongs to its span, and its log records carry the span's IDs."""
 
 import contextlib
 import json
@@ -154,3 +154,12 @@ def test_a_plain_requests_sql_is_under_its_span(collector, key):
         request = eventually(lambda: collector.actor_span("traced/onRequest", key))
         [sql] = eventually(lambda: collector.children(request))
     assert (sql.name, sql.trace_id) == ("rivet.sqlite.execute", request.trace_id)
+
+
+def test_a_log_record_of_an_action_carries_its_ray_trace_and_span_ids(collector, key):
+    ray_id = f"ray-{key[:20]}"
+    with exporting(collector, every_ms=200):
+        fields = output(call("traced", "logged", key, headers={"x-rivet-ray-id": ray_id}))
+        logged = eventually(lambda: collector.actor_span("traced/logged", key))
+    assert logged.attributes["rivet.ray.id"] == ray_id
+    assert fields == {"ray_id": ray_id, "trace_id": logged.trace_id, "span_id": logged.span_id}

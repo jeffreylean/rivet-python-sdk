@@ -6,8 +6,8 @@ use pyo3::types::{PyBytes, PyTuple};
 use pyo3_async_runtimes::TaskLocals;
 use rivet_error::RivetError;
 use rivetkit_core::{
-	ActorContext as CoreActorContext, ActorForkStart, ActorKey, ActorKeySegment, ActorWorkKind,
-	ActorWorkRegion, ForkLink, StateDelta,
+	ActorContext as CoreActorContext, ActorForkStart, ActorInvocationSpanContext, ActorKey,
+	ActorKeySegment, ActorWorkKind, ActorWorkRegion, ForkLink, StateDelta,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -118,6 +118,14 @@ impl ActorContext {
 	/// True when `other` is a handle of the same start of the same actor.
 	fn same_actor(&self, other: &ActorContext) -> bool {
 		self.inner.is_same_instance(&other.inner)
+	}
+
+	/// `(ray_id, span)` of the invocation this handle serves, while it runs, with the
+	/// `SpanContext` of its span while tracing records one. None for the actor's own handle.
+	fn invocation_trace_context(&self) -> Option<(Option<String>, Option<SpanContext>)> {
+		self.inner
+			.invocation_trace_context()
+			.map(|trace| (trace.ray_id, trace.span.map(span_context)))
 	}
 
 	#[getter]
@@ -319,6 +327,18 @@ impl ActorContext {
 		};
 		Ok(WorkRegion::begin(&self.inner, kind))
 	}
+}
+
+/// `(trace_id, span_id, trace_flags, tracestate)` of a span, as W3C trace context carries it.
+type SpanContext = (String, String, u8, Option<String>);
+
+fn span_context(span: ActorInvocationSpanContext) -> SpanContext {
+	(
+		span.trace_id,
+		span.span_id,
+		span.trace_flags,
+		span.tracestate,
+	)
 }
 
 /// One fork as `(actor_id, key, forked_at)`: the source actor and when the fork was made, in Unix

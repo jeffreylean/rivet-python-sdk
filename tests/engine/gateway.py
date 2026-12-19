@@ -83,14 +83,20 @@ def query(key: str, input: Any = None) -> str:
 
 
 def call(
-    actor: str, action: str, key: str, *args: Any, input: Any = None, params: Any = None
+    actor: str,
+    action: str,
+    key: str,
+    *args: Any,
+    input: Any = None,
+    params: Any = None,
+    headers: Mapping[str, str] | None = None,
 ) -> tuple[int, Any]:
     """Calls an action through the gateway. Returns the HTTP status and the decoded body.
 
     `input` reaches `on_create` when this call creates the actor. `params` are the connection
-    params `on_before_connect` gets.
+    params `on_before_connect` gets. `headers` go with the call.
     """
-    headers = {"x-rivet-token": TOKEN, "content-type": "application/json"}
+    headers = {"x-rivet-token": TOKEN, "content-type": "application/json", **(headers or {})}
     if params is not None:
         headers["x-rivet-conn-params"] = json.dumps(params)
     request = urllib.request.Request(

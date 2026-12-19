@@ -1,8 +1,21 @@
-"""Host for test_gateway_tracing.py: actions, each with a span of its own, and an action and a
-plain request that run SQL and make a schedule. The test sets the OTel variables that turn trace
-export on."""
+"""Host for test_gateway_tracing.py: actions, each with a span of its own, an action and a plain
+request that run SQL and make a schedule, and an action that logs. The test sets the OTel
+variables that turn trace export on."""
+
+import logging
 
 from rivetkit import Actor, Registry, Response, action
+
+TRACE_FIELDS = ("ray_id", "trace_id", "span_id")
+
+
+class Kept(logging.Handler):
+    """Keeps the last record of `ctx.log`."""
+
+    record: logging.LogRecord | None = None
+
+    def emit(self, record):
+        Kept.record = record
 
 
 class Traced(Actor):
@@ -27,11 +40,18 @@ class Traced(Actor):
     def scheduled(self):
         return "scheduled"
 
+    @action
+    def logged(self):
+        # Above the default level of `RIVET_LOG_LEVEL`, so the record is made.
+        self.ctx.log.warning("logged")
+        return {name: getattr(Kept.record, name, None) for name in TRACE_FIELDS}
+
     async def on_request(self, request):
         await self.ctx.sql.execute("SELECT count(*) FROM notes")
         return Response(b"counted")
 
 
+logging.getLogger("rivetkit.actor").addHandler(Kept())
 registry = Registry()
 registry.register("traced", Traced)
 registry.start()

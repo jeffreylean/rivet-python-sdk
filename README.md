@@ -574,7 +574,7 @@ class Room(Actor):
 | `key` | The key segments, as a tuple of `str`. A number segment arrives as the string JavaScript writes for it, such as `"2"` for `2`, as in Rivet's TypeScript runtime. |
 | `namespace` | The namespace the actor runs in. |
 | `region` | The region the actor runs in. |
-| `log` | A `logging.LoggerAdapter` that adds the actor's name, key and ID to each record. See [Logging](#logging). |
+| `log` | A `logging.LoggerAdapter` that adds the actor's name, key and ID to each record, and the ray and trace IDs of the action or request that logs. See [Logging](#logging). |
 | `fork_chain` | The forks behind the actor, oldest first. See [Forking](#forking). |
 | `sql` | The actor's SQLite database. |
 | `schedule` | Runs an action of the actor once, later. See [Schedules](#schedules). |
@@ -988,7 +988,7 @@ Both are synchronous and safe to call from another thread than the one that serv
 
 ### Logging
 
-`self.ctx.log` is a `logging.LoggerAdapter` over the logger `rivetkit.actor`. It adds three attributes to each record: `actor`, the name the actor is registered under, `key`, the key parts joined with `/`, and `actor_id`. The fields you pass in `extra` come next to them, and yours win when a name is the same:
+`self.ctx.log` is a `logging.LoggerAdapter` over the logger `rivetkit.actor`. It adds three attributes to each record: `actor`, the name the actor is registered under, `key`, the key parts joined with `/`, and `actor_id`. A record made in an action or a plain HTTP request also gets `ray_id`, the ray ID the call came with, when it came with one, and `trace_id` and `span_id` of the call's span while [tracing](#tracing) records it, as in Rivet's TypeScript runtime. The fields you pass in `extra` come next to them, and yours win when a name is the same:
 
 ```python
 self.ctx.log.info("user connected", extra={"user_id": 123})
@@ -1000,7 +1000,7 @@ self.ctx.log.info("user connected", extra={"user_id": 123})
 level=INFO actor=room key=lobby actor_id=44096d46632fd087 msg="user connected" user_id=123
 ```
 
-A line has `level`, then `actor`, `key` and `actor_id` when the record has them, then `msg`, then the other `extra` fields in the order you gave them, then `error` with the traceback when the record has an exception. A value that holds a space, a quote, `=`, a backslash or a character outside printable ASCII is quoted as a JSON string. A line has no timestamp.
+A line has `level`, then `actor`, `key` and `actor_id` when the record has them, then `msg`, then `ray_id`, `trace_id` and `span_id` when the record has them, then the other `extra` fields in the order you gave them, then `error` with the traceback when the record has an exception. A value that holds a space, a quote, `=`, a backslash or a character outside printable ASCII is quoted as a JSON string. A line has no timestamp.
 
 `RIVET_LOG_LEVEL` sets the level: `trace`, `debug`, `info`, `warn`, `error`, `fatal` or `silent`. The default is `warn`. In these lines `trace` is the same as `debug`, because `logging` has no lower level. An unknown value logs at `warn`, with a warning that names the value.
 
@@ -1044,5 +1044,4 @@ The work an action or a plain request does belongs to its span, as in Rivet's Ty
 - Connection settings in code. The environment variables are the only way to set the endpoint, the token, the namespace and the pool.
 - Spans for calls to other actors. Rivet's Node binding records them.
 - Spans of your own code joined to Rivet's traces.
-- Ray IDs in log lines.
 - Platforms other than the four in [Install](#install): Linux with glibc 2.28 or later on x86_64 and aarch64, and macOS on Apple silicon and Intel. Nothing covers Windows, Linux with musl, such as Alpine, or free-threaded Python. The CI workflow that builds and tests these wheels has not run yet.

@@ -620,6 +620,8 @@ class FakeContext:
     startup_stopped: asyncio.Event = field(default_factory=asyncio.Event)
     actor: FakeContext | None = None
     """For a handle bound to an invocation, the actor's own handle."""
+    trace: tuple[str | None, tuple[str, str, int, str | None] | None] | None = None
+    """The invocation's native trace context: `(ray_id, (trace_id, span_id, flags, tracestate))`."""
 
     def bound(self, **fields: Any) -> FakeContext:
         """A handle of this actor bound to an invocation, as core gives one with an action or a
@@ -628,6 +630,9 @@ class FakeContext:
 
     def same_actor(self, other: FakeContext) -> bool:
         return (self.actor or self) is (other.actor or other)
+
+    def invocation_trace_context(self):
+        return self.trace
 
     @property
     def aborted(self) -> bool:

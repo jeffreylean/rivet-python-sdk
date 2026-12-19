@@ -64,9 +64,12 @@ class ActorContext:
                 "key": "/".join(native.key),
                 "actor_id": native.actor_id,
             },
+            self._trace_fields,
         )
         """A `logging.LoggerAdapter` over the `rivetkit.actor` logger. It adds the record fields
-        `actor`, the registered name, `key`, the key parts joined with `/`, and `actor_id`."""
+        `actor`, the registered name, `key`, the key parts joined with `/`, and `actor_id`. In
+        an action or a plain request it also adds `ray_id`, and `trace_id` and `span_id` of its
+        span while tracing records one."""
         self._client: Client | None = None
         self._background: set[asyncio.Future[Any]] = set()
 
@@ -212,6 +215,18 @@ class ActorContext:
         if bound is not None and bound.same_actor(self._native):
             return bound
         return self._native
+
+    def _trace_fields(self) -> dict[str, str]:
+        """The log fields of the invocation the running task serves: its ray ID, and the trace
+        and span IDs of its span, as the TypeScript runtime's `c.log` adds them."""
+        trace = self._task_native().invocation_trace_context()
+        if trace is None:
+            return {}
+        ray_id, span = trace
+        fields = {"ray_id": ray_id} if ray_id else {}
+        if span is not None:
+            fields["trace_id"], fields["span_id"] = span[0], span[1]
+        return fields
 
     async def _close(self) -> None:
         """Ends what the actor started: cancels the background tasks still running and waits
