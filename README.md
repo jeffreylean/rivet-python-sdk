@@ -423,7 +423,7 @@ class Api(Actor):
         return {"action": name, "data": output}
 ```
 
-The actor keeps serving while `on_sleep` or `on_destroy` runs. Actions on connections that are still open, `on_disconnect` for each connection that closes, and `ctx.sql` all work until the actor stops.
+The actor keeps serving while `on_sleep` or `on_destroy` runs. Actions on connections that are still open, `on_disconnect` for each connection that closes, and `ctx.sql` all work until the actor stops. An action that is still running when the actor stops is cancelled, and its caller gets group `actor`, code `stopping`, as with Rivet's TypeScript runtime. A long action can watch `self.ctx.abort_signal`, which fires when the shutdown begins.
 
 ### Connections
 

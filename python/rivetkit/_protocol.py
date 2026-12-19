@@ -262,10 +262,6 @@ class ActorContext(Protocol):
         """Resolves when core's shutdown deadline passes; a cleanup hook still running must stop."""
         ...
 
-    def wait_action_revoked(self) -> Awaitable[None]:
-        """Resolves when core revokes action execution; actions still running must stop."""
-        ...
-
     def wait_aborted(self) -> Awaitable[None]:
         """Resolves once the actor started to shut down, when `aborted` becomes true."""
         ...

@@ -108,27 +108,22 @@ class _Server:
     async def serve(self, events: _protocol.ActorEvents) -> None:
         """Runs each event as its own task, so no user code holds up the loop or another event.
 
-        When core revokes action execution, every action task, running or later, is cancelled.
-        When the channel closes, every task still running is cancelled and awaited. A cancelled
-        task's event gets the answer its handler gives for cancellation.
+        Actions and hooks run on through the shutdown grace period, as in the Node adapter.
+        When the channel closes, or core drops the actor's run at the shutdown deadline, every
+        task still running is cancelled and awaited. A cancelled task's event gets the answer
+        its handler gives for cancellation.
         """
-        actions: set[asyncio.Task[None]] = set()
-        hooks: set[asyncio.Task[None]] = set()
-        revocation = asyncio.ensure_future(self.native.wait_action_revoked())
-        revocation.add_done_callback(lambda _: _cancel_all(actions))
+        tasks: set[asyncio.Task[None]] = set()
         try:
             while (event := await events.recv()) is not None:
                 handler = _HANDLERS[event.kind]
-                tasks = actions if handler.revocable else hooks
                 task = asyncio.create_task(handler.run(self, event))
                 tasks.add(task)
                 task.add_done_callback(functools.partial(_on_done, tasks, handler.cancelled, event))
-                if handler.revocable and revocation.done():
-                    task.cancel()
         finally:
-            revocation.cancel()
-            _cancel_all(hooks)
-            await asyncio.gather(*actions, *hooks, return_exceptions=True)
+            for task in list(tasks):
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     async def action(self, event: _protocol.ActionEvent) -> None:
         attr = self.definition.actions.get(event.name)
@@ -408,8 +403,6 @@ class _Handler:
     run: Callable[[_Server, Any], Coroutine[Any, Any, None]]
     cancelled: Callable[[Any], None]
     """Answers the event of a cancelled task, which may have been cancelled before it ran."""
-    revocable: bool = False
-    """Core revoking action execution cancels the task."""
 
 
 def _fail_with(code: str, message: str) -> Callable[[Any], None]:
@@ -420,14 +413,12 @@ def _done(event: Any) -> None:
     event.done()
 
 
-# A connection hook or subscription still running when the loop ends fails as the Node adapter
-# fails one when its abort token fires.
+# An action, connection hook or subscription still running when the loop ends fails as the
+# Node adapter fails one when its abort token fires.
 _stopping = _fail_with("stopping", "Actor is stopping.")
 
 _HANDLERS: dict[str, _Handler] = {
-    "action": _Handler(
-        _Server.action, _fail_with("shutdown_timeout", "Actor shutdown timed out."), revocable=True
-    ),
+    "action": _Handler(_Server.action, _stopping),
     "cleanup": _Handler(_Server.cleanup, _done),
     "before_connect": _Handler(_Server.before_connect, _stopping),
     "connect": _Handler(_Server.connect, _stopping),
@@ -451,11 +442,6 @@ def _on_done(
     # ran at all, so the event is answered here.
     if task.cancelled():
         cancelled(event)
-
-
-def _cancel_all(tasks: set[asyncio.Task[None]]) -> None:
-    for task in list(tasks):
-        task.cancel()
 
 
 def _conn_params(headers: dict[str, str]) -> Any:

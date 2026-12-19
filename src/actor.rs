@@ -275,15 +275,6 @@ impl ActorContext {
 		})
 	}
 
-	/// Resolves when core revokes action execution: actions still running must stop.
-	fn wait_action_revoked<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-		let ctx = self.inner.clone();
-		runtime::future_into_py(py, async move {
-			ctx.wait_for_action_revocation().await;
-			Ok(())
-		})
-	}
-
 	/// Resolves once the actor started to shut down.
 	fn wait_aborted<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
 		let signal = self.inner.actor_abort_signal();

@@ -397,7 +397,7 @@ def test_a_running_cleanup_hook_does_not_hold_up_actions():
     assert asyncio.run(main()) == (2, ("done", None))
 
 
-def test_unfinished_actions_are_cancelled_with_an_error_reply_when_the_channel_closes():
+def test_unfinished_actions_fail_with_actor_stopping_when_the_channel_closes():
     class Slow(Actor):
         @action
         async def hang(self):
@@ -414,7 +414,7 @@ def test_unfinished_actions_are_cancelled_with_an_error_reply_when_the_channel_c
     outcomes = asyncio.run(main())
     for kind, exc in outcomes:
         assert kind == "fail"
-        assert (exc.group, exc.code) == ("actor", "shutdown_timeout")
+        assert (exc.group, exc.code, exc.message) == ("actor", "stopping", "Actor is stopping.")
 
 
 def test_constructor_failure_reaches_fail_with_its_cause_and_is_logged(caplog):
@@ -676,32 +676,28 @@ def test_the_shutdown_deadline_cancels_a_running_cleanup_hook_and_answers_done(c
     assert record.levelno == logging.WARNING
 
 
-def test_revocation_cancels_running_actions_and_every_later_one():
+def test_actions_run_on_through_the_shutdown_grace_period():
     async def main():
-        entered = asyncio.Event()
-        ran = []
+        entered, release = asyncio.Event(), asyncio.Event()
 
         class Slow(Actor):
             @action
-            async def hang(self):
-                ran.append("hang")
+            async def finish(self):
                 entered.set()
-                await asyncio.Event().wait()
+                await release.wait()
+                return self.ctx.aborted
 
         async with running(Slow) as start:
-            first = start.events.push(FakeActionEvent("hang"))
+            running_action = start.events.push(FakeActionEvent("finish"))
             await entered.wait()
-            start.ctx.revoked.set()
-            await first.answered()
-            late = start.events.push(FakeActionEvent("hang"))
-            await late.answered()
-        return [first.outcome, late.outcome], ran
+            start.ctx.abort.set()
+            start.ctx.deadline.set()
+            late = start.events.push(FakeActionEvent("finish"))
+            release.set()
+            outcomes = [await running_action.result(), await late.result()]
+        return outcomes
 
-    outcomes, ran = asyncio.run(main())
-    for kind, exc in outcomes:
-        assert kind == "fail"
-        assert (exc.group, exc.code) == ("actor", "shutdown_timeout")
-    assert ran == ["hang"]
+    assert asyncio.run(main()) == [True, True]
 
 
 def test_actions_read_aborted_and_ask_for_sleep_destroy_or_a_stop_with_an_error():

@@ -368,28 +368,6 @@ def test_conn_disconnect_reaches_the_connection_with_its_reason():
     assert asyncio.run(main()) == ["kicked"]
 
 
-def test_revocation_leaves_connection_hooks_running():
-    async def main():
-        entered, release = asyncio.Event(), asyncio.Event()
-
-        class Gate(Actor):
-            async def on_connect(self, conn):
-                entered.set()
-                await release.wait()
-
-        async with running(Gate) as start:
-            connect = start.events.push(FakeConnectEvent(FakeConn()))
-            await entered.wait()
-            start.ctx.revoked.set()
-            await asyncio.sleep(0.01)
-            assert connect.outcome is None
-            release.set()
-            await connect.answered()
-        return connect.outcome
-
-    assert asyncio.run(main()) == ("done", None)
-
-
 def test_hooks_still_running_when_the_channel_closes_are_cancelled_and_answered():
     async def main():
         class Stuck(Actor):
