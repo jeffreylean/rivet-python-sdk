@@ -55,7 +55,7 @@ The package is not on PyPI. Build a wheel from this repository and install it in
 	.venv/bin/maturin build --release
 	```
 
-	The wheel lands in `target/wheels`, named `rivetkit-0.1.0-cp310-abi3-<platform>.whl`. It uses CPython's stable ABI, so one wheel serves Python 3.10 to 3.13. It runs only on the operating system and CPU that built it, such as macOS on Apple silicon or Linux on x86_64.
+	The wheel lands in `target/wheels`, named `rivetkit-0.1.0-cp310-abi3-<platform>.whl`. It uses CPython's stable ABI, so one wheel serves Python 3.10 to 3.13. It runs only on the operating system and CPU that built it, such as macOS on Apple silicon or Linux on x86_64. A wheel built on Linux also needs a glibc at least as new as the build machine's. Built on Ubuntu 24.04, it is tagged `manylinux_2_39` and installs on glibc 2.39 or later.
 
 2. Install it with the other environment's pip. pip also installs `cbor2`, `httpx` and `websockets`:
 
@@ -964,4 +964,4 @@ Rivet's `docs/general/content/tracing.mdx` describes them. Each action, each pla
 - Spans for SQL statements and for calls to other actors. Rivet's Node binding records both.
 - Spans of your own code joined to Rivet's traces.
 - Ray IDs in log lines.
-- Platforms other than macOS on Apple silicon. Every build and test so far ran there. The CI workflow builds and tests on Linux, but it has not run yet. Nothing covers Windows or Intel Macs.
+- Platforms other than macOS on Apple silicon and Linux with glibc on arm64 and x86_64. The Linux builds and tests ran in Ubuntu 24.04 containers, the x86_64 ones under emulation. The CI workflow has not run yet. Nothing covers Windows, Intel Macs or Linux with musl, such as Alpine.
