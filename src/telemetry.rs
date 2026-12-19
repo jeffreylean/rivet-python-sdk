@@ -122,9 +122,12 @@ pub(crate) fn shutdown_telemetry(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
 	})
 }
 
-/// `(content_type, body)` of core's process-wide metrics in the Prometheus text format.
+/// `(content_type, body)` of core's process-wide metrics in the Prometheus text format. Renders
+/// without the GIL, so other Python threads run meanwhile.
 #[pyfunction]
 pub(crate) fn prometheus_metrics(py: Python<'_>) -> PyResult<(String, Bound<'_, PyBytes>)> {
-	let metrics = rivetkit_core::metrics::render_prometheus_metrics().map_err(to_py_err)?;
+	let metrics = py
+		.detach(rivetkit_core::metrics::render_prometheus_metrics)
+		.map_err(to_py_err)?;
 	Ok((metrics.content_type, PyBytes::new(py, &metrics.body)))
 }
