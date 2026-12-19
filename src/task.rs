@@ -139,3 +139,79 @@ impl Drop for CancelOnDrop {
 fn lock(state: &Mutex<TaskState>) -> std::sync::MutexGuard<'_, TaskState> {
 	state.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+#[cfg(test)]
+mod tests {
+	use std::ffi::CString;
+	use std::time::{Duration, Instant};
+
+	use pyo3::types::PyModule;
+
+	use super::*;
+
+	/// A coroutine factory that records what happened to each coroutine in `events`, and an event
+	/// loop that runs in its own thread, as the registry's loop runs beside core's threads.
+	fn fixture(py: Python<'_>) -> PyResult<(Bound<'_, PyModule>, TaskLocals)> {
+		let code = CString::new(
+			"import asyncio, threading\n\
+			 events = []\n\
+			 async def hang():\n\
+			 \tevents.append('started')\n\
+			 \ttry:\n\
+			 \t\tawait asyncio.Event().wait()\n\
+			 \texcept asyncio.CancelledError:\n\
+			 \t\tevents.append('cancelled')\n\
+			 \t\traise\n\
+			 async def answer():\n\
+			 \treturn 42\n\
+			 loop = asyncio.new_event_loop()\n\
+			 threading.Thread(target=loop.run_forever, daemon=True).start()\n",
+		)?;
+		let module = PyModule::from_code(py, &code, c"fixture.py", c"fixture")?;
+		let locals = TaskLocals::new(module.getattr("loop")?).copy_context(py)?;
+		Ok((module, locals))
+	}
+
+	/// Waits until `events` of `module` holds `expected`.
+	fn wait_for_events(module: &Py<PyModule>, expected: &[&str]) {
+		let deadline = Instant::now() + Duration::from_secs(5);
+		loop {
+			let events: Vec<String> =
+				Python::attach(|py| module.bind(py).getattr("events")?.extract()).unwrap();
+			if events == expected {
+				return;
+			}
+			assert!(Instant::now() < deadline, "events stayed {events:?}");
+			std::thread::sleep(Duration::from_millis(10));
+		}
+	}
+
+	#[test]
+	fn dropping_the_future_cancels_the_task() {
+		Python::initialize();
+		let (module, future) = Python::attach(|py| {
+			let (module, locals) = fixture(py)?;
+			let future = run_task(&locals, module.getattr("hang")?.call0()?)?;
+			PyResult::Ok((module.unbind(), future))
+		})
+		.unwrap();
+		wait_for_events(&module, &["started"]);
+		drop(future);
+		wait_for_events(&module, &["started", "cancelled"]);
+	}
+
+	#[test]
+	fn the_future_resolves_to_what_the_task_returns() {
+		Python::initialize();
+		let future = Python::attach(|py| {
+			let (module, locals) = fixture(py)?;
+			run_task(&locals, module.getattr("answer")?.call0()?)
+		})
+		.unwrap();
+		let runtime = tokio::runtime::Builder::new_current_thread()
+			.build()
+			.unwrap();
+		let answer = runtime.block_on(future).unwrap();
+		assert_eq!(Python::attach(|py| answer.extract::<i64>(py)).unwrap(), 42);
+	}
+}
