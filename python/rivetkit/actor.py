@@ -133,7 +133,10 @@ _CHECK = "rivetkit_check"
 
 
 def _option(default: Any, check: Callable[[dataclasses.Field[Any], Any], None]) -> Any:
-    """A field of `ActorOptions` with `default`, whose value `check` validates."""
+    """A field of `ActorOptions` with `default`, whose value `check` validates. A mapping default
+    goes in through a factory, since Python 3.11 refuses a field default it cannot hash."""
+    if isinstance(default, Mapping):
+        return dataclasses.field(default_factory=lambda: default, metadata={_CHECK: check})
     return dataclasses.field(default=default, metadata={_CHECK: check})
 
 
