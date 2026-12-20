@@ -7,7 +7,7 @@ description: Launch, drive and prove the rivetkit Python SDK the way its users d
 
 The surface is a Python library. A user writes a host script that registers actor classes on a `Registry` and calls `registry.start()`, which starts or reuses a local Rivet engine and joins it. Clients then call the actors through the engine's gateway: HTTP actions, plain HTTP requests to `on_request`, WebSocket connections with events, and the Python client `rivetkit.client.Client`. A second surface, the in-process helper `rivetkit.testing.serve`, has its own tests in `tests/engine/test_testing_serve.py` and is not driven here.
 
-Every command below runs from the repository root of the checkout under test, with that checkout's `.venv` built (`maturin develop` or the README's build steps). The skill lives in `.agent/skills/verify-rivetkit/`, and `.claude/skills/verify-rivetkit` is a symlink to it. The helpers are in `.agent/skills/verify-rivetkit/scripts/`; this file calls that directory `$S`.
+Every command below runs from the repository root of the checkout under test, with that checkout's `.venv` built (`maturin develop` or the build steps in CONTRIBUTING.md). The skill lives in `.agent/skills/verify-rivetkit/`, and `.claude/skills/verify-rivetkit` is a symlink to it. The helpers are in `.agent/skills/verify-rivetkit/scripts/`; this file calls that directory `$S`.
 
 ```sh
 S=.agent/skills/verify-rivetkit/scripts

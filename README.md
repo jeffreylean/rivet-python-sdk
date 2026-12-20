@@ -1,57 +1,107 @@
-# rivetkit for Python
+# Rivet Python SDK
 
-Host [Rivet](https://github.com/rivet-dev/rivet) actors in a Python process. You write an actor as a class, keep its durable data in the actor's SQLite database, and expose methods as actions. Any Rivet client can call those actions through the Rivet gateway, over HTTP or over a WebSocket connection that also receives the actor's events. `rivetkit.client` is such a client, for backends, for other actors and for tests.
+[![CI](https://github.com/jeffreylean/rivet-python-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/jeffreylean/rivet-python-sdk/actions/workflows/ci.yml)
 
-The package has two halves. The Rust half binds `rivetkit-core`, the engine-facing runtime that Rivet's own SDKs use. The Python half runs your actor classes on `asyncio`.
+Write [Rivet](https://rivet.dev) actors in Python. The package is `rivetkit`.
 
-[docs/parity.md](docs/parity.md) compares this SDK with rivetkit 3.1.4 for TypeScript, one capability per row, and lists what it does differently and what it lacks.
+A Rivet actor is a unit of code and data with its own SQLite database, addressed by a name and a key. Rivet creates the actor on the first call for its key and sends every later call to it. The actor sleeps when it is idle, and Rivet wakes it for the next call or a due schedule. [Rivet](https://github.com/rivet-dev/rivet) is open source.
 
-## Requirements
+With this SDK you write an actor as a Python class and expose its methods as actions. Any Rivet client can call the actions through the Rivet gateway, over HTTP or over a WebSocket connection that also receives the actor's events. `rivetkit.client` is such a client, for backends, for other actors and for tests.
 
-- Python 3.10 or later.
-- A Rust toolchain from [rustup](https://rustup.rs). `rust-toolchain.toml` selects the version.
+This is an independent SDK built by the community. It is not an official Rivet project.
 
-`Cargo.toml` pins Rivet's core at 3.1.4. It takes `rivetkit-core` and `rivet-error` from crates.io at exactly that version. To build against another Rivet version, change those two version numbers.
+The package has two halves. The Rust half binds Rivet's `rivetkit-core` 3.1.4, the engine-facing runtime that Rivet's own SDKs use, through [PyO3](https://pyo3.rs). The Python half runs your actor classes on `asyncio`. The SDK follows Rivet's TypeScript SDK 3.1.4. [docs/parity.md](docs/parity.md) compares the two SDKs, one capability per row, and lists what this SDK does differently and what it lacks.
 
-## Build
+## Quick look
 
-1. Create a virtual environment and install the build, test and lint tools:
+This actor keeps a count in its SQLite database and exposes `increment` as an action. `registry.start()` hosts it, and outside production it starts a local Rivet engine on port 6420:
 
-	```sh
-	python3 -m venv .venv
-	.venv/bin/pip install 'maturin>=1.16,<2' 'ruff>=0.15,<0.16' 'mypy>=1.13' cbor2 httpx opentelemetry-api opentelemetry-sdk pytest websockets
-	```
+```python
+from rivetkit import Actor, Registry, action
 
-2. Build the Rust half and install `rivetkit` into the virtual environment:
 
-	```sh
-	.venv/bin/maturin develop
-	```
+class Counter(Actor):
+    async def on_migrate(self, is_new):
+        await self.ctx.sql.execute(
+            "CREATE TABLE IF NOT EXISTS counter (id INTEGER PRIMARY KEY, count INTEGER NOT NULL)"
+        )
 
-	The first build compiles `rivetkit-core` and its dependencies. Run the same command again after you change a `.rs` file.
+    async def on_create(self, input):
+        await self.ctx.sql.execute("INSERT INTO counter (id, count) VALUES (1, 0)")
 
-3. Run the tests. They need no engine:
+    @action
+    async def increment(self, amount=1):
+        result = await self.ctx.sql.execute(
+            "UPDATE counter SET count = count + ? WHERE id = 1 RETURNING count", amount
+        )
+        return result.one()["count"]
 
-	```sh
-	.venv/bin/python -m pytest -q
-	PYO3_PYTHON=$PWD/.venv/bin/python cargo test --lib
-	```
 
-4. Check the format and the lints:
+registry = Registry()
+registry.register("counter", Counter)
+registry.start()
+```
 
-	```sh
-	cargo fmt --check
-	cargo clippy --all-targets -- -D warnings
-	.venv/bin/ruff format --check .
-	.venv/bin/ruff check .
-	.venv/bin/mypy
-	```
+A client in another process calls the counter with key `demo`. Rivet creates that actor on the first call:
 
-	CI runs the same checks in [`.github/workflows/ci.yml`](.github/workflows/ci.yml). It also builds the wheels and the source package described in [Install](#install), runs the tests against each wheel on Python 3.10 to 3.14, and runs the engine tests on Linux x86_64.
+```python
+import asyncio
+
+from rivetkit.client import Client
+
+
+async def main():
+    async with Client("http://127.0.0.1:6420") as client:
+        counter = client.get_or_create("counter", ["demo"])
+        print(await counter.increment(5))
+
+
+asyncio.run(main())
+```
+
+The first run prints `5`, and each later run adds 5.
+
+## Status
+
+- `rivetkit` 0.1.0 is an alpha release. It is not on PyPI. Install it from source or from a wheel that CI builds. See [Install](#install).
+- It runs on CPython 3.10 to 3.14, on Linux with glibc 2.28 or later, Linux with musl 1.2 or later, and macOS. [Install](#install) lists the wheels. Windows and free-threaded Python builds are not supported.
+- [Not yet supported](#not-yet-supported) lists what TypeScript's SDK has and this one lacks.
+
+## Features
+
+- Actors as classes, with sync or async methods as actions. See [Actors and actions](#actors-and-actions).
+- Lifecycle hooks for migration, creation, forks, wake, sleep and destruction. See [Lifecycle hooks](#lifecycle-hooks).
+- A SQLite database in each actor, with transactions. See [SQL](#sql).
+- Connections with params and per-connection hooks, and events sent to subscribed connections. See [Connections](#connections) and [Events](#events).
+- Plain HTTP requests and plain WebSockets, served by the actor. See [Plain HTTP](#plain-http) and [Plain WebSockets](#plain-websockets).
+- Schedules and cron jobs that survive sleep and restarts. See [Schedules](#schedules) and [Cron jobs](#cron-jobs).
+- Background work that runs after an action returns, with or without keeping the actor awake. See [Background work](#background-work).
+- Errors with a code and metadata that reach the client. See [Errors](#errors).
+- A client for backends, for tests and for calls from one actor to another. See [Client](#client) and [Calling other actors](#calling-other-actors).
+- Forks of an actor, with a copy of its database. See [Forking](#forking).
+- A test helper that serves a registry inside a test. See [Testing](#testing).
+- Health checks, Prometheus metrics, structured logs and OpenTelemetry traces. See [Running in production](#running-in-production).
 
 ## Install
 
-The package is not on PyPI. Each CI run uploads these wheels and a source package as workflow artifacts:
+The package is not on PyPI. Install it from source, or from a wheel that CI builds.
+
+### From source
+
+Installing from source compiles the Rust half, `rivetkit-core` included, so the machine needs a Rust toolchain from [rustup](https://rustup.rs).
+
+```sh
+git clone https://github.com/jeffreylean/rivet-python-sdk
+cd rivet-python-sdk
+python3 -m venv .venv
+.venv/bin/pip install .
+```
+
+To install into another project's environment, run that environment's pip on the checkout, such as `/path/to/app/.venv/bin/pip install /path/to/rivet-python-sdk`.
+
+### From a wheel
+
+Each CI run uploads these wheels and a source package as workflow artifacts:
 
 | Platform | Wheel tag | Runs on |
 | --- | --- | --- |
@@ -64,37 +114,38 @@ The package is not on PyPI. Each CI run uploads these wheels and a source packag
 
 Each wheel is named `rivetkit-0.1.0-cp310-abi3-<tag>.whl`. It uses CPython's stable ABI, so one wheel serves Python 3.10 and later. CI tests each one on Python 3.10 to 3.14, the musl wheels in Alpine's Python images. Free-threaded Python builds, such as 3.14t, cannot load it. On Intel Macs, pip builds the `cbor2` dependency from source, because `cbor2` 6.3 publishes no wheel for them, so that machine needs a Rust toolchain from rustup.
 
-To build a wheel yourself:
-
-1. Build it with the tools from [Build](#build). On macOS:
-
-	```sh
-	.venv/bin/maturin build --release
-	```
-
-	On Linux, build against glibc 2.28 with zig, as CI does. Without `--zig`, the wheel needs a glibc at least as new as the build machine's:
-
-	```sh
-	.venv/bin/pip install 'ziglang==0.17.1'
-	.venv/bin/maturin build --release --zig --compatibility manylinux_2_28
-	```
-
-	For musl, run `rustup target add x86_64-unknown-linux-musl` and build with `--zig --compatibility musllinux_1_2 --target x86_64-unknown-linux-musl`. zig cross-compiles, so this works on macOS too.
-
-	The wheel lands in `target/wheels`, built for the build machine's CPU. To build for another CPU, run `rustup target add <target>` and add `--target <target>`, with a target such as `aarch64-unknown-linux-gnu` or `x86_64-apple-darwin`.
-
-2. Install it with the other environment's pip. pip also installs `cbor2`, `httpx`, `opentelemetry-api` and `websockets`:
-
-	```sh
-	/path/to/app/.venv/bin/pip install target/wheels/rivetkit-0.1.0-cp310-abi3-*.whl
-	```
-
-On any other platform, install the source package. Installing it compiles the Rust half, so that machine needs a Rust toolchain from rustup:
+From a run of the [CI workflow](https://github.com/jeffreylean/rivet-python-sdk/actions/workflows/ci.yml), download the artifact for your platform, such as `wheel-linux-x86_64`. GitHub asks you to sign in to download it. Unzip it and install the wheel with pip, which also installs `cbor2`, `httpx`, `opentelemetry-api` and `websockets`:
 
 ```sh
-.venv/bin/maturin sdist
-/path/to/app/.venv/bin/pip install target/wheels/rivetkit-0.1.0.tar.gz
+/path/to/app/.venv/bin/pip install rivetkit-0.1.0-cp310-abi3-*.whl
 ```
+
+To build a wheel yourself, see [Build a wheel](CONTRIBUTING.md#build-a-wheel).
+
+## Quickstart
+
+1. Install `rivetkit` from source into the checkout's `.venv`, as [From source](#from-source) shows.
+
+2. Start the host of the counter in [`examples/counter.py`](examples/counter.py), the full version of the actor in [Quick look](#quick-look):
+
+	```sh
+	RIVETKIT_ENGINE_AUTO_DOWNLOAD=1 RIVETKIT_STORAGE_PATH=/tmp/rivet-demo \
+		.venv/bin/python examples/counter.py
+	```
+
+	The host downloads the Rivet engine on the first run, starts it on port 6420 and joins it. [Counter](#counter) describes these variables.
+
+3. In a second terminal, in the checkout, save the client from [Quick look](#quick-look) as `call_counter.py` and run it:
+
+	```sh
+	.venv/bin/python call_counter.py
+	```
+
+	It prints `5`.
+
+4. Press Ctrl+C in the first terminal to stop the host.
+
+[Run the examples](#run-the-examples) walks through each example, with calls over HTTP, WebSockets and `rivetkit.client`.
 
 ## Run the examples
 
@@ -1241,3 +1292,7 @@ Of the span's trace flags, a call sends only the sampled flag. The OpenTelemetry
 - In the client: the BARE encoding, queues, the SSE transport, and typed clients.
 - Serverless hosts. Rivet 3.1.4 disables serverless, so a host is always a node. See [Running in production](#running-in-production).
 - Platforms other than the six in [Install](#install): Linux with glibc 2.28 or later and Linux with musl 1.2 or later, each on x86_64 and aarch64, and macOS on Apple silicon and Intel. Nothing covers Windows or free-threaded Python. The CI workflow that builds and tests these wheels has not run yet.
+
+## Contributing
+
+[CONTRIBUTING.md](CONTRIBUTING.md) shows how to build the package from a checkout, run the unit, engine and differential tests, and run the checks that CI runs.
