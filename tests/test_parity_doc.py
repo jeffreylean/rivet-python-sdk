@@ -3,7 +3,8 @@
 The doc cites this repository's tests and code as evidence. These tests fail when a cited test,
 file or symbol no longer exists, when a reference to this repository's code carries a line number,
 which goes stale with every change, or when a row's status is not one of the four the doc defines.
-References into Rivet's TypeScript, napi and core sources point at release 3.1.4 and are not
+They also fail when a difference that tests/parity/expected.py says the doc records is not the
+TypeScript column of a DIVERGENCE row. References into Rivet's TypeScript, napi and core sources point at release 3.1.4 and are not
 checked here.
 """
 
@@ -11,6 +12,7 @@ from __future__ import annotations
 
 import ast
 import re
+import runpy
 from pathlib import Path
 
 import pytest
@@ -108,3 +110,13 @@ def test_each_cited_symbol_exists_in_its_file(path, symbol):
     else:
         last = symbol.rsplit(".", 1)[-1]
         assert re.search(rf"\b{re.escape(last)}\b", file.read_text(encoding="utf-8"))
+
+
+def expected_rows() -> list[str]:
+    documented = runpy.run_path(str(ROOT / "tests/parity/expected.py"))["DOCUMENTED"]
+    return sorted({row.typescript for paths in documented.values() for row in paths.values()})
+
+
+@pytest.mark.parametrize("typescript", expected_rows())
+def test_each_documented_difference_of_the_differential_tests_is_a_divergence_row(typescript):
+    assert [cells for cells in rows() if cells[:1] == [typescript] and cells[2] == "DIVERGENCE"]
