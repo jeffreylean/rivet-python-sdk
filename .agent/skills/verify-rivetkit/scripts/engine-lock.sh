@@ -3,9 +3,10 @@
 # Runs <command> while holding the machine-wide engine lock, because every local Rivet engine
 # binds the same ports (6420 and 6421). Waits while another live process holds the lock, takes
 # over a lock whose holder died, and refuses to run when something outside the lock already
-# serves port 6420. Core starts the local engine detached, so it outlives the command; when the
-# command ends, the engine it started is stopped by PID. RIVETKIT_ENGINE_LOCK names the lock
-# directory.
+# serves port 6420. A host stops the engine it started only when its actors stop within the
+# 4-second local shutdown cap; past it the host exits first, and on macOS the engine outlives it.
+# So when the command ends, an engine it started is stopped by PID. RIVETKIT_ENGINE_LOCK names
+# the lock directory.
 LOCK=${RIVETKIT_ENGINE_LOCK:-/tmp/rivetkit-engine.lock}
 if [ $# -eq 0 ]; then
 	echo "usage: engine-lock.sh <command> [args...]" >&2

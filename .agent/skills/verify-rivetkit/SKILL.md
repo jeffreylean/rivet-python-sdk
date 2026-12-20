@@ -17,7 +17,7 @@ S=.agent/skills/verify-rivetkit/scripts
 
 The local engine always binds `127.0.0.1:6420` (API and gateway) and `6421`. Only one engine runs per machine, and every checkout's engine suite, differential tests and verification runs share those ports. Never drive an engine that another run started.
 
-- Run every command that starts an engine under `$S/engine-lock.sh`. It takes the lock directory `$RIVETKIT_ENGINE_LOCK` (default `/tmp/rivetkit-engine.lock`), waits while a live process holds it, takes over a lock whose holder died, and refuses with exit code 3 when port 6420 is already served outside the lock. Core starts the engine detached, so it outlives the command that started it: when the command ends, `engine-lock.sh` stops the engine it started, by PID, before releasing the lock.
+- Run every command that starts an engine under `$S/engine-lock.sh`. It takes the lock directory `$RIVETKIT_ENGINE_LOCK` (default `/tmp/rivetkit-engine.lock`), waits while a live process holds it, takes over a lock whose holder died, and refuses with exit code 3 when port 6420 is already served outside the lock. A host stops the engine it started only when its actors stop within the 4-second local shutdown cap. Past the cap the host exits first, and on macOS nothing then stops the engine, so it serves every later run. When the command ends, `engine-lock.sh` therefore stops the engine it started, by PID, before releasing the lock.
 - When another tool on this machine guards the engine with its own lock directory, point `RIVETKIT_ENGINE_LOCK` at that directory so both wait for each other.
 - `verify.py launch` refuses with exit code 3 when this checkout already has a launched run.
 
