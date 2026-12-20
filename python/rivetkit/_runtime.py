@@ -330,7 +330,8 @@ class _Server:
     async def websocket(self, event: _protocol.WebSocketEvent) -> None:
         """Runs `on_websocket` for the life of a plain WebSocket. When it returns, the socket
         closes with 1000; when it raises, with 1011 and the error's `group.code`, as core closes
-        a socket whose open failed."""
+        a socket whose open failed. An exception that is not a `RivetError` gives
+        `rivetkit.internal_error`, the reason a TypeScript actor's socket closes with."""
         hook = "on_websocket"
         if not _overrides(self.definition, hook):
             event.fail(not_configured("websocket handler"))
@@ -355,7 +356,7 @@ class _Server:
                 if isinstance(exc, RivetError):
                     await socket.close(1011, f"{exc.group}.{exc.code}")
                 else:
-                    await socket.close(1011, "core.internal_error")
+                    await socket.close(1011, "rivetkit.internal_error")
             else:
                 await socket.close()
         finally:

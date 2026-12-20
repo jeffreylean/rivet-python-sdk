@@ -74,7 +74,7 @@ def test_a_non_public_error_arrives_as_rivet_error_without_its_text(host, key):
 
     error = run(body)
     assert not isinstance(error, UserError)
-    assert (error.group, error.code) == ("core", "internal_error")
+    assert (error.group, error.code) == ("rivetkit", "internal_error")
     assert "secret-detail-7f3a" not in str(error)
 
 

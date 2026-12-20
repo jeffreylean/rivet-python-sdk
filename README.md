@@ -513,7 +513,7 @@ The body arrives as the client sends it, so `on_request` can start before the up
 
 Each request is a connection of its own. `on_before_connect` gets the JSON of the `x-rivet-conn-params` header as `params`, or `None`. `on_connect` runs before `on_request`, `self.ctx.conn` and `self.ctx.request` are set inside it, and the connection closes when the response is complete: for a streamed body, when the body ends. A refusing hook fails the request with its error.
 
-`on_request` has the `action_timeout` limit and fails with code `action_timed_out` past it. A streamed body has no limit. Errors reach the client as they do from an action: a `UserError` as HTTP 400, anything else as HTTP 500 with code `internal_error`. A result that is not a `Response` is a `TypeError`. When the client leaves during a streamed body, the runtime stops the body and closes it, so the `finally` block of an async generator runs. A body that raises ends the stream with an error and is logged.
+`on_request` has the `action_timeout` limit and fails with code `action_timed_out` past it. A streamed body has no limit. Errors reach the client as they do from an action: a `UserError` as HTTP 400, anything else as HTTP 500 with group `rivetkit` and code `internal_error`. A result that is not a `Response` is a `TypeError`. When the client leaves during a streamed body, the runtime stops the body and closes it, so the `finally` block of an async generator runs. A body that raises ends the stream with an error and is logged.
 
 Rivet's inspector answers each request whose path starts with `/inspector/` itself, so such a request never reaches `on_request`. Most inspector routes answer HTTP 401 without the actor's inspector token. The inspector's run action, `POST /inspector/action/{name}`, calls the action through a connection without params, so `on_before_connect`, `on_connect` and `on_disconnect` run for it, and a hook that refuses the connection fails the call with HTTP 500 and the hook's error. Rivet's TypeScript runtime runs the action without them. An admin tool of your own that calls actions with the client and an admin credential in `params` works the same with both runtimes.
 
@@ -545,7 +545,7 @@ A `WebSocket` has:
 | `await close(code=1000, reason="")` | Closes the socket. Later calls do nothing. |
 | `close_code`, `close_reason` | The first close, by either side, or `None` while the socket is open. |
 
-When `on_websocket` returns, the runtime closes the socket with code 1000 if it is still open. A `WebSocketClosed` it lets out of `send` or `recv` ends it the same way, without a log line. When it raises anything else, the runtime logs the error and closes the socket with code 1011 and the reason `{group}.{code}`, `core.internal_error` for an exception that is not a `RivetError`. Without `on_websocket`, a socket closes at once with code 1011 and reason `actor.not_configured`.
+When `on_websocket` returns, the runtime closes the socket with code 1000 if it is still open. A `WebSocketClosed` it lets out of `send` or `recv` ends it the same way, without a log line. When it raises anything else, the runtime logs the error and closes the socket with code 1011 and the reason `{group}.{code}`, `rivetkit.internal_error` for an exception that is not a `RivetError`. Without `on_websocket`, a socket closes at once with code 1011 and reason `actor.not_configured`.
 
 The actor's close code and reason reach the client. The client's do not reach the actor with Rivet engine 3.1.4: when the client closes the socket, the actor reads code 1001 and reason `gateway disconnected`, whatever the client sent.
 
@@ -761,7 +761,7 @@ class Ticker(Actor):
 ### Errors
 
 - Raise `UserError(message, code="...", metadata=...)` to send an error to the client. The client gets HTTP 400 with group `user`, the code, the message, and the metadata.
-- Any other exception from an action reaches the client as HTTP 500 with code `internal_error`, and the runtime logs its traceback.
+- Any other exception from an action reaches the client as HTTP 500 with group `rivetkit`, code `internal_error` and the message `An internal error occurred`, as from a TypeScript actor, and the runtime logs its traceback. An exception from a connection hook reaches the client the same way, also over a connection's WebSocket, where Rivet's TypeScript runtime sends the exception's text.
 - `RivetError(group, code, message, metadata=...)` is a structured error. Errors from Rivet arrive as `RivetError`. Metadata must be JSON-serializable.
 - When an action runs past `action_timeout`, the client gets HTTP 408 with code `action_timed_out`. An async action is also cancelled.
 - `rivetkit.client` raises the error an actor sent as `RivetError`, or as `UserError` for group `user`, so `except UserError` catches it on the client as it does in the actor.

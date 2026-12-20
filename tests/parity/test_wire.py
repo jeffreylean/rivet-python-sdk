@@ -65,6 +65,7 @@ ACTIONS: dict[str, tuple[str, Any, Any]] = {
     "internal-error": ("explode", [], None),
     "conn-params": ("params", [], {"token": "abc", "n": 1}),
     "conn-refused": ("params", [], {"reject": "no entry"}),
+    "conn-crash": ("params", [], {"crash": True}),
     "action-timeout": ("slow", [], None),
 }
 
@@ -78,6 +79,7 @@ REQUESTS: dict[str, tuple[str, dict[str, Any]]] = {
     ),
     "params": ("/echo", {"params": {"token": "abc"}}),
     "refused": ("/echo", {"params": {"reject": "no entry"}}),
+    "conn-crash": ("/echo", {"params": {"crash": True}}),
     "text": ("/text", {}),
     "json": ("/json", {}),
     "bytes": ("/bytes", {}),
@@ -165,6 +167,7 @@ def websocket_without_handler(twin: Twin, key: str) -> Any:
 SOCKETS = {
     "connection": lambda twin, key: connection(twin, key, {"who": "conn"}),
     "connection-refused": lambda twin, key: connection(twin, key, {"reject": "no entry"}),
+    "connection-crash": lambda twin, key: connection(twin, key, {"crash": True}),
     "websocket-without-handler": websocket_without_handler,
 }
 

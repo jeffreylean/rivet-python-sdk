@@ -18,6 +18,8 @@ class Twin(Actor):
             raise UserError(
                 "this twin is closed", code="closed", metadata={"reason": params["reject"]}
             )
+        if isinstance(params, dict) and params.get("crash"):
+            raise RuntimeError("secret-detail-7f3a")
 
     async def on_request(self, request):
         path = request.path

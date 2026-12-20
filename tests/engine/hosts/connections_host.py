@@ -20,6 +20,8 @@ class Room(Actor):
     def on_before_connect(self, params):
         if isinstance(params, dict) and params.get("reject"):
             raise UserError("this room is closed", code="room_closed", metadata=params)
+        if isinstance(params, dict) and params.get("crash"):
+            raise RuntimeError("secret-detail-7f3a")
         self._saw("on_before_connect")
 
     def on_connect(self, conn):

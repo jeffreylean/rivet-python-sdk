@@ -33,6 +33,9 @@ const twin = actor({
 				metadata: { reason: params.reject },
 			});
 		}
+		if (params?.crash) {
+			throw new Error("secret-detail-7f3a");
+		}
 	},
 	onRequest: async (c, request) => {
 		const url = new URL(request.url);

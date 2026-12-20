@@ -25,6 +25,16 @@ def test_on_before_connect_rejects_a_websocket_with_its_error(host, key):
         assert reason.startswith("user.room_closed")
 
 
+def test_an_exception_in_a_connection_hook_reaches_a_websocket_without_its_text(host, key):
+    with Connection("room", key, params={"crash": True}) as crashed:
+        tag, error = crashed.receive()
+        assert tag == "Error"
+        assert (error["group"], error["code"]) == ("rivetkit", "internal_error")
+        assert error["message"] == "An internal error occurred"
+        assert "secret-detail-7f3a" not in str(error)
+        assert crashed.closed() == (1011, "rivetkit.internal_error")
+
+
 def test_both_clients_are_in_conns_until_one_leaves(host, key):
     with Connection("room", key) as ann:
         ann.init()

@@ -32,7 +32,8 @@ def test_user_error_is_400_with_code_and_metadata(host, key):
 def test_plain_exception_is_500_internal_error_without_its_text(host, key):
     status, body = call("echo", "explode", key)
     assert status == 500
-    assert body["code"] == "internal_error"
+    assert (body["group"], body["code"]) == ("rivetkit", "internal_error")
+    assert body["message"] == "An internal error occurred"
     assert "secret-detail-7f3a" not in str(body)
 
 

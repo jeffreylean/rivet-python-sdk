@@ -137,7 +137,7 @@ def test_a_handler_that_returns_closes_the_socket_with_1000(sync):
 @pytest.mark.parametrize(
     ("error", "reason"),
     [
-        (ValueError("boom"), "core.internal_error"),
+        (ValueError("boom"), "rivetkit.internal_error"),
         (UserError("no", code="denied"), "user.denied"),
         (RivetError("chat", "full", "full"), "chat.full"),
     ],

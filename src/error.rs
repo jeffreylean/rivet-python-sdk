@@ -57,18 +57,31 @@ fn build_py_err(py: Python<'_>, error: &anyhow::Error) -> PyResult<PyErr> {
 }
 
 /// Python to Rust: a `RivetError` becomes a structured error with its group, code, message and
-/// metadata. Any other exception becomes an unstructured error, which core reports to clients as
-/// `internal_error`.
+/// metadata. Any other exception becomes `rivetkit/internal_error` with core's fixed message, as a
+/// TypeScript actor's exception does (`deconstructError` in rivetkit's `common/utils.ts`). Its
+/// type and text ride along as context, so they reach this process's logs and never a client,
+/// even where core sends a structured error's message as it is.
 pub(crate) fn to_core_error(exc: &Bound<'_, PyAny>) -> anyhow::Error {
-	match structured_error(exc) {
-		Ok(Some(error)) => anyhow::Error::new(error),
-		Ok(None) => anyhow::anyhow!(describe(exc)),
-		Err(failure) => anyhow::anyhow!(
+	let detail = match structured_error(exc) {
+		Ok(Some(error)) => return anyhow::Error::new(error),
+		Ok(None) => describe(exc),
+		Err(failure) => format!(
 			"{}; converting it failed: {}",
 			describe(exc),
 			describe(failure.value(exc.py()))
 		),
-	}
+	};
+	anyhow::Error::new(RivetError {
+		kind: RivetErrorKind::Dynamic {
+			group: "rivetkit".to_owned(),
+			code: INTERNAL_ERROR.code.to_owned(),
+			default_message: INTERNAL_ERROR.default_message.to_owned(),
+		},
+		meta: None,
+		message: None,
+		actor: None,
+	})
+	.context(detail)
 }
 
 /// The error a `PyErr` carries, converted with [`to_core_error`].

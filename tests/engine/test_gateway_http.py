@@ -62,7 +62,10 @@ def test_errors_from_on_request_reach_the_client(host, key):
     for path in ("/crash", "/not-a-response"):
         status, _, body = fetch("echo", key, path)
         assert status == 500, (path, body)
-        assert json.loads(body)["code"] == "internal_error"
+        assert (json.loads(body)["group"], json.loads(body)["code"]) == (
+            "rivetkit",
+            "internal_error",
+        )
 
 
 def test_params_reach_on_before_connect_and_the_hooks_run_once_around_the_request(host, key):

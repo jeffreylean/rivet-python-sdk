@@ -81,4 +81,4 @@ def test_connection_params_that_do_not_decode_fail_the_call_at_once(host, key):
     status, body = call("mirror", "reflect", key, params=["$Foo", 1])
     assert time.monotonic() - started < 5
     assert status == 500
-    assert (body["group"], body["code"]) == ("core", "internal_error")
+    assert (body["group"], body["code"]) == ("rivetkit", "internal_error")

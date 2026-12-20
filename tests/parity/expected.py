@@ -33,20 +33,21 @@ NO_WEBSOCKET_HANDLER = Row(
     "(`napi/napi_actor_events.rs:647`)"
 )
 
+HOOK_EXCEPTION_TEXT = Row(
+    "An exception in a connection hook reaches a connection's WebSocket with its text "
+    "(`core/registry/websocket.rs:209`)"
+)
+
 DOCUMENTED: dict[str, dict[str, Row]] = {
     "websocket:websocket-without-handler": {
         ".closed": NO_WEBSOCKET_HANDLER,
         ".open after 3 s": NO_WEBSOCKET_HANDLER,
     },
+    "websocket:connection-crash": {".first[1].message": HOOK_EXCEPTION_TEXT},
 }
 
 # Findings: differences that no DIVERGENCE row records.
 
-INTERNAL_ERROR_GROUP = Finding(
-    "An exception that is not a RivetError reaches the client as `rivetkit.internal_error` from "
-    "the TypeScript actor and as `core.internal_error` from the Python actor. The PARITY row "
-    "'Any other error reaches the client as `internal_error`' checks the code alone."
-)
 UNDEFINED = Finding(
     "A TypeScript action that returns nothing, or echoes an `undefined` it was sent, answers "
     '`["$Undefined", 0]`; Python has no `undefined`, so its actor answers `null`. A TypeScript '
@@ -104,12 +105,8 @@ FINDINGS: dict[str, dict[str, Finding]] = {
         ".body.output[11]": WIDE_INTEGER,
         ".body.output[13]": WHOLE_FLOAT,
     },
-    "action:echo-unknown-tag:json": {".body.group": INTERNAL_ERROR_GROUP},
-    "action:echo-unknown-tag:cbor": {".body.group": INTERNAL_ERROR_GROUP},
     "action:returns-nothing:json": {".body.output": UNDEFINED},
     "action:returns-nothing:cbor": {".body.output": UNDEFINED},
-    "action:internal-error:json": {".body.group": INTERNAL_ERROR_GROUP},
-    "action:internal-error:cbor": {".body.group": INTERNAL_ERROR_GROUP},
     **{
         f"action:extra-args:{encoding}": dict.fromkeys(
             (*ARGUMENT_ERROR, ".body.actor", ".body.output"), EXTRA_ARGS
@@ -128,16 +125,11 @@ FINDINGS: dict[str, dict[str, Finding]] = {
         for scenario in ("get", "post", "put-json", "params", "json", "bytes", "status-and-headers")
     },
     "request:text": {**FRAMING, ".headers.content-type": TEXT_TYPE},
-    "request:crash": {
-        ".body.group": INTERNAL_ERROR_GROUP,
-        ".headers.content-length": INTERNAL_ERROR_GROUP,
-    },
     # A connection over the gateway's JSON protocol.
     "websocket:connection": {
         ".echo[1].output[6]": UNDEFINED,
         ".echo[1].output[7]": WIDE_INTEGER,
         ".echo[1].output[9]": WHOLE_FLOAT,
-        ".explode[1].group": INTERNAL_ERROR_GROUP,
     },
     # The Python client.
     **{
@@ -149,7 +141,6 @@ FINDINGS: dict[str, dict[str, Finding]] = {
                 ".returned.dict[0][1][7].float": WHOLE_FLOAT,
                 ".returned.dict[0][1][7].int": WHOLE_FLOAT,
             },
-            "internal-error": {".raised.group": INTERNAL_ERROR_GROUP},
         }.items()
     },
     # The TypeScript client.
@@ -161,14 +152,11 @@ FINDINGS: dict[str, dict[str, Finding]] = {
         ".returned.object[0][1][5].bigint": WIDE_INTEGER,
         ".returned.object[0][1][5].number": WIDE_INTEGER,
     },
-    # In CBOR the TypeScript client does not escape `["$USD", 5]`, so both twins fail to read it.
-    "typescript-client:dollar-array:cbor": {".raised.group": INTERNAL_ERROR_GROUP},
     **{
         f"typescript-client:{scenario}:{encoding}": paths
         for encoding in ("json", "cbor", "bare")
         for scenario, paths in {
             "returns-nothing": {".returned": UNDEFINED},
-            "internal-error": {".raised.group": INTERNAL_ERROR_GROUP},
         }.items()
     },
     **{

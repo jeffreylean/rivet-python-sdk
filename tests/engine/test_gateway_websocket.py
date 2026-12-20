@@ -79,7 +79,7 @@ def test_a_handler_that_returns_closes_with_1000(host, key):
 
 def test_a_handler_that_raises_closes_with_1011(host, key):
     with RawSocket("echo", key, "/raise") as socket:
-        assert socket.closed() == (1011, "core.internal_error")
+        assert socket.closed() == (1011, "rivetkit.internal_error")
 
 
 def test_the_actors_close_code_and_reason_reach_the_client(host, key):
