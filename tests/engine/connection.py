@@ -9,7 +9,7 @@ import urllib.parse
 from contextlib import ExitStack
 from typing import Any, TypeVar
 
-from gateway import PORT, TOKEN, actor_path, query
+from gateway import POOL, PORT, TOKEN, actor_path, query
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
 
@@ -58,11 +58,13 @@ class _Socket:
 
 
 class Connection(_Socket):
-    """One client connection to the actor with `key`."""
+    """One client connection to the actor with `key` in `pool`."""
 
-    def __init__(self, actor: str, key: str, *, params: Any = None) -> None:
+    def __init__(self, actor: str, key: str, *, params: Any = None, pool: str = POOL) -> None:
         super().__init__(
-            f"/gateway/{actor}/connect?{query(key)}", ["rivet", "rivet_encoding.json"], params
+            f"/gateway/{actor}/connect?{query(key, pool=pool)}",
+            ["rivet", "rivet_encoding.json"],
+            params,
         )
         self._last_id = 0
 
@@ -107,11 +109,13 @@ class Connection(_Socket):
 
 
 class RawSocket(_Socket):
-    """A plain WebSocket to the `on_websocket` of the actor with `key`; `path` follows
-    `/websocket`."""
+    """A plain WebSocket to the `on_websocket` of the actor with `key` in `pool`; `path`
+    follows `/websocket`."""
 
-    def __init__(self, actor: str, key: str, path: str = "", *, params: Any = None) -> None:
-        super().__init__(actor_path(actor, key, "websocket", path), ["rivet"], params)
+    def __init__(
+        self, actor: str, key: str, path: str = "", *, params: Any = None, pool: str = POOL
+    ) -> None:
+        super().__init__(actor_path(actor, key, "websocket", path, pool), ["rivet"], params)
 
     def send(self, message: str | bytes) -> None:
         self._ws.send(message)

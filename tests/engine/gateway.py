@@ -21,6 +21,7 @@ import cbor2
 PORT = int(os.environ.get("RIVET_RUN_ENGINE_PORT", "6420"))
 BASE_URL = f"http://127.0.0.1:{PORT}"
 TOKEN = "default"
+POOL = "default"
 
 
 class Host:
@@ -67,19 +68,44 @@ class Host:
         self.start()
 
 
-def query(key: str, input: Any = None) -> str:
-    """The `rvt-*` query that gets or creates the actor with `key`. `input` reaches `on_create`
-    when the request creates the actor."""
+def query(key: str, input: Any = None, pool: str = POOL) -> str:
+    """The `rvt-*` query that gets or creates the actor with `key` in `pool`. `input` reaches
+    `on_create` when the request creates the actor."""
     params = {
         "rvt-namespace": "default",
         "rvt-method": "getOrCreate",
         "rvt-key": key,
-        "rvt-pool": "default",
+        "rvt-pool": pool,
     }
     if input is not None:
         # The gateway takes CBOR in URL-safe base64 without padding.
         params["rvt-input"] = base64.urlsafe_b64encode(cbor2.dumps(input)).rstrip(b"=").decode()
     return urllib.parse.urlencode(params)
+
+
+def post_action(
+    actor: str,
+    action: str,
+    key: str,
+    body: bytes,
+    *,
+    input: Any = None,
+    params: Any = None,
+    headers: Mapping[str, str] | None = None,
+    pool: str = POOL,
+) -> tuple[int, dict[str, str], bytes]:
+    """Posts `body` to `action` as it is. Returns the status, the headers with lowercase names,
+    and the body."""
+    sent = {"x-rivet-token": TOKEN, **(headers or {})}
+    if params is not None:
+        sent["x-rivet-conn-params"] = json.dumps(params)
+    request = urllib.request.Request(
+        f"{BASE_URL}/gateway/{actor}/action/{action}?{query(key, input, pool)}",
+        data=body,
+        headers=sent,
+        method="POST",
+    )
+    return _read(lambda: urllib.request.urlopen(request, timeout=60))
 
 
 def call(
@@ -91,27 +117,23 @@ def call(
     params: Any = None,
     headers: Mapping[str, str] | None = None,
 ) -> tuple[int, Any]:
-    headers = {"x-rivet-token": TOKEN, "content-type": "application/json", **(headers or {})}
-    if params is not None:
-        headers["x-rivet-conn-params"] = json.dumps(params)
-    request = urllib.request.Request(
-        f"{BASE_URL}/gateway/{actor}/action/{action}?{query(key, input)}",
-        data=json.dumps({"args": list(args)}).encode(),
-        headers=headers,
-        method="POST",
+    status, _, body = post_action(
+        actor,
+        action,
+        key,
+        json.dumps({"args": list(args)}).encode(),
+        input=input,
+        params=params,
+        headers={"content-type": "application/json", **(headers or {})},
     )
-    try:
-        with urllib.request.urlopen(request, timeout=60) as response:
-            return response.status, json.loads(response.read())
-    except urllib.error.HTTPError as error:
-        return error.code, json.loads(error.read())
+    return status, json.loads(body)
 
 
-def actor_path(actor: str, key: str, route: str, path: str = "/") -> str:
-    """The gateway path of `route`, `request` or `websocket`, on the actor with `key`, then
-    `path`. A query in `path` goes beside the `rvt-*` query."""
+def actor_path(actor: str, key: str, route: str, path: str = "/", pool: str = POOL) -> str:
+    """The gateway path of `route`, `request` or `websocket`, on the actor with `key` in
+    `pool`, then `path`. A query in `path` goes beside the `rvt-*` query."""
     separator = "&" if "?" in path else "?"
-    return f"/gateway/{actor}/{route}{path}{separator}{query(key)}"
+    return f"/gateway/{actor}/{route}{path}{separator}{query(key, pool=pool)}"
 
 
 def open_request(
@@ -123,6 +145,7 @@ def open_request(
     headers: dict[str, str] | None = None,
     body: bytes | None = None,
     params: Any = None,
+    pool: str = POOL,
 ) -> Any:
     """Sends a plain request and returns the response unread, for a streamed body: a
     `http.client.HTTPResponse` to close, or use in a `with` block. An error status raises
@@ -131,7 +154,7 @@ def open_request(
     if params is not None:
         sent["x-rivet-conn-params"] = json.dumps(params)
     request = urllib.request.Request(
-        BASE_URL + actor_path(actor, key, "request", path),
+        BASE_URL + actor_path(actor, key, "request", path, pool),
         data=body,
         headers=sent,
         method=method,
@@ -144,8 +167,12 @@ def fetch(
 ) -> tuple[int, dict[str, str], bytes]:
     """Sends a plain request to the actor's `on_request`, with the options of `open_request`.
     Returns the status, the headers with lowercase names, and the body."""
+    return _read(lambda: open_request(actor, key, path, **kwargs))
+
+
+def _read(send: Callable[[], Any]) -> tuple[int, dict[str, str], bytes]:
     try:
-        response = open_request(actor, key, path, **kwargs)
+        response = send()
     except urllib.error.HTTPError as error:
         response = error
     with response:
