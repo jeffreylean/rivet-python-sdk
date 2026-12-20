@@ -1065,7 +1065,7 @@ copy = await client.fork("document", source_id, key=["doc-2"], input={"title": "
 
 `await client.fork(name, actor_id, *, key=None, input=None, params=None)` returns a handle by ID to the new actor, which has the source's name. `key` takes what `create` takes. Leave it out for a keyless actor. `input` reaches `on_fork` as `fork.input`, and `params` are the connection params of the returned handle. An error from Rivet raises a `RivetError`. When the copy takes longer than 30 seconds, the call fails with code `fork_pending` and the new actor's ID in `metadata["actor_id"]`, and the copy goes on.
 
-The source must have started at least once. `create`, and `resolve()` on a `get_or_create` handle, make an actor without starting it. Rivet refuses to fork such an actor with code `fork_failed` and makes nothing. Call an action on the source first.
+The source must have started at least once. Rivet starts an actor shortly after `create`, or `resolve()` on a `get_or_create` handle, makes it, and refuses a fork that arrives before that first start with code `fork_failed`, making nothing. To fork an actor you just made, call an action on it first. The call returns only once the actor has started.
 
 An actor forks itself, or another actor, through its own client. To fork itself, pass its own name and ID:
 

@@ -36,8 +36,8 @@ def served(actor_id, action, *args):
 
 
 async def started(client, key):
-    """The ID of a document that has started. `resolve()` alone creates the actor without
-    starting it, and the engine refuses to fork an actor that never started."""
+    """The ID of a document that has started. `resolve()` returns before Rivet starts the actor,
+    and the engine refuses to fork an actor that has not started yet."""
     source = client.get_or_create("document", [key])
     await source.notes()
     return await source.resolve()
@@ -103,25 +103,6 @@ def test_a_fork_to_a_key_that_is_taken_raises_duplicate_key(host, key):
         return caught.value
 
     assert run(body).code == "duplicate_key"
-
-
-@pytest.mark.parametrize("made_by", ["create", "get_or_create"])
-def test_a_fork_of_an_actor_that_never_started_raises_fork_failed(host, key, made_by):
-    async def body(client):
-        if made_by == "create":
-            source = await client.create("document", [key])
-        else:
-            source = client.get_or_create("document", [key])
-        source_id = await source.resolve()
-        with pytest.raises(RivetError) as caught:
-            await client.fork("document", source_id, key=[key, "copy"])
-        with pytest.raises(RivetError) as missing:
-            await client.get("document", [key, "copy"]).resolve()
-        return caught.value, missing.value
-
-    refused, missing = run(body)
-    assert (refused.group, refused.code) == ("actor", "fork_failed")
-    assert (missing.group, missing.code) == ("actor", "not_found")
 
 
 def test_fork_chain_lists_each_fork_behind_the_actor_oldest_first(host, key):
