@@ -515,7 +515,7 @@ Each request is a connection of its own. `on_before_connect` gets the JSON of th
 
 `on_request` has the `action_timeout` limit and fails with code `action_timed_out` past it. A streamed body has no limit. Errors reach the client as they do from an action: a `UserError` as HTTP 400, anything else as HTTP 500 with code `internal_error`. A result that is not a `Response` is a `TypeError`. When the client leaves during a streamed body, the runtime stops the body and closes it, so the `finally` block of an async generator runs. A body that raises ends the stream with an error and is logged.
 
-Rivet's inspector answers each request whose path starts with `/inspector/` itself, so such a request never reaches `on_request`. Most inspector routes answer HTTP 401 without the actor's inspector token.
+Rivet's inspector answers each request whose path starts with `/inspector/` itself, so such a request never reaches `on_request`. Most inspector routes answer HTTP 401 without the actor's inspector token. The inspector's run action, `POST /inspector/action/{name}`, calls the action through a connection without params, so `on_before_connect`, `on_connect` and `on_disconnect` run for it, and a hook that refuses the connection fails the call with HTTP 500 and the hook's error. Rivet's TypeScript runtime runs the action without them. An admin tool of your own that calls actions with the client and an admin credential in `params` works the same with both runtimes.
 
 Rivet keeps one value per header name. The gateway answers CORS preflights itself, so only `OPTIONS` requests that are not preflights reach `on_request`. It also adds CORS headers to a response that sets none.
 

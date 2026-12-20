@@ -1,7 +1,8 @@
+import json
 import os
 from pathlib import Path
 
-from rivetkit import Actor, ActorOptions, InspectorTab, Registry, Response, action
+from rivetkit import Actor, ActorOptions, InspectorTab, Registry, Response, UserError, action
 
 # The inspector token test_gateway_appearance.py sends. Core reads it in place of each actor's
 # stored token, so it must be set before the registry starts.
@@ -34,7 +35,29 @@ class Showcase(Actor):
         return [row["path"] for row in rows]
 
 
+class Guarded(Actor):
+    """Lets in only connections with the params `{"token": "member"}`."""
+
+    async def on_migrate(self, is_new):
+        await self.ctx.sql.execute(
+            "CREATE TABLE IF NOT EXISTS seen (seq INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "params TEXT NOT NULL)"
+        )
+
+    async def on_before_connect(self, params):
+        await self.ctx.sql.execute("INSERT INTO seen (params) VALUES (?)", json.dumps(params))
+        if params != {"token": "member"}:
+            raise UserError("members only", code="members_only")
+
+    @action
+    async def seen(self):
+        """The params `on_before_connect` saw, oldest first."""
+        rows = await self.ctx.sql.execute("SELECT params FROM seen ORDER BY seq")
+        return [json.loads(row["params"]) for row in rows]
+
+
 registry = Registry()
+registry.register("guarded", Guarded)
 registry.register(
     "showcase",
     Showcase,

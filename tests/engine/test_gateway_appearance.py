@@ -63,3 +63,18 @@ def test_the_inspector_serves_the_files_of_the_actors_own_tab(host, key):
     status, _, body = fetch("showcase", key, "/inspector/custom-tabs/other/")
     assert status == 404, body
     assert json.loads(body)["code"] == "custom_tab_not_found"
+
+
+def test_the_inspector_runs_an_action_through_the_connection_hooks_with_no_params(host, key):
+    status, _, body = fetch(
+        "guarded",
+        key,
+        "/inspector/action/seen",
+        method="POST",
+        headers={"authorization": f"Bearer {INSPECTOR_TOKEN}", "content-type": "application/json"},
+        body=json.dumps({"args": []}).encode(),
+    )
+    error = json.loads(body)
+    assert (status, error["group"], error["code"]) == (500, "user", "members_only"), body
+    member = {"token": "member"}
+    assert output(call("guarded", "seen", key, params=member)) == [None, member]
