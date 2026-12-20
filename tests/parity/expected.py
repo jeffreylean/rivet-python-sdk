@@ -37,58 +37,39 @@ HOOK_EXCEPTION_TEXT = Row(
     "An exception in a connection hook reaches a connection's WebSocket with its text "
     "(`core/registry/websocket.rs:209`)"
 )
-
-DOCUMENTED: dict[str, dict[str, Row]] = {
-    "websocket:websocket-without-handler": {
-        ".closed": NO_WEBSOCKET_HANDLER,
-        ".open after 3 s": NO_WEBSOCKET_HANDLER,
-    },
-    "websocket:connection-crash": {".first[1].message": HOOK_EXCEPTION_TEXT},
-}
-
-# Findings: differences that no DIVERGENCE row records.
-
-UNDEFINED = Finding(
-    "A TypeScript action that returns nothing, or echoes an `undefined` it was sent, answers "
-    '`["$Undefined", 0]`; Python has no `undefined`, so its actor answers `null`. A TypeScript '
-    "client gets `null` in place of `undefined` from a Python actor, against the PARITY row on "
-    "values beyond JSON."
+UNDEFINED = Row(
+    '`undefined` is written as `["$Undefined", 0]`, so an action that returns nothing answers '
+    "`undefined` (`ts/common/encoding.ts:285`)"
 )
-WIDE_INTEGER = Finding(
-    "A whole number beyond 32 bits that a client sends as an integer reaches a TypeScript actor "
-    'as a `bigint`, which it sends back as `["$BigInt", ...]`, and a Python actor as an `int`, '
-    "which it sends back as a float, as cbor-x writes a `number`. A TypeScript client gets a "
-    "`bigint` from one twin and a `number` from the other."
+WIDE_INTEGER = Row(
+    "A whole number beyond 32 bits that a client sends as an integer reaches the actor as a "
+    "`bigint`, which goes back as a `bigint` (`ts/serde.ts:54`)"
 )
-WHOLE_FLOAT = Finding(
-    "A float that holds a whole number, such as `3.0`, comes back from a TypeScript actor as the "
-    "integer `3`, since JavaScript has one `number` type, and from a Python actor as `3.0`. A "
-    "Python client gets an `int` from one twin and a `float` from the other."
+WHOLE_FLOAT = Row(
+    "A float that holds a whole number, such as `3.0`, goes out as the integer `3`, since "
+    "JavaScript has one `number` type (`ts/serde.ts:50`)"
 )
-CBOR_MAP_KEYS = Finding(
-    "A plain CBOR map with a key that is not a string, as a non-JavaScript client writes it, "
-    'reaches a TypeScript actor as an object whose key is the string `"1"`, and a Python actor '
-    "as a `dict` with the key `1`, which it sends back as a tag 259 map."
+CBOR_MAP_KEYS = Row(
+    "A plain CBOR map with a key that is not a string arrives as an object with string keys "
+    "(`ts/serde.ts:54`)"
 )
-EXTRA_ARGS = Finding(
-    "An action called with more arguments than it takes ignores the rest in TypeScript, and "
-    "fails with HTTP 500 `core.internal_error` in Python, whose call raises `TypeError`."
+EXTRA_ARGS = Row(
+    "An action called with more arguments than it takes ignores the rest "
+    "(`ts/registry/native.ts:5703`)"
 )
-MISSING_ARGS = Finding(
-    "An action called with fewer arguments than it takes runs with `undefined` for the rest in "
-    "TypeScript, and fails with HTTP 500 `core.internal_error` in Python, whose call raises "
-    "`TypeError`."
+MISSING_ARGS = Row(
+    "An action called with fewer arguments than it takes gets `undefined` for the rest "
+    "(`ts/registry/native.ts:5703`)"
 )
-CHUNKED = Finding(
-    "A plain response with a whole body comes from a TypeScript actor with "
-    "`transfer-encoding: chunked` and no `content-length`, and from a Python actor with its "
-    "`content-length`."
+CHUNKED = Row(
+    "A response body always streams, chunked and without `content-length` "
+    "(`ts/registry/native-http.ts:192`)"
 )
 
 FRAMING = {".headers.content-length": CHUNKED, ".headers.transfer-encoding": CHUNKED}
 ARGUMENT_ERROR = (".body.code", ".body.group", ".body.message", ".status")
 
-FINDINGS: dict[str, dict[str, Finding]] = {
+DOCUMENTED: dict[str, dict[str, Row]] = {
     # Actions at the wire.
     "action:echo-values:json": {
         ".body.output[6]": UNDEFINED,
@@ -129,11 +110,16 @@ FINDINGS: dict[str, dict[str, Finding]] = {
             "status-and-headers",
         )
     },
-    # A connection over the gateway's JSON protocol.
+    # Connections over the gateway's JSON protocol, and a plain WebSocket.
     "websocket:connection": {
         ".echo[1].output[6]": UNDEFINED,
         ".echo[1].output[7]": WIDE_INTEGER,
         ".echo[1].output[9]": WHOLE_FLOAT,
+    },
+    "websocket:connection-crash": {".first[1].message": HOOK_EXCEPTION_TEXT},
+    "websocket:websocket-without-handler": {
+        ".closed": NO_WEBSOCKET_HANDLER,
+        ".open after 3 s": NO_WEBSOCKET_HANDLER,
     },
     # The Python client.
     **{
@@ -157,11 +143,8 @@ FINDINGS: dict[str, dict[str, Finding]] = {
         ".returned.object[0][1][5].number": WIDE_INTEGER,
     },
     **{
-        f"typescript-client:{scenario}:{encoding}": paths
+        f"typescript-client:returns-nothing:{encoding}": {".returned": UNDEFINED}
         for encoding in ("json", "cbor", "bare")
-        for scenario, paths in {
-            "returns-nothing": {".returned": UNDEFINED},
-        }.items()
     },
     **{
         f"typescript-client:{scenario}:{encoding}": paths
@@ -172,6 +155,10 @@ FINDINGS: dict[str, dict[str, Finding]] = {
         }.items()
     },
 }
+
+# Findings: differences that no DIVERGENCE row records.
+
+FINDINGS: dict[str, dict[str, Finding]] = {}
 
 assert not DOCUMENTED.keys() & FINDINGS.keys()
 EXPECTED: dict[str, Mapping[str, Row | Finding]] = {**DOCUMENTED, **FINDINGS}

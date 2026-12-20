@@ -383,7 +383,7 @@ registry.register("room", Room)
 registry.start()
 ```
 
-The runtime passes the arguments of a call to the method as positional arguments. Arguments, outputs, events, connection params and create input use the TypeScript SDK's values, with these Python types:
+The runtime passes the arguments of a call to the method as positional arguments. A call with more or fewer arguments than the method takes fails with `internal_error`, since calling the method raises `TypeError`, where TypeScript drops the extra ones and passes `undefined` for the missing ones. Give a parameter a default, or take `*args`, to accept calls that vary. Arguments, outputs, events, connection params and create input use the TypeScript SDK's values, with these Python types:
 
 | TypeScript | Python |
 | --- | --- |
@@ -399,6 +399,12 @@ The runtime passes the arguments of a call to the method as positional arguments
 | `Date` | `datetime` with a timezone. It arrives in UTC. |
 
 An `int` up to 2**53 - 1 either way reaches TypeScript as a `number`, and a larger one as a `bigint`, so no digits are lost. A whole number that TypeScript sends beyond 32 bits arrives as an `int`, though cbor-x writes it as a float. A value of another type raises `TypeError`, and the message names where the value sits, such as `a.b[1]`.
+
+Three kinds of value come back from a Python actor otherwise than from a TypeScript actor:
+
+- `None` always goes out as `null`. An action that returns nothing, or returns an `undefined` it was sent, answers `null`, where a TypeScript actor answers `undefined`.
+- A `float` stays a `float`, even one that holds a whole number such as `3.0`. A TypeScript actor sends `3.0` as the integer `3`, which a Python client reads as an `int`.
+- A CBOR map whose keys are not all strings arrives as a `dict` that keeps its keys, and goes back as a `Map`. A TypeScript actor turns such keys into strings.
 
 The JSON encoding carries less, as it does in TypeScript. A `datetime` travels as ISO text and arrives as a `str`. NaN and the infinities become `None`. A `dict` with keys that are not `str` raises `TypeError`, and a `Map` that an actor returns reaches a JSON client as `{}`.
 
