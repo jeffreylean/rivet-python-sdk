@@ -57,7 +57,7 @@ def test_a_sync_on_request_works_too():
             return Response("ok")
 
     event, _ = asyncio.run(answer(Plain))
-    assert event.outcome == ("reply", (200, {"content-type": "text/plain; charset=utf-8"}, b"ok"))
+    assert event.outcome == ("reply", (200, {"content-type": "text/plain;charset=UTF-8"}, b"ok"))
 
 
 def recorder(order):
@@ -228,7 +228,7 @@ def test_the_body_streams_to_on_request_as_the_client_sends_it():
 
     event = asyncio.run(main())
     assert seen == [b"one", b"two"]
-    assert event.outcome == ("reply", (200, {"content-type": "text/plain; charset=utf-8"}, b"2"))
+    assert event.outcome == ("reply", (200, {"content-type": "text/plain;charset=UTF-8"}, b"2"))
 
 
 @pytest.mark.parametrize("method", ["GET", "HEAD"])

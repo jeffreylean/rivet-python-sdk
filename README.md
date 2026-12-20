@@ -509,7 +509,7 @@ The body arrives as the client sends it, so `on_request` can start before the up
 
 - `body` is `bytes`, a `str`, or an async iterable of `bytes` or `str`, such as an async generator. An async iterable is streamed as the actor produces it.
 - `json=value` sends `value` as JSON instead of `body`. `json=None` sends JSON `null`.
-- A `str` body gets `content-type: text/plain; charset=utf-8`, and a `json` body `application/json`, unless `headers` sets a content type.
+- A `str` body gets `content-type: text/plain;charset=UTF-8`, as from a web `Response` in TypeScript, and a `json` body `application/json`, unless `headers` sets a content type.
 
 Each request is a connection of its own. `on_before_connect` gets the JSON of the `x-rivet-conn-params` header as `params`, or `None`. `on_connect` runs before `on_request`, `self.ctx.conn` and `self.ctx.request` are set inside it, and the connection closes when the response is complete: for a streamed body, when the body ends. A refusing hook fails the request with its error.
 

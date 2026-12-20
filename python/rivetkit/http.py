@@ -122,7 +122,7 @@ class Response:
 
     `body` is bytes, str, or an async iterable of bytes or str, which the actor streams as it
     produces it. `json=value` is the body `value` as JSON, and excludes `body`; `json=None` is
-    JSON null. A str body gets `content-type: text/plain; charset=utf-8` and a `json` body
+    JSON null. A str body gets `content-type: text/plain;charset=UTF-8` and a `json` body
     `application/json`, unless `headers` sets a content type.
     """
 
@@ -147,7 +147,7 @@ class Response:
             content_type = "application/json"
         elif isinstance(body, str):
             body = body.encode()
-            content_type = "text/plain; charset=utf-8"
+            content_type = "text/plain;charset=UTF-8"
         elif isinstance(body, (bytearray, memoryview)):
             body = bytes(body)
         elif not isinstance(body, (bytes, AsyncIterable)):

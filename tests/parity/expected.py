@@ -84,10 +84,6 @@ CHUNKED = Finding(
     "`transfer-encoding: chunked` and no `content-length`, and from a Python actor with its "
     "`content-length`."
 )
-TEXT_TYPE = Finding(
-    "A plain response with a text body and no content type gets `text/plain;charset=UTF-8` from "
-    "TypeScript's web `Response` and `text/plain; charset=utf-8` from `rivetkit.Response`."
-)
 
 FRAMING = {".headers.content-length": CHUNKED, ".headers.transfer-encoding": CHUNKED}
 ARGUMENT_ERROR = (".body.code", ".body.group", ".body.message", ".status")
@@ -122,9 +118,17 @@ FINDINGS: dict[str, dict[str, Finding]] = {
     # Plain requests.
     **{
         f"request:{scenario}": FRAMING
-        for scenario in ("get", "post", "put-json", "params", "json", "bytes", "status-and-headers")
+        for scenario in (
+            "get",
+            "post",
+            "put-json",
+            "params",
+            "text",
+            "json",
+            "bytes",
+            "status-and-headers",
+        )
     },
-    "request:text": {**FRAMING, ".headers.content-type": TEXT_TYPE},
     # A connection over the gateway's JSON protocol.
     "websocket:connection": {
         ".echo[1].output[6]": UNDEFINED,

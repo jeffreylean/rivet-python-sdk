@@ -98,7 +98,7 @@ def test_a_request_is_read_only():
     ("response", "body", "content_type"),
     [
         (Response(b"\x00\x01"), b"\x00\x01", None),
-        (Response("héllo"), "héllo".encode(), "text/plain; charset=utf-8"),
+        (Response("héllo"), "héllo".encode(), "text/plain;charset=UTF-8"),
         (Response(json={"a": [1, 2]}), b'{"a":[1,2]}', "application/json"),
         (Response(json=None), b"null", "application/json"),
         (Response(json=[], headers={"Content-Type": "application/x"}), b"[]", "application/x"),

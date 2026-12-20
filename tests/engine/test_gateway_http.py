@@ -46,7 +46,7 @@ def test_request_with_no_path_gives_path_slash(host, key):
 def test_a_str_reply_carries_its_content_type(host, key):
     status, headers, body = fetch("echo", key, "/text")
     assert (status, body) == (200, b"plain text")
-    assert headers["content-type"] == "text/plain; charset=utf-8"
+    assert headers["content-type"] == "text/plain;charset=UTF-8"
 
 
 def test_an_actor_without_on_request_answers_404(host, key):
