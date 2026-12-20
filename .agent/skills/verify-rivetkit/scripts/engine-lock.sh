@@ -3,7 +3,9 @@
 # Runs <command> while holding the machine-wide engine lock, because every local Rivet engine
 # binds the same ports (6420 and 6421). Waits while another live process holds the lock, takes
 # over a lock whose holder died, and refuses to run when something outside the lock already
-# serves port 6420. RIVETKIT_ENGINE_LOCK names the lock directory.
+# serves port 6420. Core starts the local engine detached, so it outlives the command; when the
+# command ends, the engine it started is stopped by PID. RIVETKIT_ENGINE_LOCK names the lock
+# directory.
 LOCK=${RIVETKIT_ENGINE_LOCK:-/tmp/rivetkit-engine.lock}
 if [ $# -eq 0 ]; then
 	echo "usage: engine-lock.sh <command> [args...]" >&2
@@ -19,7 +21,21 @@ while ! mkdir "$LOCK" 2>/dev/null; do
 	sleep 10
 done
 echo $$ >"$LOCK/pid"
-trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT
+OWN_PORT=0
+release() {
+	local engine
+	engine=$(lsof -nP -t -iTCP:6420 -sTCP:LISTEN 2>/dev/null | head -1)
+	if [ "$OWN_PORT" = 1 ] && [ -n "$engine" ] && ps -o command= -p "$engine" | grep -q rivet-engine; then
+		kill "$engine"
+		for _ in $(seq 1 20); do
+			kill -0 "$engine" 2>/dev/null || break
+			sleep 0.5
+		done
+	fi
+	rm -f "$LOCK/pid"
+	rmdir "$LOCK" 2>/dev/null
+}
+trap release EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 if lsof -nP -iTCP:6420 -sTCP:LISTEN >/dev/null 2>&1; then
@@ -27,4 +43,5 @@ if lsof -nP -iTCP:6420 -sTCP:LISTEN >/dev/null 2>&1; then
 	lsof -nP -iTCP:6420 -sTCP:LISTEN >&2
 	exit 3
 fi
+OWN_PORT=1
 "$@"
