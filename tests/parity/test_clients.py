@@ -96,7 +96,7 @@ async def attempt(run: Callable[[], Awaitable[Any]]) -> Any:
 
 async def python_client(twin: Twin, encoding: str) -> dict[str, Any]:
     values = VALUES if encoding == "json" else VALUES + BINARY_ONLY
-    async with Client(BASE_URL, encoding=encoding) as client:  # type: ignore[arg-type]
+    async with Client(BASE_URL, encoding=encoding) as client:
 
         def handle(params: Any = None) -> Any:
             return client.get_or_create(

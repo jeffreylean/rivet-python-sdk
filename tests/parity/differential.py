@@ -19,13 +19,12 @@ from expected import EXPECTED
 
 @dataclass(frozen=True)
 class Twin:
-    sdk: str
     actor: str
     pool: str
 
 
-PYTHON = Twin("python", "twin-py", "default")
-TYPESCRIPT = Twin("typescript", "twin-ts", "parity-ts")
+PYTHON = Twin("twin-py", "default")
+TYPESCRIPT = Twin("twin-ts", "parity-ts")
 TWINS = (PYTHON, TYPESCRIPT)
 
 # What changes from one request to the next whichever SDK answers.

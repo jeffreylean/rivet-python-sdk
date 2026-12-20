@@ -35,8 +35,7 @@ sys.path.insert(0, str(ROOT / "tests" / "engine"))
 
 from gateway import BASE_URL, POOL, TOKEN, fetch, post_action  # noqa: E402
 
-# Variables that would point a host at another engine, such as production.
-CONNECTION_VARIABLES = ("RIVET_ENGINE", "RIVET_ENDPOINT", "RIVET_TOKEN", "RIVET_NAMESPACE")
+from rivetkit._serve_config import CONNECTION_VARIABLES  # noqa: E402
 
 
 def git_head() -> str:
@@ -50,6 +49,16 @@ def new_run(name: str) -> Path:
     run = VERIFY / f"{stamp}-{name}"
     run.mkdir(parents=True)
     return run
+
+
+def engine_env(**extra: str) -> tuple[dict[str, str], str]:
+    """The environment of a process that starts a local engine, with an empty engine store of
+    its own, and that store. It leaves out the variables that would point the process at
+    another engine, such as production."""
+    store = tempfile.mkdtemp(prefix="rivetkit-verify-store-")
+    env = {k: v for k, v in os.environ.items() if k not in CONNECTION_VARIABLES}
+    env.update(RIVETKIT_ENGINE_AUTO_DOWNLOAD="1", RIVETKIT_STORAGE_PATH=store, **extra)
+    return env, store
 
 
 def alive(pid: int) -> bool:
@@ -104,9 +113,7 @@ def launch(args: argparse.Namespace) -> int:
         return 3
     host = Path(args.host).resolve()
     run = new_run(host.stem)
-    store = tempfile.mkdtemp(prefix="rivetkit-verify-store-")
-    env = {k: v for k, v in os.environ.items() if k not in CONNECTION_VARIABLES}
-    env.update(RIVETKIT_ENGINE_AUTO_DOWNLOAD="1", RIVETKIT_STORAGE_PATH=store)
+    env, store = engine_env()
     log = open(run / "host.log", "w")
     process = subprocess.Popen(
         [sys.executable, str(host)], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT
@@ -334,11 +341,7 @@ def parity(args: argparse.Namespace) -> int:
         print("refusing: stop the launched run first; the parity tests start their own engine")
         return 3
     run = new_run("parity")
-    store = tempfile.mkdtemp(prefix="rivetkit-verify-store-")
-    env = {k: v for k, v in os.environ.items() if k not in CONNECTION_VARIABLES}
-    env.update(
-        RIVETKIT_PARITY_TEST="1", RIVETKIT_ENGINE_AUTO_DOWNLOAD="1", RIVETKIT_STORAGE_PATH=store
-    )
+    env, store = engine_env(RIVETKIT_PARITY_TEST="1")
     command = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-rA", "tests/parity"]
     command += [f"--junitxml={run / 'junit.xml'}", *args.pytest]
     with open(run / "pytest.log", "w") as log:
