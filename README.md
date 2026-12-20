@@ -1291,7 +1291,7 @@ Of the span's trace flags, a call sends only the sampled flag. The OpenTelemetry
 - WebSockets that stay open while the actor sleeps, with Rivet engine 3.1.4. The option exists, but the engine closes every WebSocket when its actor sleeps. See [Hibernating WebSockets](#hibernating-websockets).
 - In the client: the BARE encoding, queues, the SSE transport, and typed clients.
 - Serverless hosts. Rivet 3.1.4 disables serverless, so a host is always a node. See [Running in production](#running-in-production).
-- Platforms other than the six in [Install](#install): Linux with glibc 2.28 or later and Linux with musl 1.2 or later, each on x86_64 and aarch64, and macOS on Apple silicon and Intel. Nothing covers Windows or free-threaded Python. The CI workflow that builds and tests these wheels has not run yet.
+- Platforms other than the six in [Install](#install): Linux with glibc 2.28 or later and Linux with musl 1.2 or later, each on x86_64 and aarch64, and macOS on Apple silicon and Intel. Nothing covers Windows or free-threaded Python.
 
 ## Contributing
 
