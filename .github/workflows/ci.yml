@@ -155,3 +155,30 @@ jobs:
           RIVETKIT_ENGINE_TEST: "1"
           RIVETKIT_ENGINE_AUTO_DOWNLOAD: "1"
           RIVETKIT_STORAGE_PATH: ${{ runner.temp }}/rivetkit
+
+  # Runs the TypeScript SDK 3.1.4 beside this one on one engine and compares what each answers.
+  parity:
+    needs: wheel
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: tests/parity/ts_host/package-lock.json
+      - run: npm ci
+        working-directory: tests/parity/ts_host
+      - uses: actions/download-artifact@v8
+        with:
+          name: wheel-linux-x86_64
+          path: dist
+      - run: python -m pip install dist/*.whl opentelemetry-sdk pytest
+      - run: pytest -q tests/parity
+        env:
+          RIVETKIT_PARITY_TEST: "1"
+          RIVETKIT_ENGINE_AUTO_DOWNLOAD: "1"
+          RIVETKIT_STORAGE_PATH: ${{ runner.temp }}/rivetkit
