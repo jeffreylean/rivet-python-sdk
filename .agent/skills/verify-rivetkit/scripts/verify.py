@@ -2,7 +2,7 @@
 
 Run every subcommand with the checkout's own Python, from the repository root:
 
-    .venv/bin/python .claude/skills/verify-rivetkit/scripts/verify.py <subcommand> ...
+    .venv/bin/python .agent/skills/verify-rivetkit/scripts/verify.py <subcommand> ...
 
 `launch` and `parity` start an engine, so run them under scripts/engine-lock.sh. Evidence goes
 to .rivetkit/verify/<run>/, which no subcommand ever deletes.

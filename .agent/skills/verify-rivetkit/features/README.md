@@ -1,6 +1,6 @@
 # rivetkit verification map
 
-This directory is the maintained source for verifying the user-facing behavior of the rivetkit Python SDK. Read this index before you drive a host, then use the matching feature file as the recipe. `$S` is `.claude/skills/verify-rivetkit/scripts`, and every command runs from the repository root.
+This directory is the maintained source for verifying the user-facing behavior of the rivetkit Python SDK. Read this index before you drive a host, then use the matching feature file as the recipe. `$S` is `.agent/skills/verify-rivetkit/scripts`, and every command runs from the repository root.
 
 ## Baseline preconditions
 
