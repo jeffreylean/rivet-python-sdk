@@ -1,0 +1,11 @@
+{
+  "name": "rivetkit-parity-ts-host",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24.5.0"
+  },
+  "dependencies": {
+    "rivetkit": "3.1.4"
+  }
+}
