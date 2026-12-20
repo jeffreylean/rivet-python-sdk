@@ -380,10 +380,13 @@ def main() -> int:
     command.add_argument("--params", help="connection params as JSON")
     command.add_argument("--pool", default=POOL)
     command.set_defaults(run=request)
-    command = commands.add_parser("parity", help=parity.__doc__)
-    command.add_argument("pytest", nargs=argparse.REMAINDER, help="more pytest arguments")
+    command = commands.add_parser(
+        "parity", help=parity.__doc__, usage="verify.py parity [pytest arguments]"
+    )
     command.set_defaults(run=parity)
-    args = parser.parse_args()
+    args, args.pytest = parser.parse_known_args()
+    if args.pytest and args.run is not parity:
+        parser.error(f"unrecognized arguments: {' '.join(args.pytest)}")
     return int(args.run(args))
 
 
